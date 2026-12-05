@@ -205,18 +205,12 @@ function renderWatchlistCards() {
       const price = item.quote?.price;
       const pct = item.quote?.change_pct;
       const pillCls = colorClass(pct);
-      const heldDot = item.position.shares > 0 ? `<span class="sc-hold-dot" title="当前持仓 ${item.position.shares} 股"></span>` : "";
-      const lp = item.latest_prediction ? `· ${esc(item.latest_prediction.lights_rating)}` : "";
+      const tip = `${item.name} (${item.symbol})${item.position.shares > 0 ? ` · 持仓 ${item.position.shares} 股` : ""}`;
 
       return `
-        <div class="stock-card ${active}" onclick="selectStock('${item.symbol}')">
+        <div class="stock-card ${active}" title="${esc(tip)}" onclick="selectStock('${item.symbol}')">
           <div class="sc-left">
             <div class="sc-name">${esc(item.name)}</div>
-            <div class="sc-code-row">
-              ${heldDot}
-              <span>${item.symbol}</span>
-              ${lp ? `<span style="color:var(--text-muted);">${lp}</span>` : ""}
-            </div>
           </div>
           <div class="sc-right">
             <div class="sc-price">${price != null ? "¥" + fmtPrice(price) : "--"}<span class="sc-currency">CNY</span></div>

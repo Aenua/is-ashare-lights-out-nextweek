@@ -14,12 +14,14 @@
   --text-secondary: #a1a1a6;
   --text-muted: #6e6e73;
 
-  /* A-Share Convention: RED = UP/PROFIT, GREEN = DOWN/LOSS (vibrant matte pills) */
-  --up: #e24c4b;
-  --up-pill: #d94343;
-  --up-soft: rgba(226, 76, 75, 0.16);
+  /* A-Share Convention: RED = UP/PROFIT, GREEN = DOWN/LOSS (refined matte tones matching reference) */
+  --up: #e25352;
+  --up-pill: #9b2c2c;
+  --up-pill-text: #fde2e2;
+  --up-soft: rgba(226, 83, 82, 0.16);
   --down: #2eb86b;
-  --down-pill: #269f58;
+  --down-pill: #1f7a4c;
+  --down-pill-text: #d9f5e6;
   --down-soft: rgba(46, 184, 107, 0.16);
   --amber: #f5a623;
   --amber-soft: rgba(245, 166, 35, 0.15);
@@ -211,113 +213,104 @@ svg text {
   background: rgba(255, 255, 255, 0.08);
 }
 
-/* Watchlist Card Stack */
+/* Watchlist Card Stack (Pixel-aligned to reference close-up) */
 .watchlist-cards {
   flex: 1;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   padding-right: 4px;
 }
 
 .stock-card {
-  background: var(--bg-card);
+  background: #353538;
   border: 1px solid transparent;
-  border-radius: var(--radius-lg);
-  padding: 13px 14px;
+  border-radius: 14px;
+  padding: 15px 18px;
+  min-height: 76px;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+  transition: background 0.15s ease, border-color 0.15s ease;
 }
 
 .stock-card:hover {
-  background: var(--bg-card-hover);
+  background: #3d3d41;
 }
 
 .stock-card.active {
-  background: var(--bg-card-active);
-  border-color: rgba(255, 255, 255, 0.2);
+  background: #444449;
+  border-color: rgba(255, 255, 255, 0.16);
 }
 
 .sc-left {
   min-width: 0;
+  padding-top: 1px;
 }
 
 .sc-name {
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 700;
-  color: var(--text-primary);
+  color: #ececef;
+  letter-spacing: 0.1px;
+  line-height: 1.25;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.sc-code-row {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  margin-top: 3px;
-  font-size: 11px;
-  color: var(--text-secondary);
-}
-
-.sc-hold-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--amber);
-  display: inline-block;
 }
 
 .sc-right {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 5px;
+  gap: 7px;
   flex-shrink: 0;
 }
 
 .sc-price {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-primary);
+  font-size: 15px;
+  font-weight: 650;
+  color: #e4e4e7;
+  line-height: 1.25;
   font-variant-numeric: tabular-nums;
 }
 
 .sc-currency {
-  font-size: 11px;
-  color: var(--text-muted);
-  margin-left: 2px;
-  font-weight: 500;
+  font-size: 14px;
+  color: #9e9ea4;
+  margin-left: 5px;
+  font-weight: 400;
 }
 
 .pct-pill {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 62px;
-  padding: 3px 8px;
+  min-width: 82px;
+  padding: 4px 12px;
   border-radius: 6px;
-  font-size: 12px;
-  font-weight: 700;
-  color: #fff;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.25;
   font-variant-numeric: tabular-nums;
 }
 
 .pct-pill.up {
   background: var(--up-pill);
+  color: var(--up-pill-text);
 }
 
 .pct-pill.down {
   background: var(--down-pill);
+  color: var(--down-pill-text);
 }
 
 .pct-pill.flat {
-  background: #525258;
+  background: #4a4a4f;
+  color: #dcdce0;
 }
 
 /* Rail Footer: Compact Portfolio Totals & Quick Nav */
@@ -1318,13 +1311,14 @@ svg text {
 }
 
 .win-btn {
-  width: 30px;
-  height: 28px;
-  border-radius: 7px;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 18px;
+  line-height: 1;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -1333,7 +1327,7 @@ svg text {
 }
 
 .win-btn:hover {
-  background: rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.08);
   color: var(--text-primary);
 }
 
@@ -1411,13 +1405,13 @@ svg text {
   max-width: calc(100vw - 140px);
 }
 
-/* Uniform vertical-stack index card (top: label, middle: bold focal price, bottom: color-coded change) */
+/* Ultra-whisper-light vertical-stack index card */
 .idx-vstack-card {
   min-width: 112px;
   padding: 7px 13px 8px;
   border-radius: 12px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-rail);
+  border: 1px solid rgba(255, 255, 255, 0.045);
+  background: rgba(255, 255, 255, 0.025);
   color: var(--text-primary);
   display: flex;
   flex-direction: column;
@@ -1432,14 +1426,14 @@ svg text {
 
 .sh-index-trigger {
   cursor: pointer;
-  background: #2b2b2f;
-  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.03);
+  border-color: rgba(255, 255, 255, 0.055);
 }
 
 .sh-index-trigger:hover,
 .sh-index-trigger.open {
-  background: var(--bg-card);
-  border-color: var(--border-strong);
+  background: rgba(255, 255, 255, 0.065);
+  border-color: rgba(255, 255, 255, 0.11);
 }
 
 .idx-top-row {
@@ -1555,11 +1549,10 @@ svg text {
   position: relative;
   z-index: 2;
   margin-left: auto;
-  align-self: flex-start;
-  margin-top: 10px;
+  align-self: center;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 
 .app-body {
