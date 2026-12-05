@@ -651,8 +651,14 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/reviews/scoreboard")
-    def api_scoreboard() -> dict[str, Any]:
-        return get_review_scoreboard(db)
+    def api_scoreboard(symbol: str | None = None) -> dict[str, Any]:
+        norm_code = None
+        if symbol:
+            try:
+                norm_code = normalize_a_share_symbol(symbol).code
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return get_review_scoreboard(db, symbol=norm_code)
 
     @app.patch("/api/memories/{memory_id}")
     def api_toggle_memory(memory_id: int, payload: MemoryToggleRequest) -> dict[str, Any]:

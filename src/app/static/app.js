@@ -2,11 +2,11 @@ const state = {
   watchlist: [],
   settings: {},
   selectedSymbol: null,
-  activePane: "stock", // 'stock' | 'scoreboard' | 'settings'
   chartDays: 65,
   overviewCache: {},
   currentPrediction: null,
   stockPredictions: [],
+  stockScoreboard: null,
   debateRunning: false,
   drawerSymbol: null,
 };
@@ -69,13 +69,6 @@ function ratingClass(rating) {
   return "neutral";
 }
 
-function ratingTag(rating) {
-  if (!rating) return `<span class="tag-pill tag-neutral">未推演</span>`;
-  if (rating.includes("肉")) return `<span class="tag-pill tag-up">🔴 ${esc(rating)}</span>`;
-  if (rating.includes("关灯")) return `<span class="tag-pill tag-down">🟢 ${esc(rating)}</span>`;
-  return `<span class="tag-pill tag-neutral">🟡 ${esc(rating)}</span>`;
-}
-
 function showToast(msg) {
   const el = document.getElementById("toast");
   el.textContent = msg;
@@ -102,31 +95,19 @@ window.closeModal = function (id) {
   document.getElementById(id).classList.remove("open");
 };
 
-function showPane(name) {
-  state.activePane = name;
-  document.querySelectorAll(".pane").forEach((el) => el.classList.toggle("active", el.id === `pane-${name}`));
-  document.getElementById("nav-scoreboard").classList.toggle("active", name === "scoreboard");
-  document.getElementById("nav-settings").classList.toggle("active", name === "settings");
-  if (name === "scoreboard") loadScoreboard();
-}
-
 // =====================================================================
-// Collapsible Indices (SH default + 7 global/A-share on click) & 15s Market-Hours Refresh
+// Rightward-Expanding Indices Bar & 15s Market-Hours Auto Refresh
 // =====================================================================
 
 function isAnyIndexMarketOpen() {
-  // Evaluate in Beijing time (UTC+8)
   const now = new Date();
   const utcMs = now.getTime() + now.getTimezoneOffset() * 60000;
   const bj = new Date(utcMs + 8 * 3600000);
-  const day = bj.getDay(); // 0=Sun, 1=Mon ... 6=Sat
+  const day = bj.getDay();
   const hm = bj.getHours() * 60 + bj.getMinutes();
 
-  // CN A-share: Mon-Fri 09:15-11:35, 12:55-15:05
   const cnOpen = day >= 1 && day <= 5 && ((hm >= 555 && hm <= 695) || (hm >= 775 && hm <= 905));
-  // HKEX: Mon-Fri 09:15-12:05, 12:55-16:10
   const hkOpen = day >= 1 && day <= 5 && ((hm >= 555 && hm <= 725) || (hm >= 775 && hm <= 970));
-  // US (covers both DST 21:30-04:00 and Standard 22:30-05:00 Beijing time)
   const usEvening = day >= 1 && day <= 5 && hm >= 1285;
   const usEarlyMorning = day >= 2 && day <= 6 && hm <= 305;
 
@@ -142,39 +123,39 @@ async function loadIndices() {
 
     if (sh) {
       const cls = colorClass(sh.change_pct);
-      const priceEl = document.getElementById("sh-price");
+      document.getElementById("sh-price").textContent = fmtPrice(sh.price);
       const pctEl = document.getElementById("sh-pct");
-      priceEl.textContent = fmtPrice(sh.price);
       pctEl.textContent = fmtPct(sh.change_pct);
       pctEl.className = "idx-pct " + cls;
     }
 
-    const grid = document.getElementById("indices-popover-grid");
-    grid.innerHTML = others.length
-      ? others
-          .map((idx) => {
-            const cls = colorClass(idx.change_pct);
-            return `
-              <div class="pop-idx-card">
-                <div>
-                  <div class="pop-idx-name">${esc(idx.short_name || idx.name)}</div>
-                  <div class="pop-idx-price">${fmtPrice(idx.price)}</div>
-                </div>
-                <div class="pct-pill ${cls}" style="min-width:58px; font-size:11.5px;">${fmtPct(idx.change_pct)}</div>
-              </div>
-            `;
-          })
-          .join("")
-      : `<div class="muted small">暂无更多指数数据</div>`;
+    const inner = document.getElementById("indices-expand-inner");
+    inner.innerHTML = others
+      .map((idx) => {
+        const cls = colorClass(idx.change_pct);
+        return `
+          <div class="inline-idx-chip">
+            <span class="n">${esc(idx.short_name || idx.name)}</span>
+            <span class="p">${fmtPrice(idx.price)}</span>
+            <span class="${cls}" style="font-weight:650;">${fmtPct(idx.change_pct)}</span>
+          </div>
+        `;
+      })
+      .join("");
 
-    const statusEl = document.getElementById("indices-market-status");
+    const dot = document.getElementById("indices-live-dot");
     const open = isAnyIndexMarketOpen();
+    dot.classList.toggle("live", open);
     const ts = new Date().toLocaleTimeString("zh-CN", { hour12: false });
-    statusEl.textContent = open ? `● 开盘时段 · 每15秒刷新 (${ts})` : `休市 · 更新于 ${ts}`;
+    dot.title = open ? `开盘时段 · 每15秒自动刷新 (上次 ${ts})` : `当前休市 (更新于 ${ts})`;
   } catch (_) {
     document.getElementById("sh-price").textContent = "--";
   }
 }
+
+// =====================================================================
+// Left Floating Watchlist Rail
+// =====================================================================
 
 async function loadWatchlist(keepSelection = true) {
   try {
@@ -192,23 +173,19 @@ async function loadWatchlist(keepSelection = true) {
       return;
     }
 
-    if (state.activePane === "stock") {
-      await selectStock(state.selectedSymbol, false);
-    } else {
-      renderWatchlistCards();
-    }
+    await selectStock(state.selectedSymbol);
   } catch (err) {
-    showToast("加载自选股失败：" + err.message);
+    showToast("加载自选失败：" + err.message);
   }
 }
 
 function renderMiniSummary(s) {
-  const miniEl = document.getElementById("portfolio-mini");
+  const footerEl = document.getElementById("rail-footer");
   if (!state.watchlist.length) {
-    miniEl.style.display = "none";
+    footerEl.style.display = "none";
     return;
   }
-  miniEl.style.display = "flex";
+  footerEl.style.display = "block";
   document.getElementById("mini-mv").textContent = `¥${fmtMoney(s.total_market_value)}`;
   const dCls = colorClass(s.total_day_pnl);
   const uCls = colorClass(s.total_unrealized_pnl);
@@ -220,7 +197,7 @@ function renderWatchlistCards() {
   const container = document.getElementById("watchlist-cards");
   const cardsHtml = state.watchlist
     .map((item) => {
-      const active = state.activePane === "stock" && state.selectedSymbol === item.symbol ? "active" : "";
+      const active = state.selectedSymbol === item.symbol ? "active" : "";
       const price = item.quote?.price;
       const pct = item.quote?.change_pct;
       const pillCls = colorClass(pct);
@@ -228,7 +205,7 @@ function renderWatchlistCards() {
       const lp = item.latest_prediction ? `· ${esc(item.latest_prediction.lights_rating)}` : "";
 
       return `
-        <div class="stock-card ${active}" onclick="selectStock('${item.symbol}', true)">
+        <div class="stock-card ${active}" onclick="selectStock('${item.symbol}')">
           <div class="sc-left">
             <div class="sc-name">${esc(item.name)}</div>
             <div class="sc-code-row">
@@ -257,12 +234,11 @@ function renderWatchlistCards() {
 }
 
 // =====================================================================
-// Right Detail Pane: Hero + Interactive SVG Line Chart + Key Stats + News
+// Right Detail Pane: Hero + Chart + Key Stats + Position + Debate + Per-Stock Scoreboard + News
 // =====================================================================
 
-window.selectStock = async function (symbol, switchToStockPane = true) {
+window.selectStock = async function (symbol) {
   state.selectedSymbol = symbol;
-  if (switchToStockPane) showPane("stock");
   renderWatchlistCards();
 
   const item = state.watchlist.find((x) => x.symbol === symbol);
@@ -270,31 +246,29 @@ window.selectStock = async function (symbol, switchToStockPane = true) {
 
   document.getElementById("stock-empty-welcome").style.display = "none";
   document.getElementById("stock-detail-content").style.display = "block";
-
-  // Instant optimistic render from watchlist cache
   renderHeroAndPosition(item, null);
 
-  // Parallel load: overview (K-line + news + 52w) + predictions for this symbol
   try {
-    const [overview, predList] = await Promise.all([
+    const [overview, predList, sb] = await Promise.all([
       api(`/api/stocks/${symbol}/overview?count=260`),
       api(`/api/predictions?symbol=${symbol}&limit=10`),
+      api(`/api/reviews/scoreboard?symbol=${symbol}`),
     ]);
     state.overviewCache[symbol] = overview;
     state.stockPredictions = predList.items || [];
+    state.stockScoreboard = sb;
 
     renderHeroAndPosition(item, overview);
+    renderStockScoreboard(sb);
     renderStockNews(overview.news || [], overview.announcements || []);
 
     if (state.stockPredictions.length) {
       const detail = await api(`/api/predictions/${state.stockPredictions[0].id}`);
       state.currentPrediction = detail.prediction;
-      renderStockPredictionsUI();
     } else {
       state.currentPrediction = null;
-      renderStockPredictionsUI();
     }
-
+    renderStockPredictionsUI();
     renderPriceChart(overview.bars || [], state.chartDays, state.currentPrediction);
   } catch (err) {
     showToast("加载个股详情失败：" + err.message);
@@ -329,7 +303,6 @@ function renderHeroAndPosition(item, overview) {
 
   const amtText = q.amount_wan != null ? (q.amount_wan >= 10000 ? `${(q.amount_wan / 10000).toFixed(2)} 亿` : `${q.amount_wan.toFixed(0)} 万`) : "--";
 
-  // 3-Column Borderless Key Stats Grid (matches reference image)
   const keyStats = [
     ["今开", fmtPrice(q.open)],
     ["52周低", fmtPrice(overview?.low_52w)],
@@ -345,7 +318,6 @@ function renderHeroAndPosition(item, overview) {
     .map(([k, v]) => `<div class="ks-row"><span class="ks-label">${k}</span><span class="ks-val">${v}</span></div>`)
     .join("");
 
-  // My Position 3-Column Grid
   const posStats = [
     ["持仓股数", p.shares > 0 ? `${Number(p.shares).toLocaleString()} 股` : "空仓观察"],
     ["持仓均价", p.shares > 0 ? `¥${fmtCost(p.avg_cost)}` : "--"],
@@ -358,6 +330,62 @@ function renderHeroAndPosition(item, overview) {
     .map(([k, v]) => `<div class="ks-row"><span class="ks-label">${k}</span><span class="ks-val">${v}</span></div>`)
     .join("");
 }
+
+function renderStockScoreboard(sb) {
+  const st = sb?.stats || { total_reviews: 0 };
+  const hasRev = st.total_reviews > 0;
+  const rows = [
+    ["该股已复盘周次", `${st.total_reviews} 周`],
+    ["方向胜率", hasRev ? `${st.direction_hit_rate_pct}%` : "--"],
+    ["区间命中率", hasRev ? `${st.range_hit_rate_pct}%` : "--"],
+    ["多方历史均分", hasRev ? `${st.avg_bull_score}` : "--"],
+    ["空方历史均分", hasRev ? `${st.avg_bear_score}` : "--"],
+    ["裁判历史均分", hasRev ? `${st.avg_judge_score}` : "--"],
+  ];
+  document.getElementById("stock-scoreboard-grid").innerHTML = rows
+    .map(([k, v]) => `<div class="ks-row"><span class="ks-label">${k}</span><span class="ks-val">${v}</span></div>`)
+    .join("");
+
+  const mems = sb?.memories || [];
+  const memArea = document.getElementById("stock-memories-area");
+  if (!mems.length) {
+    memArea.innerHTML = `<div class="muted small">该股暂无复盘经验记忆；完成任意一次周末复盘后将自动沉淀并注入下周推演。</div>`;
+    return;
+  }
+  memArea.innerHTML = mems
+    .map(
+      (m) => `
+      <div class="memory-row ${m.active ? "" : "inactive"}">
+        <div>
+          <span class="tag-pill tag-neutral">${m.symbol ? "本股记忆" : "全局记忆"}</span>
+          <span class="tag-pill tag-neutral">${esc(m.category)}</span>
+          <span style="margin-left:6px; font-size:13px;">${esc(m.lesson)}</span>
+        </div>
+        <div style="display:flex; gap:6px; flex-shrink:0;">
+          <button class="pill-btn ghost sm" onclick="toggleMemory(${m.id}, ${!m.active})">${m.active ? "停用" : "启用"}</button>
+          <button class="pill-btn ghost sm" onclick="deleteMemory(${m.id})">删</button>
+        </div>
+      </div>`
+    )
+    .join("");
+}
+
+window.toggleMemory = async function (id, active) {
+  await api(`/api/memories/${id}`, { method: "PATCH", body: JSON.stringify({ active }) });
+  if (state.selectedSymbol) {
+    const sb = await api(`/api/reviews/scoreboard?symbol=${state.selectedSymbol}`);
+    renderStockScoreboard(sb);
+  }
+};
+
+window.deleteMemory = async function (id) {
+  if (!confirm("确定删除该条复盘经验记忆吗？")) return;
+  await api(`/api/memories/${id}`, { method: "DELETE" });
+  if (state.selectedSymbol) {
+    const sb = await api(`/api/reviews/scoreboard?symbol=${state.selectedSymbol}`);
+    renderStockScoreboard(sb);
+  }
+};
 
 function renderPriceChart(allBars, days, prediction = null) {
   const svg = document.getElementById("price-chart-svg");
@@ -379,7 +407,6 @@ function renderPriceChart(allBars, days, prediction = null) {
   let minV = Math.min(...closes);
   let maxV = Math.max(...closes);
 
-  // Include support/resistance in scale only if close enough
   const sup = prediction?.support_price;
   const res = prediction?.resistance_price;
   if (sup && sup >= minV * 0.85 && sup <= maxV * 1.15) minV = Math.min(minV, sup);
@@ -399,7 +426,6 @@ function renderPriceChart(allBars, days, prediction = null) {
   const pts = bars.map((b, i) => `${xOf(i).toFixed(1)},${yOf(Number(b.close)).toFixed(1)}`).join(" ");
   const areaPts = `${xOf(0).toFixed(1)},${(padT + plotH).toFixed(1)} ${pts} ${xOf(bars.length - 1).toFixed(1)},${(padT + plotH).toFixed(1)}`;
 
-  // 4 clean Y-axis ticks
   const ticks = [0, 0.33, 0.66, 1].map((t) => minV + (maxV - minV) * t);
   const yLabels = ticks
     .map((val) => {
@@ -411,7 +437,6 @@ function renderPriceChart(allBars, days, prediction = null) {
     })
     .join("");
 
-  // Optional Support / Resistance subtle dashed lines
   let srLines = "";
   if (sup && sup >= minV && sup <= maxV) {
     const y = yOf(sup);
@@ -445,7 +470,6 @@ function renderPriceChart(allBars, days, prediction = null) {
     <circle id="chart-cross-dot" cx="0" cy="0" r="4" fill="${strokeColor}" stroke="#fff" stroke-width="1.5" style="display:none;" />
   `;
 
-  // Interactive hover crosshair
   svg.onmousemove = (evt) => {
     const rect = svg.getBoundingClientRect();
     const relX = ((evt.clientX - rect.left) / rect.width) * W;
@@ -859,7 +883,7 @@ document.getElementById("btn-preview-packet").addEventListener("click", async ()
 });
 
 // =====================================================================
-// Rail Search (Filter + Live Eastmoney Quick Add) & Modals
+// Add Stock Modal Search & CRUD
 // =====================================================================
 
 function bindStockSearch(inputEl, dropdownEl, onSelect) {
@@ -929,7 +953,6 @@ document.getElementById("form-add-stock").addEventListener("submit", async (e) =
     document.getElementById("modal-search-input").value = "";
     showToast(`已添加 ${res.name} (${res.symbol})`);
     state.selectedSymbol = res.symbol;
-    state.activePane = "stock";
     await loadWatchlist(true);
   } catch (err) {
     showToast(err.message);
@@ -999,7 +1022,7 @@ function updateTradePreview() {
 }
 
 function openQuickTradeFor(symbol) {
-  if (!state.watchlist.length) return showToast("请先添加自选股");
+  if (!state.watchlist.length) return showToast("请先添加自选");
   const select = document.getElementById("trade-symbol");
   select.innerHTML = state.watchlist.map((i) => `<option value="${i.symbol}">${esc(i.name)} (${i.symbol})</option>`).join("");
   select.value = symbol || state.selectedSymbol || state.watchlist[0].symbol;
@@ -1114,7 +1137,7 @@ window.deleteTrade = async function (tradeId) {
 };
 
 // =====================================================================
-// Mid-week Tracking, Weekend Review & Scoreboard
+// Mid-week Tracking & Weekend Review (Per-Stock)
 // =====================================================================
 
 window.triggerMidweekCheck = async function (predId) {
@@ -1123,13 +1146,9 @@ window.triggerMidweekCheck = async function (predId) {
   try {
     const res = await api(`/api/tracking/check/${predId}`, { method: "POST", body: JSON.stringify({ user_note: note }) });
     showToast(`巡检完成：${res.check.severity}`);
-    if (state.activePane === "stock" && state.currentPrediction?.id === predId) {
-      await switchStockPrediction(predId);
-      const tBtn = document.querySelector('[data-sub="track"]');
-      if (tBtn) tBtn.click();
-    } else {
-      await loadScoreboard();
-    }
+    await switchStockPrediction(predId);
+    const tBtn = document.querySelector('[data-sub="track"]');
+    if (tBtn) tBtn.click();
   } catch (err) {
     showToast("巡检失败：" + err.message);
   }
@@ -1143,7 +1162,6 @@ window.triggerMidweekRevision = async function (predId) {
     const res = await api(`/api/tracking/revise/${predId}`, { method: "POST", body: JSON.stringify({ user_note: note }) });
     showToast(`已生成修正版 v${res.prediction.version}`);
     await loadWatchlist(true);
-    if (state.activePane === "scoreboard") await loadScoreboard();
   } catch (err) {
     showToast("修正失败：" + err.message);
   }
@@ -1154,94 +1172,14 @@ window.triggerWeeklyReview = async function (predId) {
   try {
     const res = await api(`/api/reviews/${predId}`, { method: "POST", body: JSON.stringify({}) });
     showToast(`复盘完成！沉淀 ${res.review.lessons.length} 条记忆`);
-    if (state.activePane === "scoreboard") await loadScoreboard();
-    else await switchStockPrediction(predId);
+    if (state.selectedSymbol) await selectStock(state.selectedSymbol);
   } catch (err) {
     showToast("复盘失败：" + err.message);
   }
 };
 
-async function loadScoreboard() {
-  try {
-    const [predsData, sb] = await Promise.all([api("/api/predictions?limit=30"), api("/api/reviews/scoreboard")]);
-    const st = sb.stats;
-    document.getElementById("sb-total").textContent = st.total_reviews;
-    document.getElementById("sb-range").textContent = `区间命中率 ${st.range_hit_rate_pct}%`;
-    document.getElementById("sb-dir-rate").textContent = st.total_reviews ? `${st.direction_hit_rate_pct}%` : "--";
-    document.getElementById("sb-bull-bear").textContent = st.total_reviews ? `${st.avg_bull_score} / ${st.avg_bear_score}` : "-- / --";
-    document.getElementById("sb-judge").textContent = st.total_reviews ? `${st.avg_judge_score}` : "--";
-    const activeMems = (sb.memories || []).filter((m) => m.active).length;
-    document.getElementById("sb-mem-count").textContent = `活跃记忆 ${activeMems} 条`;
-
-    const reviewMap = {};
-    (sb.reviews || []).forEach((r) => (reviewMap[r.prediction_id] = r));
-
-    const listEl = document.getElementById("all-tracking-list");
-    const items = predsData.items || [];
-    listEl.innerHTML = items.length
-      ? items
-          .map((p) => {
-            const rv = reviewMap[p.id];
-            return `
-              <div class="surface-card" style="padding:14px 16px; margin-bottom:10px;">
-                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-                  <div>
-                    <strong>${esc(p.stock_name || p.symbol)} (${p.symbol})</strong>
-                    <span class="tag-pill tag-neutral">v${p.version}</span>
-                    ${ratingTag(p.lights_rating)}
-                    ${rv ? `<span class="tag-pill ${rv.direction_hit ? "tag-up" : "tag-down"}">实盘 ${fmtPct(rv.actual_pct)}</span>` : ""}
-                    <div class="muted small" style="margin-top:4px;">${esc(p.week_label)} · 预期 ${fmtPct(p.expected_low_pct)}~${fmtPct(p.expected_high_pct)} · 巡检 ${p.check_count} 次</div>
-                  </div>
-                  <div style="display:flex; gap:6px;">
-                    <button class="pill-btn sm" onclick="selectStock('${p.symbol}', true)">详情</button>
-                    <button class="pill-btn sm" onclick="triggerMidweekCheck(${p.id})">🔍 巡检</button>
-                    <button class="pill-btn sm accent" onclick="triggerMidweekRevision(${p.id})">🚨 修正</button>
-                    <button class="pill-btn sm" onclick="triggerWeeklyReview(${p.id})">📝 复盘</button>
-                  </div>
-                </div>
-              </div>`;
-          })
-          .join("")
-      : `<div class="muted small">暂无历史推演记录</div>`;
-
-    const memEl = document.getElementById("memory-list");
-    const mems = sb.memories || [];
-    memEl.innerHTML = mems.length
-      ? mems
-          .map(
-            (m) => `
-            <div class="memory-row ${m.active ? "" : "inactive"}">
-              <div>
-                <span class="tag-pill tag-neutral">${m.symbol ? esc(m.stock_name || m.symbol) : "全局通用"}</span>
-                <span class="tag-pill tag-neutral">${esc(m.category)}</span>
-                <span style="margin-left:6px; font-size:13px;">${esc(m.lesson)}</span>
-              </div>
-              <div style="display:flex; gap:6px;">
-                <button class="pill-btn ghost sm" onclick="toggleMemory(${m.id}, ${!m.active})">${m.active ? "停用" : "启用"}</button>
-                <button class="pill-btn ghost sm" onclick="deleteMemory(${m.id})">删</button>
-              </div>
-            </div>`
-          )
-          .join("")
-      : `<div class="muted small">暂无复盘记忆，完成周末复盘后自动沉淀。</div>`;
-  } catch (err) {
-    showToast(err.message);
-  }
-}
-
-window.toggleMemory = async function (id, active) {
-  await api(`/api/memories/${id}`, { method: "PATCH", body: JSON.stringify({ active }) });
-  await loadScoreboard();
-};
-
-window.deleteMemory = async function (id) {
-  if (!confirm("确定删除该条复盘记忆吗？")) return;
-  await api(`/api/memories/${id}`, { method: "DELETE" });
-  await loadScoreboard();
-};
-
 // =====================================================================
-// Settings & Connectivity Test
+// Settings Popup Modal
 // =====================================================================
 
 async function loadSettings() {
@@ -1303,49 +1241,30 @@ document.getElementById("btn-pos-trade").addEventListener("click", () => openQui
 document.getElementById("btn-drawer-add-trade").addEventListener("click", () => openQuickTradeFor(state.drawerSymbol));
 document.getElementById("btn-hero-history").addEventListener("click", () => openHistoryDrawer(state.selectedSymbol));
 document.getElementById("btn-pos-history").addEventListener("click", () => openHistoryDrawer(state.selectedSymbol));
-document.getElementById("btn-refresh-scoreboard").addEventListener("click", loadScoreboard);
 
-// Collapsible SH Index Popover
+// Rightward-expanding SH Index Strip
 const shTrigger = document.getElementById("sh-index-trigger");
-const idxPopover = document.getElementById("indices-popover");
-shTrigger.addEventListener("click", (e) => {
-  e.stopPropagation();
-  const isOpen = idxPopover.classList.toggle("open");
+const expandStrip = document.getElementById("indices-expand-strip");
+shTrigger.addEventListener("click", () => {
+  const isOpen = expandStrip.classList.toggle("open");
   shTrigger.classList.toggle("open", isOpen);
   if (isOpen) loadIndices();
 });
-document.getElementById("btn-refresh-indices").addEventListener("click", async (e) => {
-  e.stopPropagation();
-  await loadIndices();
-});
-document.addEventListener("click", (e) => {
-  if (!e.target.closest(".index-dropdown-anchor")) {
-    idxPopover.classList.remove("open");
-    shTrigger.classList.remove("open");
-  }
+document.getElementById("btn-refresh-indices").addEventListener("click", loadIndices);
+
+// Top-right Settings Icon -> Modal Popup
+document.getElementById("btn-open-settings").addEventListener("click", async () => {
+  await loadSettings();
+  openModal("modal-settings");
 });
 
-// Frameless Desktop Window Controls (Minimize / Close)
+// Frameless Window Controls
 document.getElementById("btn-win-min").addEventListener("click", () => {
-  if (window.pywebview?.api?.minimize) {
-    window.pywebview.api.minimize();
-  }
+  if (window.pywebview?.api?.minimize) window.pywebview.api.minimize();
 });
 document.getElementById("btn-win-close").addEventListener("click", () => {
-  if (window.pywebview?.api?.close) {
-    window.pywebview.api.close();
-  } else {
-    window.close();
-  }
-});
-
-document.getElementById("nav-scoreboard").addEventListener("click", () => {
-  showPane("scoreboard");
-  renderWatchlistCards();
-});
-document.getElementById("nav-settings").addEventListener("click", () => {
-  showPane("settings");
-  renderWatchlistCards();
+  if (window.pywebview?.api?.close) window.pywebview.api.close();
+  else window.close();
 });
 
 document.getElementById("chart-range-tabs").addEventListener("click", (e) => {
@@ -1365,12 +1284,15 @@ document.querySelectorAll(".modal-backdrop").forEach((bg) => {
     if (e.target === bg) bg.classList.remove("open");
   });
 });
-
-// Auto-refresh indices every 15s ONLY during active trading sessions (CN / HK / US)
-setInterval(() => {
-  if (isAnyIndexMarketOpen()) {
-    loadIndices();
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    document.querySelectorAll(".modal-backdrop.open").forEach((m) => m.classList.remove("open"));
   }
+});
+
+// Auto-refresh indices every 15s ONLY during active trading sessions
+setInterval(() => {
+  if (isAnyIndexMarketOpen()) loadIndices();
 }, 15000);
 
 (async function boot() {

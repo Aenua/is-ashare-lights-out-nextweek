@@ -204,26 +204,50 @@ async def run_weekly_review(
     }
 
 
-def get_review_scoreboard(db: Database) -> dict[str, Any]:
+def get_review_scoreboard(db: Database, symbol: str | None = None) -> dict[str, Any]:
     with db.connect() as conn:
-        reviews = conn.execute(
-            """
-            SELECT wr.*, w.name AS stock_name, p.lights_rating, p.expected_direction,
-                   p.expected_low_pct, p.expected_high_pct, p.version
-            FROM weekly_reviews wr
-            LEFT JOIN watchlist w ON w.symbol = wr.symbol
-            LEFT JOIN predictions p ON p.id = wr.prediction_id
-            ORDER BY wr.id DESC LIMIT 50
-            """
-        ).fetchall()
-        memories = conn.execute(
-            """
-            SELECT m.*, w.name AS stock_name
-            FROM stock_memories m
-            LEFT JOIN watchlist w ON w.symbol = m.symbol
-            ORDER BY m.active DESC, m.id DESC LIMIT 60
-            """
-        ).fetchall()
+        if symbol:
+            reviews = conn.execute(
+                """
+                SELECT wr.*, w.name AS stock_name, p.lights_rating, p.expected_direction,
+                       p.expected_low_pct, p.expected_high_pct, p.version
+                FROM weekly_reviews wr
+                LEFT JOIN watchlist w ON w.symbol = wr.symbol
+                LEFT JOIN predictions p ON p.id = wr.prediction_id
+                WHERE wr.symbol = ?
+                ORDER BY wr.id DESC LIMIT 50
+                """,
+                (symbol,),
+            ).fetchall()
+            memories = conn.execute(
+                """
+                SELECT m.*, w.name AS stock_name
+                FROM stock_memories m
+                LEFT JOIN watchlist w ON w.symbol = m.symbol
+                WHERE m.symbol = ? OR m.symbol IS NULL
+                ORDER BY m.active DESC, m.id DESC LIMIT 60
+                """,
+                (symbol,),
+            ).fetchall()
+        else:
+            reviews = conn.execute(
+                """
+                SELECT wr.*, w.name AS stock_name, p.lights_rating, p.expected_direction,
+                       p.expected_low_pct, p.expected_high_pct, p.version
+                FROM weekly_reviews wr
+                LEFT JOIN watchlist w ON w.symbol = wr.symbol
+                LEFT JOIN predictions p ON p.id = wr.prediction_id
+                ORDER BY wr.id DESC LIMIT 50
+                """
+            ).fetchall()
+            memories = conn.execute(
+                """
+                SELECT m.*, w.name AS stock_name
+                FROM stock_memories m
+                LEFT JOIN watchlist w ON w.symbol = m.symbol
+                ORDER BY m.active DESC, m.id DESC LIMIT 60
+                """
+            ).fetchall()
 
     review_list = []
     for r in reviews:

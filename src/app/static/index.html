@@ -7,69 +7,65 @@
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-  <div class="app-shell">
-    <!-- Left Floating Watchlist Rail (Apple Stocks Minimalist Style) -->
-    <aside class="watchlist-rail">
-      <div class="rail-header pywebview-drag-region">
-        <div class="rail-title">自选</div>
-      </div>
+  <div class="window-root">
+    <!-- Full-Bleed Frameless Top Bar: Dedicated Sibling Drag Layer + Rightward Indices + Settings/Min/Close -->
+    <header class="window-topbar">
+      <div class="topbar-drag-layer pywebview-drag-region" title="按住空白处拖动窗口"></div>
 
-      <div class="watchlist-cards" id="watchlist-cards"></div>
+      <div class="topbar-indices-area">
+        <button type="button" class="sh-index-trigger" id="sh-index-trigger" title="点击向右侧展开全部指数">
+          <span class="idx-name">上证</span>
+          <span class="idx-val" id="sh-price">--</span>
+          <span class="idx-pct" id="sh-pct">--</span>
+          <span class="idx-caret" id="sh-caret">▸</span>
+        </button>
 
-      <div class="rail-footer">
-        <div class="portfolio-mini" id="portfolio-mini" style="display:none;">
-          <div class="pm-row">
-            <span class="pm-label">总持仓市值</span>
-            <span class="pm-val" id="mini-mv">¥0.00</span>
-          </div>
-          <div class="pm-row">
-            <span class="pm-label">今日 / 浮动盈亏</span>
-            <span class="pm-val" id="mini-pnl">-- / --</span>
-          </div>
-        </div>
-        <div class="rail-nav-bar">
-          <button class="rail-nav-btn" id="nav-scoreboard" data-pane="scoreboard">📊 复盘胜率</button>
-          <button class="rail-nav-btn" id="nav-settings" data-pane="settings">⚙️ 设置</button>
+        <div class="indices-expand-strip" id="indices-expand-strip">
+          <div class="indices-expand-inner" id="indices-expand-inner"></div>
+          <span class="indices-live-dot" id="indices-live-dot" title="交易时段每15秒自动刷新"></span>
+          <button type="button" class="strip-refresh-btn" id="btn-refresh-indices" title="立即刷新指数">↻</button>
         </div>
       </div>
-    </aside>
 
-    <!-- Right Main Detail Canvas -->
-    <main class="detail-canvas">
-      <!-- Top Bar: Collapsible SH Index + Drag Spacer + Frameless Window Controls -->
-      <div class="indices-bar">
-        <div class="index-dropdown-anchor">
-          <button type="button" class="sh-index-trigger" id="sh-index-trigger" title="点击展开全部全球与A股指数">
-            <span class="idx-name">上证</span>
-            <span class="idx-val" id="sh-price">--</span>
-            <span class="idx-pct" id="sh-pct">--</span>
-            <span class="idx-caret" id="sh-caret">▾</span>
-          </button>
-          <div class="indices-popover" id="indices-popover">
-            <div class="popover-grid" id="indices-popover-grid"></div>
-            <div class="popover-footer">
-              <span class="muted small" id="indices-market-status">休市</span>
-              <button type="button" class="popover-refresh-btn" id="btn-refresh-indices">↻ 刷新</button>
+      <div class="window-controls">
+        <button type="button" class="win-btn" id="btn-open-settings" title="模型与费率设置">⚙</button>
+        <button type="button" class="win-btn" id="btn-win-min" title="最小化">─</button>
+        <button type="button" class="win-btn close" id="btn-win-close" title="关闭">✕</button>
+      </div>
+    </header>
+
+    <!-- Main Master-Detail Workspace -->
+    <div class="app-body">
+      <!-- Left Floating Watchlist Rail -->
+      <aside class="watchlist-rail">
+        <div class="rail-header pywebview-drag-region">
+          <div class="rail-title">自选</div>
+        </div>
+
+        <div class="watchlist-cards" id="watchlist-cards"></div>
+
+        <div class="rail-footer" id="rail-footer" style="display:none;">
+          <div class="portfolio-mini" id="portfolio-mini">
+            <div class="pm-row">
+              <span class="pm-label">总持仓市值</span>
+              <span class="pm-val" id="mini-mv">¥0.00</span>
+            </div>
+            <div class="pm-row">
+              <span class="pm-label">今日 / 浮动盈亏</span>
+              <span class="pm-val" id="mini-pnl">-- / --</span>
             </div>
           </div>
         </div>
+      </aside>
 
-        <div class="drag-spacer pywebview-drag-region" title="按住拖动窗口"></div>
-
-        <div class="window-controls">
-          <button type="button" class="win-btn" id="btn-win-min" title="最小化">─</button>
-          <button type="button" class="win-btn close" id="btn-win-close" title="关闭">✕</button>
-        </div>
-      </div>
-
-      <!-- Pane 1: Stock Detail (Default Master-Detail View) -->
-      <section class="pane active" id="pane-stock">
+      <!-- Right Detail Canvas -->
+      <main class="detail-canvas">
         <div class="empty-welcome" id="stock-empty-welcome">
           <div class="empty-glyph">◯</div>
           <div class="empty-caption">未选择股票</div>
         </div>
 
-        <div id="stock-detail-content" style="display:none;">
+        <div class="detail-inner" id="stock-detail-content" style="display:none;">
           <!-- Hero Identity + Action Pills -->
           <div class="stock-hero">
             <div class="hero-identity">
@@ -111,14 +107,14 @@
             <div class="chart-tooltip" id="chart-tooltip"></div>
           </div>
 
-          <!-- Key Stats (3-Column Borderless Grid Matching Screenshot) -->
+          <!-- Key Stats (3-Column Borderless Grid) -->
           <div class="section-heading" style="margin-top: 8px;">
             <h3>关键指标</h3>
             <span class="muted small" id="stats-quote-time"></span>
           </div>
           <div class="key-stats-grid" id="key-stats-grid"></div>
 
-          <!-- My Position Summary (Same Minimalist 3-Column Style) -->
+          <!-- My Position Summary -->
           <div class="section-heading">
             <h3>我的持仓</h3>
             <div style="display:flex; gap:8px;">
@@ -128,7 +124,7 @@
           </div>
           <div class="key-stats-grid" id="position-stats-grid"></div>
 
-          <!-- Weekly Debate & Mid-week Tracking Section -->
+          <!-- Weekly Debate & Mid-week Tracking -->
           <div class="section-heading">
             <h3>下周行情推演与追踪</h3>
             <div class="version-pills" id="stock-version-pills"></div>
@@ -153,7 +149,15 @@
             </div>
           </div>
 
-          <!-- Latest Stock News & Announcements (2-Column Dark Rounded Cards Matching Screenshot!) -->
+          <!-- Per-Stock Review Win-Rate & AI Memory -->
+          <div class="section-heading">
+            <h3>该股复盘胜率与经验记忆</h3>
+            <span class="muted small" id="stock-sb-subtitle">按本股票独立统计</span>
+          </div>
+          <div class="key-stats-grid" id="stock-scoreboard-grid"></div>
+          <div id="stock-memories-area" style="margin-top: 12px;"></div>
+
+          <!-- Latest Stock News & Announcements (2-Column Cards) -->
           <div class="section-heading">
             <h3>最新资讯与公告</h3>
             <span class="muted small">来源：东方财富 / 交易所公告</span>
@@ -162,59 +166,24 @@
             <div class="muted small">加载资讯中...</div>
           </div>
         </div>
-      </section>
+      </main>
+    </div>
+  </div>
 
-      <!-- Pane 2: Weekend Review Scoreboard & AI Memories -->
-      <section class="pane" id="pane-scoreboard">
-        <div class="section-heading" style="margin-top: 0;">
-          <h3 style="font-size: 22px;">📊 复盘胜率榜 & AI 记忆库</h3>
-          <button class="pill-btn sm" id="btn-refresh-scoreboard">刷新</button>
+  <!-- Modal: Settings Popup (Closeable!) -->
+  <div class="modal-backdrop" id="modal-settings">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <div>
+          <h3>⚙️ 模型与费率设置</h3>
+          <div class="muted small">密钥仅存本地 <code>data/app.db</code>，不会上传至 GitHub</div>
         </div>
-
-        <div class="kpi-strip">
-          <div class="kpi-tile">
-            <div class="k">已复盘周次</div>
-            <div class="v" id="sb-total">0</div>
-            <div class="s" id="sb-range">区间命中率 --</div>
-          </div>
-          <div class="kpi-tile">
-            <div class="k">方向胜率</div>
-            <div class="v" id="sb-dir-rate">--</div>
-            <div class="s">真实周 K 客观核验</div>
-          </div>
-          <div class="kpi-tile">
-            <div class="k">多方 / 空方 均分</div>
-            <div class="v" id="sb-bull-bear">-- / --</div>
-            <div class="s">0 ~ 100 综合分</div>
-          </div>
-          <div class="kpi-tile">
-            <div class="k">裁判均分</div>
-            <div class="v" id="sb-judge">--</div>
-            <div class="s" id="sb-mem-count">活跃记忆 0 条</div>
-          </div>
-        </div>
-
-        <div class="section-heading">
-          <h3>全部推演追踪与周末复盘</h3>
-        </div>
-        <div id="all-tracking-list"></div>
-
-        <div class="section-heading">
-          <h3>🧠 AI 复盘记忆库（自动注入未来推演）</h3>
-        </div>
-        <div id="memory-list"></div>
-      </section>
-
-      <!-- Pane 3: Model & Fee Settings -->
-      <section class="pane" id="pane-settings">
-        <div class="section-heading" style="margin-top: 0;">
-          <h3 style="font-size: 22px;">⚙️ 模型与费率设置</h3>
-          <span class="muted small">所有密钥仅存本地 <code>data/app.db</code>，不上传 GitHub</span>
-        </div>
-
-        <form id="settings-form" class="form-stack">
-          <div class="surface-card">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <button class="icon-close" data-close-modal="modal-settings" title="关闭设置">✕</button>
+      </div>
+      <form id="settings-form" class="modal-scroll-form">
+        <div class="modal-scroll-body">
+          <div class="surface-card" style="margin-bottom: 12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
               <div>
                 <strong>🧠 Gemini 4 Carbon（Google AI Studio 官方）</strong>
                 <div class="muted small">多空两轮辩论、裁判质证与盲测终审、黑天鹅修正与周末复盘</div>
@@ -240,14 +209,14 @@
                 </label>
               </div>
               <label class="field">
-                <span>Gemini 专用代理（可选，完全不影响国内 A 股和 DeepSeek 直连）</span>
+                <span>Gemini 专用代理（可选，不影响国内 A 股和 DeepSeek 直连）</span>
                 <input type="text" name="gemini_proxy" placeholder="例如 http://127.0.0.1:7890" />
               </label>
             </div>
           </div>
 
-          <div class="surface-card">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+          <div class="surface-card" style="margin-bottom: 12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
               <div>
                 <strong>⚡ DeepSeek（资料清洗 & 周中轻量巡检）</strong>
                 <div class="muted small">高吞吐、低成本清洗 17 项一手资料包与快讯巡检</div>
@@ -272,11 +241,11 @@
             </div>
           </div>
 
-          <div class="surface-card">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+          <div class="surface-card" style="margin-bottom: 12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
               <div>
                 <strong>🔎 可选：博查中文搜索（Bocha AI）</strong>
-                <div class="muted small">非必须！不填也正常运行，填入可增强中文社区与财经文章检索</div>
+                <div class="muted small">非必须；填入可增强中文社区与财经文章检索</div>
               </div>
               <span class="status-badge" id="badge-bocha">未配置（可选）</span>
             </div>
@@ -286,8 +255,8 @@
             </label>
           </div>
 
-          <div class="surface-card">
-            <div style="margin-bottom:12px;">
+          <div class="surface-card" style="margin-bottom: 0;">
+            <div style="margin-bottom:10px;">
               <strong>🧾 A 股默认交易费率</strong>
             </div>
             <div class="two-col">
@@ -310,21 +279,25 @@
             </div>
           </div>
 
-          <div style="display:flex; justify-content:flex-end; gap:10px;">
-            <button type="button" class="pill-btn" id="btn-test-conn">🧪 测试 API 连通性</button>
+          <div id="conn-test-result" class="preview-strip" style="display:none; margin-top:12px;"></div>
+        </div>
+
+        <div class="modal-sticky-footer">
+          <button type="button" class="pill-btn" id="btn-test-conn">🧪 测试 API 连通性</button>
+          <div style="display:flex; gap:8px;">
+            <button type="button" class="pill-btn ghost" data-close-modal="modal-settings">关闭</button>
             <button type="submit" class="pill-btn primary">保存设置</button>
           </div>
-          <div id="conn-test-result" class="preview-strip" style="display:none;"></div>
-        </form>
-      </section>
-    </main>
+        </div>
+      </form>
+    </div>
   </div>
 
   <!-- Modal: Add Watchlist Stock -->
   <div class="modal-backdrop" id="modal-add-stock">
     <div class="modal">
       <div class="modal-header">
-        <h3>添加自选股</h3>
+        <h3>添加自选</h3>
         <button class="icon-close" data-close-modal="modal-add-stock">✕</button>
       </div>
       <form id="form-add-stock" class="modal-body">

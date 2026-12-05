@@ -1483,3 +1483,192 @@ body {
   min-height: 28px;
   cursor: move;
 }
+
+/* ========== Full-Bleed Draggable Topbar, Rightward Indices & Settings Modal ========== */
+
+.window-root {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  background: var(--bg-canvas);
+}
+
+.window-topbar {
+  position: relative;
+  height: 48px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  user-select: none;
+}
+
+/* Covers 100% of top bar behind interactive siblings so dragging works everywhere without stealing button clicks */
+.topbar-drag-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+
+.topbar-indices-area {
+  position: relative;
+  z-index: 2;
+  margin-left: 314px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: calc(100vw - 440px);
+}
+
+.sh-index-trigger {
+  flex-shrink: 0;
+}
+
+.sh-index-trigger.open .idx-caret {
+  transform: rotate(180deg);
+}
+
+.indices-expand-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 0;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+  transition: max-width 0.24s ease, opacity 0.18s ease;
+}
+
+.indices-expand-strip.open {
+  max-width: 900px;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.indices-expand-inner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.indices-expand-inner::-webkit-scrollbar {
+  display: none;
+}
+
+.inline-idx-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--bg-rail);
+  border: 1px solid var(--border-subtle);
+  font-size: 12px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.inline-idx-chip .n {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.inline-idx-chip .p {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.indices-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #525258;
+  flex-shrink: 0;
+}
+
+.indices-live-dot.live {
+  background: var(--down);
+  box-shadow: 0 0 8px rgba(46, 184, 107, 0.7);
+}
+
+.strip-refresh-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+  padding: 3px 6px;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+
+.strip-refresh-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+}
+
+.window-controls {
+  position: relative;
+  z-index: 2;
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.app-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 300px 1fr;
+  padding: 12px 14px 14px;
+  gap: 14px;
+}
+
+.detail-canvas {
+  padding: 16px 38px 48px;
+}
+
+.detail-inner {
+  max-width: 980px;
+}
+
+.empty-welcome {
+  height: calc(100vh - 104px);
+}
+
+/* Settings Popup Modal */
+.modal-wide {
+  width: 680px;
+  max-width: 92vw;
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.modal-scroll-form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+
+.modal-scroll-body {
+  padding: 16px 20px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.modal-sticky-footer {
+  padding: 12px 20px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}

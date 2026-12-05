@@ -272,11 +272,15 @@ def test_full_debate_tracking_revision_and_review_loop(tmp_path: Path) -> None:
     assert review["range_hit"] is True
     assert len(review["lessons"]) == 2
 
-    # 5. Verify scoreboard & memory management endpoints
-    sb = client.get("/api/reviews/scoreboard").json()
+    # 5. Verify per-stock & global scoreboard + memory management endpoints
+    sb = client.get("/api/reviews/scoreboard?symbol=600519").json()
     assert sb["stats"]["total_reviews"] == 1
     assert sb["stats"]["direction_hit_rate_pct"] == 100.0
     assert len(sb["memories"]) == 2
+
+    sb_other = client.get("/api/reviews/scoreboard?symbol=000001").json()
+    assert sb_other["stats"]["total_reviews"] == 0
+    assert len(sb_other["memories"]) == 1  # only the GLOBAL memory applies to 000001
 
     mem_id = sb["memories"][0]["id"]
     assert client.patch(f"/api/memories/{mem_id}", json={"active": False}).status_code == 200
