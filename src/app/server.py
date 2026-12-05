@@ -1,13 +1,16 @@
-"""FastAPI local backend for 《大A下周关灯吗？》 desktop client."""
+"""FastAPI local backend for 《大A下周关灯吗？》 desktop client (Full Stages 1-4)."""
 
 from __future__ import annotations
 
+import asyncio
+import json
+import time
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncIterator
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -17,10 +20,19 @@ from src.config import (
     STATIC_DIR,
     sanitize_settings_for_client,
 )
+from src.data.market_intel import build_stock_evidence_packet
 from src.data.quotes import fetch_tencent_quotes, search_a_share_stocks
 from src.data.symbols import normalize_a_share_symbol
 from src.db import Database, now_iso
+from src.debate.engine import (
+    get_prediction_detail,
+    list_predictions,
+    run_weekly_debate,
+)
+from src.llm.clients import build_clients_from_settings
 from src.portfolio import FeeConfig, compute_position, estimate_a_share_fee
+from src.tracking.midweek import run_midweek_light_check, run_midweek_revision
+from src.tracking.review import get_review_scoreboard, run_weekly_review
 
 
 class WatchlistCreateRequest(BaseModel):
@@ -54,6 +66,29 @@ class SettingsUpdateRequest(BaseModel):
     values: dict[str, Any]
 
 
+class DebateStartRequest(BaseModel):
+    symbol: str
+    custom_focus: str = Field(default="")
+    week_label: str = Field(default="")
+
+
+class MidweekActionRequest(BaseModel):
+    user_note: str = Field(default="")
+    check_id: int | None = None
+
+
+class ReviewRunRequest(BaseModel):
+    actual_open: float | None = None
+    actual_close: float | None = None
+    actual_high: float | None = None
+    actual_low: float | None = None
+    actual_pct: float | None = None
+
+
+class MemoryToggleRequest(BaseModel):
+    active: bool
+
+
 def _get_fee_config(settings: dict[str, str]) -> FeeConfig:
     def _flt(k: str, fallback: float) -> float:
         try:
@@ -70,7 +105,7 @@ def _get_fee_config(settings: dict[str, str]) -> FeeConfig:
 
 
 def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> FastAPI:
-    app = FastAPI(title="大A下周关灯吗？", version="0.1.0")
+    app = FastAPI(title="大A下周关灯吗？", version="1.0.0")
     db = Database(db_path=db_path)
     app.state.db = db
     app.state.enable_live_quotes = enable_live_quotes
@@ -90,7 +125,7 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
         return {
             "status": "ok",
             "app": "is-ashare-lights-out-nextweek",
-            "stage": "Stage 1 - Desktop Client & Portfolio Ledger",
+            "version": "1.0.0",
             "time": now_iso(),
         }
 
@@ -111,6 +146,17 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             return {"items": []}
         return {"items": search_a_share_stocks(q)}
 
+    @app.get("/api/data/packet/{symbol}")
+    async def preview_evidence_packet(symbol: str, fresh: bool = False) -> dict[str, Any]:
+        try:
+            norm = normalize_a_share_symbol(symbol)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        with db.connect() as conn:
+            row = conn.execute("SELECT name FROM watchlist WHERE symbol = ?", (norm.code,)).fetchone()
+        name = row["name"] if row else ""
+        return await build_stock_evidence_packet(norm.code, stock_name=name, db=db, use_cache=not fresh)
+
     # ---------- Watchlist & Portfolio ----------
 
     @app.get("/api/watchlist")
@@ -122,11 +168,23 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             all_trades = conn.execute(
                 "SELECT * FROM trades ORDER BY trade_date ASC, id ASC"
             ).fetchall()
+            latest_preds = conn.execute(
+                """
+                SELECT p.id, p.symbol, p.week_label, p.version, p.lights_rating,
+                       p.expected_direction, p.expected_low_pct, p.expected_high_pct,
+                       p.confidence, p.created_at
+                FROM predictions p
+                INNER JOIN (
+                    SELECT symbol, MAX(id) AS max_id FROM predictions GROUP BY symbol
+                ) latest ON p.id = latest.max_id
+                """
+            ).fetchall()
 
         trades_by_symbol: dict[str, list[dict[str, Any]]] = {}
         for row in all_trades:
-            sym = row["symbol"]
-            trades_by_symbol.setdefault(sym, []).append(dict(row))
+            trades_by_symbol.setdefault(row["symbol"], []).append(dict(row))
+
+        pred_by_symbol = {row["symbol"]: dict(row) for row in latest_preds}
 
         symbols = [row["symbol"] for row in stocks]
         quotes = (
@@ -146,14 +204,10 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             sym = row["symbol"]
             quote = quotes.get(sym)
             last_price = quote.get("price") if quote else None
-            # Auto-fill stock name if missing and quote returned one
             stock_name = row["name"] or (quote.get("name") if quote else "")
             if stock_name and not row["name"]:
                 with db.connect() as conn:
-                    conn.execute(
-                        "UPDATE watchlist SET name = ? WHERE symbol = ?",
-                        (stock_name, sym),
-                    )
+                    conn.execute("UPDATE watchlist SET name = ? WHERE symbol = ?", (stock_name, sym))
 
             pos_obj = compute_position(sym, trades_by_symbol.get(sym, []))
             pos = pos_obj.with_market_price(last_price)
@@ -180,7 +234,7 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
                     "updated_at": row["updated_at"],
                     "quote": quote,
                     "position": {**pos, "day_pnl": day_pnl},
-                    "latest_prediction": None,
+                    "latest_prediction": pred_by_symbol.get(sym),
                 }
             )
 
@@ -220,9 +274,7 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
 
         ts = now_iso()
         with db.connect() as conn:
-            existing = conn.execute(
-                "SELECT id FROM watchlist WHERE symbol = ?", (norm.code,)
-            ).fetchone()
+            existing = conn.execute("SELECT id FROM watchlist WHERE symbol = ?", (norm.code,)).fetchone()
             if existing:
                 raise HTTPException(status_code=409, detail=f"自选股 {norm.code} 已存在")
 
@@ -268,10 +320,7 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
         values.append(norm.code)
 
         with db.connect() as conn:
-            cur = conn.execute(
-                f"UPDATE watchlist SET {', '.join(fields)} WHERE symbol = ?",
-                values,
-            )
+            cur = conn.execute(f"UPDATE watchlist SET {', '.join(fields)} WHERE symbol = ?", values)
             if cur.rowcount == 0:
                 raise HTTPException(status_code=404, detail=f"未找到自选股 {norm.code}")
         return {"status": "ok", "symbol": norm.code}
@@ -312,7 +361,7 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             "name": stock["name"],
             "quote": quote,
             "position": pos.with_market_price(last_price),
-            "trades": list(reversed(trade_list)),  # newest first for UI
+            "trades": list(reversed(trade_list)),
         }
 
     @app.post("/api/trades", status_code=201)
@@ -373,7 +422,6 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
                 "amount": amount,
                 "fee": fee,
             }
-            # Validate chronological consistency before saving
             candidate_rows = sorted(
                 [dict(r) for r in existing_rows] + [{**new_entry, "id": 10**9}],
                 key=lambda x: (x["trade_date"], x["id"]),
@@ -415,15 +463,150 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             try:
                 compute_position(symbol, [dict(r) for r in remaining])
             except ValueError as exc:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"删除该记录会导致后续卖出股数超限：{exc}",
-                ) from exc
+                raise HTTPException(status_code=400, detail=f"删除该记录会导致后续卖出股数超限：{exc}") from exc
             conn.execute("DELETE FROM trades WHERE id = ?", (trade_id,))
             conn.execute("UPDATE watchlist SET updated_at = ? WHERE symbol = ?", (now_iso(), symbol))
         return {"status": "ok", "deleted_id": trade_id, "symbol": symbol}
 
-    # ---------- Settings ----------
+    # ---------- Debate Engine & Predictions (Stage 3) ----------
+
+    @app.post("/api/debate/stream")
+    async def stream_weekly_debate(payload: DebateStartRequest) -> StreamingResponse:
+        queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+
+        async def on_progress(step: str, message: str, data: dict[str, Any] | None) -> None:
+            await queue.put({"step": step, "message": message, "data": data})
+
+        async def worker() -> None:
+            try:
+                await run_weekly_debate(
+                    db=db,
+                    symbol=payload.symbol,
+                    custom_focus=payload.custom_focus,
+                    week_label=payload.week_label,
+                    on_progress=on_progress,
+                )
+            except Exception as exc:
+                await queue.put({"step": "error", "message": str(exc), "data": None})
+            finally:
+                await queue.put(None)
+
+        task = asyncio.create_task(worker())
+
+        async def event_generator() -> AsyncIterator[str]:
+            try:
+                while True:
+                    event = await queue.get()
+                    if event is None:
+                        break
+                    yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+            finally:
+                if not task.done():
+                    task.cancel()
+
+        return StreamingResponse(
+            event_generator(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.get("/api/predictions")
+    def api_list_predictions(symbol: str | None = None, limit: int = 30) -> dict[str, Any]:
+        try:
+            items = list_predictions(db, symbol=symbol, limit=limit)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"items": items}
+
+    @app.get("/api/predictions/{prediction_id}")
+    def api_get_prediction(prediction_id: int) -> dict[str, Any]:
+        try:
+            return {"prediction": get_prediction_detail(db, prediction_id)}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.delete("/api/predictions/{prediction_id}")
+    def api_delete_prediction(prediction_id: int) -> dict[str, Any]:
+        with db.connect() as conn:
+            cur = conn.execute("DELETE FROM predictions WHERE id = ?", (prediction_id,))
+            if cur.rowcount == 0:
+                raise HTTPException(status_code=404, detail="推演记录不存在")
+        return {"status": "ok", "deleted_id": prediction_id}
+
+    # ---------- Mid-Week Tracking & Weekend Review (Stage 4) ----------
+
+    @app.post("/api/tracking/check/{prediction_id}")
+    async def api_midweek_check(prediction_id: int, payload: MidweekActionRequest) -> dict[str, Any]:
+        try:
+            res = await run_midweek_light_check(db=db, prediction_id=prediction_id, user_note=payload.user_note)
+            return {"status": "ok", "check": res}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/tracking/revise/{prediction_id}")
+    async def api_midweek_revise(prediction_id: int, payload: MidweekActionRequest) -> dict[str, Any]:
+        try:
+            revised = await run_midweek_revision(
+                db=db,
+                prediction_id=prediction_id,
+                user_note=payload.user_note,
+                check_id=payload.check_id,
+            )
+            return {"status": "ok", "prediction": revised}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/reviews/{prediction_id}")
+    async def api_run_review(prediction_id: int, payload: ReviewRunRequest | None = None) -> dict[str, Any]:
+        actual_override = None
+        if payload and payload.actual_pct is not None and payload.actual_close is not None:
+            actual_override = {
+                "actual_open": payload.actual_open or payload.actual_close,
+                "actual_close": payload.actual_close,
+                "actual_high": payload.actual_high or payload.actual_close,
+                "actual_low": payload.actual_low or payload.actual_close,
+                "actual_pct": payload.actual_pct,
+            }
+        try:
+            review = await run_weekly_review(
+                db=db,
+                prediction_id=prediction_id,
+                actual_override=actual_override,
+            )
+            return {"status": "ok", "review": review}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/reviews/scoreboard")
+    def api_scoreboard() -> dict[str, Any]:
+        return get_review_scoreboard(db)
+
+    @app.patch("/api/memories/{memory_id}")
+    def api_toggle_memory(memory_id: int, payload: MemoryToggleRequest) -> dict[str, Any]:
+        with db.connect() as conn:
+            cur = conn.execute(
+                "UPDATE stock_memories SET active = ? WHERE id = ?",
+                (1 if payload.active else 0, memory_id),
+            )
+            if cur.rowcount == 0:
+                raise HTTPException(status_code=404, detail="复盘记忆不存在")
+        return {"status": "ok", "id": memory_id, "active": payload.active}
+
+    @app.delete("/api/memories/{memory_id}")
+    def api_delete_memory(memory_id: int) -> dict[str, Any]:
+        with db.connect() as conn:
+            cur = conn.execute("DELETE FROM stock_memories WHERE id = ?", (memory_id,))
+            if cur.rowcount == 0:
+                raise HTTPException(status_code=404, detail="复盘记忆不存在")
+        return {"status": "ok", "deleted_id": memory_id}
+
+    # ---------- Settings & Connectivity Test ----------
 
     @app.get("/api/settings")
     def get_settings() -> dict[str, Any]:
@@ -436,11 +619,70 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             if key not in DEFAULT_SETTINGS:
                 continue
             str_val = "" if val is None else str(val).strip()
-            # Keep existing secret untouched if client submitted masked placeholder
             if key in SECRET_SETTING_KEYS and "****" in str_val:
                 continue
             updates[key] = str_val
         updated = db.update_settings(updates)
         return {"status": "ok", "settings": sanitize_settings_for_client(updated)}
+
+    @app.post("/api/settings/test")
+    async def test_api_connections() -> dict[str, Any]:
+        settings = db.get_all_settings()
+        gemini, deepseek, bocha = build_clients_from_settings(settings)
+
+        async def _check_gemini() -> dict[str, Any]:
+            if not gemini.api_key:
+                return {"ok": False, "message": "未配置 Gemini API Key"}
+            t0 = time.perf_counter()
+            try:
+                r = await gemini.generate(
+                    system_prompt="简短回复",
+                    user_prompt="请只回复 OK",
+                    temperature=0.0,
+                    use_google_search=False,
+                    timeout=25.0,
+                )
+                return {
+                    "ok": True,
+                    "model": gemini.model,
+                    "latency_ms": int((time.perf_counter() - t0) * 1000),
+                    "reply": r.text[:40],
+                }
+            except Exception as exc:
+                return {"ok": False, "model": gemini.model, "message": str(exc)}
+
+        async def _check_deepseek() -> dict[str, Any]:
+            if not deepseek.api_key:
+                return {"ok": False, "message": "未配置 DeepSeek API Key"}
+            t0 = time.perf_counter()
+            try:
+                r = await deepseek.chat(
+                    system_prompt="简短回复",
+                    user_prompt="请只回复 OK",
+                    temperature=0.0,
+                    timeout=20.0,
+                )
+                return {
+                    "ok": True,
+                    "model": deepseek.model,
+                    "latency_ms": int((time.perf_counter() - t0) * 1000),
+                    "reply": r.text[:40],
+                }
+            except Exception as exc:
+                return {"ok": False, "model": deepseek.model, "message": str(exc)}
+
+        async def _check_bocha() -> dict[str, Any]:
+            if not bocha.enabled:
+                return {"ok": True, "skipped": True, "message": "未配置（可选，不影响运行）"}
+            t0 = time.perf_counter()
+            items = await bocha.search("A股 上证指数", count=1)
+            return {
+                "ok": len(items) > 0,
+                "latency_ms": int((time.perf_counter() - t0) * 1000),
+                "message": "连接正常" if items else "未返回搜索结果，请检查 Key",
+            }
+
+        g_res, d_res, b_res = await asyncio.gather(_check_gemini(), _check_deepseek(), _check_bocha())
+        return {"gemini": g_res, "deepseek": d_res, "bocha": b_res}
 
     return app

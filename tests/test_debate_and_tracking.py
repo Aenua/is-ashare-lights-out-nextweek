@@ -1,0 +1,284 @@
+"""End-to-end tests for 2-round 3-agent debate, blind-test isolation, mid-week tracking, and weekend review."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+
+from fastapi.testclient import TestClient
+
+from src.app.server import create_app
+from src.db import Database
+from src.debate.engine import get_prediction_detail, list_predictions, run_weekly_debate
+from src.llm.clients import BochaSearchClient, DeepSeekClient, GeminiClient, LLMResponse
+from src.tracking.midweek import run_midweek_light_check, run_midweek_revision
+from src.tracking.review import get_review_scoreboard, run_weekly_review
+
+
+class MockDeepSeek(DeepSeekClient):
+    def __init__(self) -> None:
+        super().__init__(api_key="mock-ds")
+        self.prompts: list[str] = []
+
+    async def chat(self, system_prompt: str, user_prompt: str, **kwargs: Any) -> LLMResponse:
+        self.prompts.append(user_prompt)
+        if "周中轻量巡检" in system_prompt:
+            payload = {
+                "severity": "WARNING",
+                "trigger_hit": True,
+                "recommend_revision": True,
+                "summary": "现价跌破预设支撑位且出现减持公告，建议触发深度修正。",
+                "matched_events": ["跌破支撑位 1480.0", "大股东减持计划"],
+            }
+        else:
+            payload = {
+                "stock_snapshot": "贵州茅台现价 1513 元，短期多头排列，获利盘 62%。",
+                "market_mood": "大A短线情绪温和，板块轮动偏消费。",
+                "hard_facts": [
+                    {"id": "E1", "tag": "一手数据", "date": "2026-12-06", "summary": "最新价 1513 元", "source_ref": "Q1"}
+                ],
+                "risk_red_flags": [],
+                "missing_data_notes": [],
+            }
+        return LLMResponse(text=json.dumps(payload, ensure_ascii=False), provider="deepseek", model="deepseek-chat", total_tokens=420)
+
+
+class MockGemini(GeminiClient):
+    def __init__(self) -> None:
+        super().__init__(api_key="mock-gm", model="gemini-4-carbon")
+        self.blind_prompts: list[tuple[str, str]] = []
+
+    async def generate(self, system_prompt: str, user_prompt: str, **kwargs: Any) -> LLMResponse:
+        if "个人仓位风控顾问" not in system_prompt and "复盘教练" not in system_prompt:
+            self.blind_prompts.append((system_prompt[:40], user_prompt))
+
+        if "多方研究员" in system_prompt and "第1轮" in system_prompt:
+            payload = {
+                "stance_strength": 7,
+                "core_thesis": "估值低位叠加资金回流，下周有望企稳上行",
+                "points": [{"title": "主力连续回流", "reasoning": "近5日净流入明显", "evidence_refs": ["E1"], "confidence": 78}],
+                "weak_link": "成交量尚未明显放大",
+                "search_highlights": ["2026-12-05 渠道批价企稳"],
+            }
+            sources = [{"title": "渠道调研", "url": "https://example.com/bull"}]
+        elif "空方风控官" in system_prompt and "第1轮" in system_prompt:
+            payload = {
+                "stance_strength": 6,
+                "core_thesis": "消费复苏斜率偏慢，上方套牢盘压制反弹高度",
+                "points": [{"title": "上方筹码压制", "reasoning": "1550上方套牢盘密集", "evidence_refs": ["E1"], "confidence": 70}],
+                "weak_link": "高股息底部承接较强",
+                "search_highlights": ["2026-12-05 机构下调板块增速预期"],
+            }
+            sources = [{"title": "反共识风控", "url": "https://example.com/bear"}]
+        elif "第1轮审理" in system_prompt:
+            payload = {
+                "preliminary_observation": "多方看资金回流，空方看上方套牢盘压制，核心在于量能能否突破。",
+                "consensus_facts": ["现价位于1513元附近"],
+                "key_disputes": [{"topic": "量能与抛压", "bull_claim": "资金回流", "bear_claim": "解套盘压制", "why_it_matters": "决定突破成败"}],
+                "questions_for_bull": ["若缩量如何消化1550压力？"],
+                "questions_for_bear": ["若大盘放量普涨空方逻辑如何失效？"],
+                "evidence_audit": "双方均引用了有效证据。",
+            }
+            sources = []
+        elif "第2轮交叉质证" in system_prompt:
+            payload = {
+                "rebuttals": [{"target_opponent_point": "核心分歧", "counter_argument": "正面回应", "evidence_refs": ["E1"]}],
+                "answers_to_judge": [{"question": "裁判问题", "answer": "补充举证"}],
+                "concessions": ["承认短期波动风险"],
+                "updated_confidence": 72,
+                "closing_statement": "维持己方核心判断。",
+            }
+            sources = []
+        elif "最终盲测裁决" in system_prompt:
+            payload = {
+                "lights_rating": "小吃一口",
+                "expected_direction": "UP",
+                "expected_low_pct": 1.0,
+                "expected_high_pct": 4.5,
+                "confidence": 74,
+                "support_price": 1480.0,
+                "resistance_price": 1565.0,
+                "invalidation_triggers": ["放量跌破1480元", "突发负面政策或减持"],
+                "bull_score_r2": 80,
+                "bear_score_r2": 72,
+                "winning_side": "BULL",
+                "verdict_summary": "资金回流叠加估值托底，下周震荡偏强，小幅吃肉概率较大。",
+                "detailed_rationale": "综合两轮辩论，多方证据更扎实，但仍需关注1565元压力区。",
+                "key_watch_dates": ["周三社融数据"],
+            }
+            sources = []
+        elif "个人仓位风控顾问" in system_prompt:
+            payload = {
+                "position_status": "当前持仓小幅浮盈，具备一定安全垫。",
+                "action_summary": "依托1480支撑持有，冲高至1565附近分批止盈。",
+                "if_breakout_resistance": "放量站稳1565可保留底仓博弈主升。",
+                "if_break_support": "跌破1480且反抽无力建议减仓风控。",
+                "if_sideways": "可在1490-1550区间轻仓做T。",
+                "risk_control_line": "1480元作为本周止盈/风控观察线。",
+            }
+            sources = []
+        elif "深度修正裁决" in system_prompt:
+            payload = {
+                "revision_reason": "突发减持且放量跌破1480支撑，下调评级为关灯预警。",
+                "v1_audit": "v1低估了突发减持抛压。",
+                "lights_rating": "关灯预警",
+                "expected_direction": "DOWN",
+                "expected_low_pct": -5.0,
+                "expected_high_pct": -1.5,
+                "confidence": 81,
+                "support_price": 1420.0,
+                "resistance_price": 1485.0,
+                "invalidation_triggers": ["放量反包站回1490元"],
+                "verdict_summary": "支撑失守+利空发酵，修正为防御避险。",
+                "detailed_rationale": "原看多逻辑已证伪，本周剩余交易日以控回撤为主。",
+            }
+            sources = [{"title": "公告核实", "url": "https://example.com/rev"}]
+        else:
+            # Weekly review
+            payload = {
+                "bull_score": 45,
+                "bear_score": 88,
+                "judge_score": 82,
+                "review_markdown": "### 一、实盘对照\n周中及时修正避免了大幅回撤。",
+                "lessons": [
+                    {"lesson": "放量跌破预设支撑并伴随减持公告时应果断降级", "category": "风险控制", "scope": "STOCK"},
+                    {"lesson": "高位缩量反弹需重点防范上方套牢盘抛压", "category": "资金筹码", "scope": "GLOBAL"},
+                ],
+            }
+            sources = []
+
+        return LLMResponse(
+            text=json.dumps(payload, ensure_ascii=False),
+            provider="gemini",
+            model="gemini-4-carbon",
+            total_tokens=1100,
+            grounding_sources=sources,
+        )
+
+
+def _mock_packet() -> dict[str, Any]:
+    return {
+        "symbol": "600519",
+        "market": "sh",
+        "name": "贵州茅台",
+        "as_of": "2026-12-06T02:00:00",
+        "quote": {"price": 1513.0, "change_pct": 1.2, "turnover_pct": 0.4},
+        "technicals": {"status": "ok", "last_close": 1513.0},
+        "chips": {"status": "ok", "profit_ratio_pct": 62.0},
+        "sources_status": {"tencent_quote": "ok", "tencent_kline": "ok"},
+        "ok_source_count": 2,
+        "total_source_count": 2,
+        "evidence_items": [{"id": "Q1", "category": "一手行情", "source": "tencent", "date": "2026-12-06", "text": "现价1513元"}],
+    }
+
+
+def test_full_debate_tracking_revision_and_review_loop(tmp_path: Path) -> None:
+    app = create_app(db_path=tmp_path / "loop.db", enable_live_quotes=False)
+    client = TestClient(app)
+    db: Database = app.state.db
+
+    # Add stock with distinctive personal holding cost (1388.88) so we can verify blind-test isolation!
+    assert (
+        client.post(
+            "/api/watchlist",
+            json={"symbol": "600519", "name": "贵州茅台", "initial_shares": 200, "initial_cost": 1388.88},
+        ).status_code
+        == 201
+    )
+
+    mock_gm = MockGemini()
+    mock_ds = MockDeepSeek()
+    mock_bocha = BochaSearchClient("")
+    steps_seen: list[str] = []
+
+    async def on_prog(step: str, msg: str, data: Any) -> None:
+        steps_seen.append(step)
+
+    # 1. Run full 2-round 3-agent debate
+    v1 = asyncio.run(
+        run_weekly_debate(
+            db=db,
+            symbol="600519",
+            week_label="2026-W50",
+            on_progress=on_prog,
+            gemini_client=mock_gm,
+            deepseek_client=mock_ds,
+            bocha_client=mock_bocha,
+            preloaded_packet=_mock_packet(),
+        )
+    )
+    assert v1["version"] == 1
+    assert v1["lights_rating"] == "小吃一口"
+    assert v1["support_price"] == 1480.0
+    assert v1["position_advice"]["position_snapshot"]["shares"] == 200.0
+    assert "done" in steps_seen
+
+    # CRITICAL INVARIANT: Verify user's personal cost (1388.88) NEVER leaked into blind Bull/Bear/Judge prompts!
+    assert len(mock_gm.blind_prompts) == 6  # bull_r1, bear_r1, judge_r1, bull_r2, bear_r2, judge_r2
+    for stage_tag, prompt_text in mock_gm.blind_prompts:
+        assert "1388.88" not in prompt_text, f"Position cost leaked into blind stage: {stage_tag}"
+
+    # 2. Mid-week Tier 1 lightweight check (DeepSeek)
+    chk = asyncio.run(
+        run_midweek_light_check(
+            db=db,
+            prediction_id=v1["id"],
+            deepseek_client=mock_ds,
+            live_quote_override={"price": 1470.0, "change_pct": -2.8},
+            skip_external_fetch=True,
+        )
+    )
+    assert chk["severity"] == "WARNING"
+    assert chk["trigger_hit"] is True
+    assert chk["recommend_revision"] is True
+
+    # 3. Mid-week Tier 2 deep revision (creates v2 while keeping v1 intact!)
+    v2 = asyncio.run(
+        run_midweek_revision(
+            db=db,
+            prediction_id=v1["id"],
+            user_note="跌破支撑+突发减持",
+            check_id=chk["id"],
+            gemini_client=mock_gm,
+            preloaded_packet=_mock_packet(),
+        )
+    )
+    assert v2["version"] == 2
+    assert v2["parent_id"] == v1["id"]
+    assert v2["lights_rating"] == "关灯预警"
+    # v1 remains untouched
+    v1_reloaded = get_prediction_detail(db, v1["id"])
+    assert v1_reloaded["lights_rating"] == "小吃一口"
+    assert len(list_predictions(db, symbol="600519")) == 2
+
+    # 4. Weekend objective review & memory loop
+    review = asyncio.run(
+        run_weekly_review(
+            db=db,
+            prediction_id=v2["id"],
+            actual_override={
+                "actual_open": 1510.0,
+                "actual_close": 1455.0,
+                "actual_high": 1520.0,
+                "actual_low": 1448.0,
+                "actual_pct": -3.83,
+            },
+            gemini_client=mock_gm,
+        )
+    )
+    assert review["direction_hit"] is True
+    assert review["range_hit"] is True
+    assert len(review["lessons"]) == 2
+
+    # 5. Verify scoreboard & memory management endpoints
+    sb = client.get("/api/reviews/scoreboard").json()
+    assert sb["stats"]["total_reviews"] == 1
+    assert sb["stats"]["direction_hit_rate_pct"] == 100.0
+    assert len(sb["memories"]) == 2
+
+    mem_id = sb["memories"][0]["id"]
+    assert client.patch(f"/api/memories/{mem_id}", json={"active": False}).status_code == 200
+    assert client.delete(f"/api/memories/{mem_id}").status_code == 200
+    assert len(client.get("/api/reviews/scoreboard").json()["memories"]) == 1
