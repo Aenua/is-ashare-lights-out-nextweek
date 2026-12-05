@@ -1276,3 +1276,210 @@ body {
   opacity: 1;
   transform: translateY(0);
 }
+
+/* ========== Frameless Window, Collapsible Indices & Persistent Add Card ========== */
+
+.add-stock-card {
+  width: 100%;
+  background: transparent;
+  border: 1px dashed rgba(255, 255, 255, 0.16);
+  border-radius: var(--radius-lg);
+  padding: 14px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: all 0.15s ease;
+}
+
+.add-stock-card:hover {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.3);
+  color: var(--text-primary);
+}
+
+.index-dropdown-anchor {
+  position: relative;
+}
+
+.sh-index-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-rail);
+  color: var(--text-primary);
+  font-size: 13px;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  transition: all 0.15s ease;
+}
+
+.sh-index-trigger:hover,
+.sh-index-trigger.open {
+  background: var(--bg-card);
+  border-color: var(--border-strong);
+}
+
+.sh-index-trigger .idx-name {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.sh-index-trigger .idx-val {
+  font-weight: 700;
+}
+
+.sh-index-trigger .idx-pct {
+  font-weight: 650;
+}
+
+.sh-index-trigger .idx-caret {
+  color: var(--text-muted);
+  font-size: 11px;
+  transition: transform 0.15s ease;
+}
+
+.sh-index-trigger.open .idx-caret {
+  transform: rotate(180deg);
+}
+
+.indices-popover {
+  position: absolute;
+  top: 42px;
+  left: 0;
+  width: 440px;
+  max-width: 82vw;
+  background: #28282b;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
+  padding: 14px;
+  z-index: 60;
+  display: none;
+}
+
+.indices-popover.open {
+  display: block;
+}
+
+.popover-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.pop-idx-card {
+  background: var(--bg-card);
+  border-radius: var(--radius-md);
+  padding: 9px 11px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pop-idx-name {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.pop-idx-price {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.popover-footer {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.popover-refresh-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 5px;
+}
+
+.popover-refresh-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+}
+
+/* Frameless Window Controls (Minimize & Close) */
+.window-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.win-btn {
+  width: 30px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.14s ease;
+}
+
+.win-btn:hover {
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--text-primary);
+}
+
+.win-btn.close:hover {
+  background: var(--up-pill);
+  color: #fff;
+}
+
+/* Serene Minimalist Empty State */
+.empty-welcome {
+  height: calc(100vh - 140px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  gap: 10px;
+  user-select: none;
+}
+
+.empty-glyph {
+  font-size: 32px;
+  color: rgba(255, 255, 255, 0.14);
+  line-height: 1;
+}
+
+.empty-caption {
+  font-size: 13px;
+  color: var(--text-muted);
+  letter-spacing: 0.4px;
+}
+
+.drag-spacer {
+  flex: 1;
+  min-height: 28px;
+  cursor: move;
+}

@@ -138,11 +138,25 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
 
     @app.get("/api/market/indices")
     def market_indices() -> dict[str, Any]:
-        codes = ["sh000001", "sz399001", "sz399006", "sh000300", "sh000688"]
+        index_specs = [
+            ("sh000001", "上证", "CN"),
+            ("sh000300", "沪深300", "CN"),
+            ("sz399001", "深成指", "CN"),
+            ("sz399006", "创业板", "CN"),
+            ("usDJI", "道指", "US"),
+            ("usIXIC", "纳指", "US"),
+            ("hkHSI", "恒生", "HK"),
+            ("hkHSTECH", "恒生科技", "HK"),
+        ]
         if not app.state.enable_live_quotes:
             return {"indices": []}
+        codes = [c for c, _, _ in index_specs]
         quotes = fetch_tencent_quotes(codes)
-        items = [quotes[c] for c in codes if c in quotes]
+        items = []
+        for code, short_name, region in index_specs:
+            q = quotes.get(code)
+            if q:
+                items.append({**q, "short_name": short_name, "region": region})
         return {"indices": items}
 
     @app.get("/api/stocks/search")

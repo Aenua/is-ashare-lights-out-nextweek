@@ -111,31 +111,68 @@ function showPane(name) {
 }
 
 // =====================================================================
-// Indices & Left Watchlist Rail
+// Collapsible Indices (SH default + 7 global/A-share on click) & 15s Market-Hours Refresh
 // =====================================================================
 
+function isAnyIndexMarketOpen() {
+  // Evaluate in Beijing time (UTC+8)
+  const now = new Date();
+  const utcMs = now.getTime() + now.getTimezoneOffset() * 60000;
+  const bj = new Date(utcMs + 8 * 3600000);
+  const day = bj.getDay(); // 0=Sun, 1=Mon ... 6=Sat
+  const hm = bj.getHours() * 60 + bj.getMinutes();
+
+  // CN A-share: Mon-Fri 09:15-11:35, 12:55-15:05
+  const cnOpen = day >= 1 && day <= 5 && ((hm >= 555 && hm <= 695) || (hm >= 775 && hm <= 905));
+  // HKEX: Mon-Fri 09:15-12:05, 12:55-16:10
+  const hkOpen = day >= 1 && day <= 5 && ((hm >= 555 && hm <= 725) || (hm >= 775 && hm <= 970));
+  // US (covers both DST 21:30-04:00 and Standard 22:30-05:00 Beijing time)
+  const usEvening = day >= 1 && day <= 5 && hm >= 1285;
+  const usEarlyMorning = day >= 2 && day <= 6 && hm <= 305;
+
+  return cnOpen || hkOpen || usEvening || usEarlyMorning;
+}
+
 async function loadIndices() {
-  const el = document.getElementById("indices-list");
   try {
     const data = await api("/api/market/indices");
-    if (!data.indices?.length) {
-      el.innerHTML = `<span class="muted small">暂未获取到指数</span>`;
-      return;
+    const items = data.indices || [];
+    const sh = items.find((x) => x.tx_code === "sh000001") || items[0];
+    const others = items.filter((x) => !sh || x.tx_code !== sh.tx_code);
+
+    if (sh) {
+      const cls = colorClass(sh.change_pct);
+      const priceEl = document.getElementById("sh-price");
+      const pctEl = document.getElementById("sh-pct");
+      priceEl.textContent = fmtPrice(sh.price);
+      pctEl.textContent = fmtPct(sh.change_pct);
+      pctEl.className = "idx-pct " + cls;
     }
-    el.innerHTML = data.indices
-      .map((i) => {
-        const cls = colorClass(i.change_pct);
-        return `
-          <div class="idx-item">
-            <span class="name">${esc(i.name)}</span>
-            <span class="val">${fmtPrice(i.price)}</span>
-            <span class="${cls}">${fmtPct(i.change_pct)}</span>
-          </div>
-        `;
-      })
-      .join("");
+
+    const grid = document.getElementById("indices-popover-grid");
+    grid.innerHTML = others.length
+      ? others
+          .map((idx) => {
+            const cls = colorClass(idx.change_pct);
+            return `
+              <div class="pop-idx-card">
+                <div>
+                  <div class="pop-idx-name">${esc(idx.short_name || idx.name)}</div>
+                  <div class="pop-idx-price">${fmtPrice(idx.price)}</div>
+                </div>
+                <div class="pct-pill ${cls}" style="min-width:58px; font-size:11.5px;">${fmtPct(idx.change_pct)}</div>
+              </div>
+            `;
+          })
+          .join("")
+      : `<div class="muted small">暂无更多指数数据</div>`;
+
+    const statusEl = document.getElementById("indices-market-status");
+    const open = isAnyIndexMarketOpen();
+    const ts = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+    statusEl.textContent = open ? `● 开盘时段 · 每15秒刷新 (${ts})` : `休市 · 更新于 ${ts}`;
   } catch (_) {
-    el.innerHTML = `<span class="muted small">指数加载失败</span>`;
+    document.getElementById("sh-price").textContent = "--";
   }
 }
 
@@ -145,22 +182,19 @@ async function loadWatchlist(keepSelection = true) {
     state.watchlist = data.items || [];
     renderMiniSummary(data.summary);
     renderWatchlistCards();
-    document.getElementById("last-sync-time").textContent =
-      "更新于 " + new Date().toLocaleTimeString("zh-CN", { hour12: false });
 
-    if (!state.watchlist.length) {
+    const exists = keepSelection && state.selectedSymbol && state.watchlist.some((x) => x.symbol === state.selectedSymbol);
+    if (!exists) {
       state.selectedSymbol = null;
-      document.getElementById("stock-empty-welcome").style.display = "block";
+      document.getElementById("stock-empty-welcome").style.display = "flex";
       document.getElementById("stock-detail-content").style.display = "none";
+      renderWatchlistCards();
       return;
     }
 
-    const exists = keepSelection && state.watchlist.some((x) => x.symbol === state.selectedSymbol);
-    const target = exists ? state.selectedSymbol : state.watchlist[0].symbol;
     if (state.activePane === "stock") {
-      await selectStock(target, false);
+      await selectStock(state.selectedSymbol, false);
     } else {
-      state.selectedSymbol = target;
       renderWatchlistCards();
     }
   } catch (err) {
@@ -169,6 +203,12 @@ async function loadWatchlist(keepSelection = true) {
 }
 
 function renderMiniSummary(s) {
+  const miniEl = document.getElementById("portfolio-mini");
+  if (!state.watchlist.length) {
+    miniEl.style.display = "none";
+    return;
+  }
+  miniEl.style.display = "flex";
   document.getElementById("mini-mv").textContent = `¥${fmtMoney(s.total_market_value)}`;
   const dCls = colorClass(s.total_day_pnl);
   const uCls = colorClass(s.total_unrealized_pnl);
@@ -176,23 +216,9 @@ function renderMiniSummary(s) {
     `<span class="${dCls}">${fmtMoney(s.total_day_pnl, true)}</span> / <span class="${uCls}">${fmtMoney(s.total_unrealized_pnl, true)}</span>`;
 }
 
-function renderWatchlistCards(filterText = "") {
+function renderWatchlistCards() {
   const container = document.getElementById("watchlist-cards");
-  const q = filterText.trim().toLowerCase();
-  const list = q
-    ? state.watchlist.filter(
-        (i) => i.symbol.toLowerCase().includes(q) || (i.name || "").toLowerCase().includes(q)
-      )
-    : state.watchlist;
-
-  if (!list.length) {
-    container.innerHTML = `<div class="muted small" style="padding:26px 10px; text-align:center;">
-      ${state.watchlist.length ? "无匹配自选股，可在上方下拉直接添加" : "暂无自选股，点击上方 ＋ 或搜索添加"}
-    </div>`;
-    return;
-  }
-
-  container.innerHTML = list
+  const cardsHtml = state.watchlist
     .map((item) => {
       const active = state.activePane === "stock" && state.selectedSymbol === item.symbol ? "active" : "";
       const price = item.quote?.price;
@@ -219,6 +245,15 @@ function renderWatchlistCards(filterText = "") {
       `;
     })
     .join("");
+
+  const addBtnHtml = `
+    <button type="button" class="add-stock-card" onclick="openModal('modal-add-stock')">
+      <span>＋</span>
+      <span>添加自选</span>
+    </button>
+  `;
+
+  container.innerHTML = cardsHtml + addBtnHtml;
 }
 
 // =====================================================================
@@ -831,7 +866,6 @@ function bindStockSearch(inputEl, dropdownEl, onSelect) {
   let timer = null;
   inputEl.addEventListener("input", () => {
     const q = inputEl.value.trim();
-    if (inputEl.id === "rail-search-input") renderWatchlistCards(q);
     clearTimeout(timer);
     if (!q) {
       dropdownEl.classList.remove("open");
@@ -867,28 +901,6 @@ function bindStockSearch(inputEl, dropdownEl, onSelect) {
     onSelect(row.dataset.symbol, row.dataset.name);
   });
 }
-
-bindStockSearch(
-  document.getElementById("rail-search-input"),
-  document.getElementById("rail-search-dropdown"),
-  async (symbol, name) => {
-    document.getElementById("rail-search-input").value = "";
-    renderWatchlistCards("");
-    if (state.watchlist.some((x) => x.symbol === symbol)) {
-      await selectStock(symbol, true);
-      return;
-    }
-    try {
-      await api("/api/watchlist", { method: "POST", body: JSON.stringify({ symbol, name }) });
-      showToast(`已添加自选股 ${name} (${symbol})`);
-      state.selectedSymbol = symbol;
-      state.activePane = "stock";
-      await loadWatchlist(true);
-    } catch (err) {
-      showToast(err.message);
-    }
-  }
-);
 
 bindStockSearch(
   document.getElementById("modal-search-input"),
@@ -1283,17 +1295,49 @@ document.getElementById("btn-test-conn").addEventListener("click", async () => {
 });
 
 // =====================================================================
-// Event Bindings & Boot
+// Event Bindings, Window Controls & Boot
 // =====================================================================
 
-document.getElementById("btn-open-add-stock").addEventListener("click", () => openModal("modal-add-stock"));
-document.getElementById("btn-open-quick-trade").addEventListener("click", () => openQuickTradeFor(state.selectedSymbol));
 document.getElementById("btn-hero-trade").addEventListener("click", () => openQuickTradeFor(state.selectedSymbol));
 document.getElementById("btn-pos-trade").addEventListener("click", () => openQuickTradeFor(state.selectedSymbol));
 document.getElementById("btn-drawer-add-trade").addEventListener("click", () => openQuickTradeFor(state.drawerSymbol));
 document.getElementById("btn-hero-history").addEventListener("click", () => openHistoryDrawer(state.selectedSymbol));
 document.getElementById("btn-pos-history").addEventListener("click", () => openHistoryDrawer(state.selectedSymbol));
 document.getElementById("btn-refresh-scoreboard").addEventListener("click", loadScoreboard);
+
+// Collapsible SH Index Popover
+const shTrigger = document.getElementById("sh-index-trigger");
+const idxPopover = document.getElementById("indices-popover");
+shTrigger.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const isOpen = idxPopover.classList.toggle("open");
+  shTrigger.classList.toggle("open", isOpen);
+  if (isOpen) loadIndices();
+});
+document.getElementById("btn-refresh-indices").addEventListener("click", async (e) => {
+  e.stopPropagation();
+  await loadIndices();
+});
+document.addEventListener("click", (e) => {
+  if (!e.target.closest(".index-dropdown-anchor")) {
+    idxPopover.classList.remove("open");
+    shTrigger.classList.remove("open");
+  }
+});
+
+// Frameless Desktop Window Controls (Minimize / Close)
+document.getElementById("btn-win-min").addEventListener("click", () => {
+  if (window.pywebview?.api?.minimize) {
+    window.pywebview.api.minimize();
+  }
+});
+document.getElementById("btn-win-close").addEventListener("click", () => {
+  if (window.pywebview?.api?.close) {
+    window.pywebview.api.close();
+  } else {
+    window.close();
+  }
+});
 
 document.getElementById("nav-scoreboard").addEventListener("click", () => {
   showPane("scoreboard");
@@ -1313,11 +1357,6 @@ document.getElementById("chart-range-tabs").addEventListener("click", (e) => {
   if (ov) renderPriceChart(ov.bars || [], state.chartDays, state.currentPrediction);
 });
 
-document.getElementById("btn-refresh-all").addEventListener("click", async () => {
-  await Promise.all([loadIndices(), loadWatchlist(true)]);
-  showToast("实时行情已刷新");
-});
-
 document.querySelectorAll("[data-close-modal]").forEach((btn) => {
   btn.addEventListener("click", () => closeModal(btn.dataset.closeModal));
 });
@@ -1326,6 +1365,13 @@ document.querySelectorAll(".modal-backdrop").forEach((bg) => {
     if (e.target === bg) bg.classList.remove("open");
   });
 });
+
+// Auto-refresh indices every 15s ONLY during active trading sessions (CN / HK / US)
+setInterval(() => {
+  if (isAnyIndexMarketOpen()) {
+    loadIndices();
+  }
+}, 15000);
 
 (async function boot() {
   await loadSettings();

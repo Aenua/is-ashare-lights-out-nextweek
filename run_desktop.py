@@ -1,7 +1,8 @@
 """Desktop client launcher for 《大A下周关灯吗？》.
 
 Starts the local FastAPI server on an available localhost port and opens
-a native Windows WebView2 standalone window via pywebview.
+a frameless native Windows WebView2 standalone window via pywebview,
+exposing minimize / close window controls to the frontend UI.
 Use `--web` to open in the default browser instead (e.g. for debugging).
 """
 
@@ -17,6 +18,24 @@ import httpx
 import uvicorn
 
 from src.app.server import create_app
+
+
+class DesktopWindowApi:
+    """JS bridge exposed to pywebview (`window.pywebview.api.*`)."""
+
+    def __init__(self) -> None:
+        self._window = None
+
+    def bind(self, window) -> None:
+        self._window = window
+
+    def minimize(self) -> None:
+        if self._window is not None:
+            self._window.minimize()
+
+    def close(self) -> None:
+        if self._window is not None:
+            self._window.destroy()
 
 
 def _find_free_port(host: str = "127.0.0.1") -> int:
@@ -69,14 +88,19 @@ def main() -> None:
 
     import webview
 
-    webview.create_window(
-        title="大A下周关灯吗？ · A股周度推演终端",
+    window_api = DesktopWindowApi()
+    win = webview.create_window(
+        title="大A下周关灯吗？",
         url=url,
         width=1360,
         height=860,
-        min_size=(1060, 680),
+        min_size=(1040, 660),
+        frameless=True,
+        easy_drag=False,
         background_color="#1c1c1e",
+        js_api=window_api,
     )
+    window_api.bind(win)
     webview.start(gui="edgechromium")
     server.should_exit = True
 
