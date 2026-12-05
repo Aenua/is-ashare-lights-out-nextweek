@@ -3,355 +3,326 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>大A下周关灯吗？ · A股周度推演客户端</title>
+  <title>大A下周关灯吗？</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
   <div class="app-shell">
-    <!-- Left Navigation Sidebar -->
-    <aside class="sidebar">
-      <div class="brand">
-        <div class="brand-badge">灯</div>
+    <!-- Left Floating Watchlist Rail (Apple Stocks Style) -->
+    <aside class="watchlist-rail">
+      <div class="rail-header">
         <div>
-          <div class="brand-title">大A下周关灯吗？</div>
-          <div class="brand-sub">A股周度多空推演终端</div>
+          <div class="rail-title">自选股</div>
+          <div class="rail-title-sub">大A下周关灯吗？</div>
+        </div>
+        <div class="rail-icon-actions">
+          <button class="rail-icon-btn" id="btn-open-add-stock" title="添加自选股与期初持仓">＋</button>
+          <button class="rail-icon-btn" id="btn-open-quick-trade" title="极速记一笔">⚡</button>
+          <button class="rail-icon-btn" id="btn-refresh-all" title="刷新行情">↻</button>
         </div>
       </div>
 
-      <nav class="nav-list">
-        <button class="nav-item active" data-view="portfolio">
-          <span class="nav-icon">📊</span>
-          <span>自选与持仓</span>
-        </button>
-        <button class="nav-item" data-view="debate">
-          <span class="nav-icon">⚖️</span>
-          <span>周度推演剧场</span>
-        </button>
-        <button class="nav-item" data-view="tracking">
-          <span class="nav-icon">🛰️</span>
-          <span>追踪与周末复盘</span>
-        </button>
-        <button class="nav-item" data-view="settings">
-          <span class="nav-icon">⚙️</span>
-          <span>模型与费率设置</span>
-        </button>
-      </nav>
+      <div class="rail-search-wrap">
+        <span class="rail-search-icon">🔍</span>
+        <input
+          type="text"
+          id="rail-search-input"
+          class="rail-search-input"
+          placeholder="搜索代码或名称添加..."
+          autocomplete="off"
+        />
+        <div class="rail-search-dropdown" id="rail-search-dropdown"></div>
+      </div>
 
-      <div class="sidebar-footer">
-        <div class="model-pill">
-          <span class="dot"></span>
-          <span>满血双核模式</span>
+      <div class="watchlist-cards" id="watchlist-cards">
+        <div class="muted small" style="padding: 20px 8px; text-align:center;">加载中...</div>
+      </div>
+
+      <div class="rail-footer">
+        <div class="portfolio-mini">
+          <div class="pm-row">
+            <span class="pm-label">总持仓市值</span>
+            <span class="pm-val" id="mini-mv">¥0.00</span>
+          </div>
+          <div class="pm-row">
+            <span class="pm-label">今日 / 浮动盈亏</span>
+            <span class="pm-val" id="mini-pnl">-- / --</span>
+          </div>
         </div>
-        <div class="footer-hint" id="api-status-hint">正在检测 API 配置...</div>
+        <div class="rail-nav-bar">
+          <button class="rail-nav-btn" id="nav-scoreboard" data-pane="scoreboard">📊 复盘胜率</button>
+          <button class="rail-nav-btn" id="nav-settings" data-pane="settings">⚙️ 设置</button>
+        </div>
       </div>
     </aside>
 
-    <!-- Main Workspace -->
-    <main class="main-content">
-      <!-- Top Indices Ticker -->
-      <header class="top-bar">
-        <div class="indices-strip" id="indices-strip">
-          <span class="muted">正在加载大盘指数...</span>
+    <!-- Right Main Detail Canvas -->
+    <main class="detail-canvas">
+      <!-- Minimal Top Market Indices Strip -->
+      <div class="indices-bar">
+        <div class="indices-list" id="indices-list">
+          <span class="muted small">加载大盘指数...</span>
         </div>
-        <div class="top-actions">
-          <span class="muted small" id="last-sync-time"></span>
-          <button class="btn btn-ghost btn-sm" id="btn-refresh-all">刷新行情</button>
-        </div>
-      </header>
+        <span class="muted small" id="last-sync-time"></span>
+      </div>
 
-      <!-- View 1: Watchlist & Portfolio -->
-      <section class="view active" id="view-portfolio">
-        <div class="kpi-grid">
-          <div class="kpi-card">
-            <div class="kpi-label">总持仓市值 (元)</div>
-            <div class="kpi-value" id="kpi-mv">--</div>
-            <div class="kpi-sub" id="kpi-cost">持仓成本 --</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">今日预估盈亏</div>
-            <div class="kpi-value" id="kpi-day-pnl">--</div>
-            <div class="kpi-sub" id="kpi-holding-count">持仓 -- / 自选 --</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">持仓浮动盈亏</div>
-            <div class="kpi-value" id="kpi-unrealized">--</div>
-            <div class="kpi-sub" id="kpi-unrealized-pct">收益率 --</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">累计已实现盈亏</div>
-            <div class="kpi-value" id="kpi-realized">--</div>
-            <div class="kpi-sub" id="kpi-total-pnl">总盈亏 --</div>
-          </div>
+      <!-- Pane 1: Stock Detail (Default Master-Detail View) -->
+      <section class="pane active" id="pane-stock">
+        <div class="empty-welcome" id="stock-empty-welcome">
+          <div style="font-size: 36px; margin-bottom: 10px;">💡</div>
+          <h2 style="color: var(--text-primary); margin-bottom: 8px;">大A下周关灯吗？</h2>
+          <p class="small" style="max-width: 440px; margin: 0 auto 18px;">
+            在左侧搜索框直接输入股票代码或中文名（如 <strong>600519</strong>、<strong>宁德时代</strong>）即可添加自选股，查看走势、管理持仓，并一键启动 Gemini 4 Carbon + DeepSeek 满血两轮多空推演。
+          </p>
+          <button class="pill-btn primary" onclick="openModal('modal-add-stock')">＋ 添加第一只自选股</button>
         </div>
 
-        <div class="panel">
-          <div class="panel-header">
-            <div>
-              <h2>自选股与持仓明细</h2>
-              <p class="muted small">所有自选、持仓、流水与推演仅保存在本地 <code>data/app.db</code>，不会上传至 GitHub</p>
-            </div>
-            <div class="btn-group">
-              <button class="btn btn-primary" id="btn-open-add-stock">+ 添加自选股</button>
-              <button class="btn btn-accent" id="btn-open-quick-trade">⚡ 极速记一笔</button>
-            </div>
-          </div>
-
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>标的</th>
-                  <th class="num">现价 / 涨跌</th>
-                  <th class="num">持仓股数 / 市值</th>
-                  <th class="num">持仓均价 / 摊薄成本</th>
-                  <th class="num">浮动盈亏</th>
-                  <th class="num">已实现盈亏</th>
-                  <th>最新下周推演</th>
-                  <th class="right">操作</th>
-                </tr>
-              </thead>
-              <tbody id="watchlist-tbody">
-                <tr>
-                  <td colspan="8" class="empty-cell">加载中...</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </section>
-
-      <!-- View 2: Live 2-Round 3-Agent Debate Theater -->
-      <section class="view" id="view-debate">
-        <div class="debate-layout">
-          <!-- Left: Launcher & History List -->
-          <div class="debate-left">
-            <div class="panel">
-              <div class="panel-header" style="margin-bottom: 12px;">
-                <h2>🚀 发起下周推演</h2>
-              </div>
-              <div class="form-grid">
-                <label class="field">
-                  <span>选择推演标的</span>
-                  <select id="debate-symbol-select"></select>
-                </label>
-                <label class="field">
-                  <span>补充关注焦点（可选）</span>
-                  <input type="text" id="debate-custom-focus" placeholder="例如：下周财报预告、板块轮动、解禁影响" />
-                </label>
-                <div class="btn-group">
-                  <button class="btn btn-accent" id="btn-start-debate" style="flex:1;">开始满血两轮推演</button>
-                  <button class="btn btn-ghost btn-sm" id="btn-preview-packet" title="免费拉取17项A股一手数据不消耗LLM">预览数据</button>
-                </div>
-              </div>
-              <div class="progress-log" id="debate-progress-log" style="display:none;"></div>
-            </div>
-
-            <div class="panel">
-              <div class="panel-header" style="margin-bottom: 10px;">
-                <h2>📚 历史推演档案</h2>
-                <button class="btn btn-ghost btn-xs" id="btn-refresh-preds">刷新</button>
-              </div>
-              <div class="pred-list" id="prediction-history-list">
-                <div class="muted small">暂无推演记录</div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Right: Structured Debate Report -->
-          <div class="debate-right">
-            <div class="panel" id="debate-report-panel">
-              <div class="empty-state" id="debate-empty-state">
-                <div style="font-size: 32px; margin-bottom: 8px;">⚖️</div>
-                <h3>大A下周关灯吗？两轮三角色推演剧场</h3>
-                <p class="muted small" style="max-width: 520px; margin: 8px auto 0;">
-                  在左侧选择一只自选股并点击<strong>「开始满血两轮推演」</strong>：<br />
-                  Python 拉取 17 项一手数据 → DeepSeek 清洗事实资料包 → Gemini 4 Carbon 驱动多空独立反共识联网调研 → 裁判一审质证（不站队） → 二轮交锋 → 盲测终审裁决 + 持仓策略映射。
-                </p>
-              </div>
-
-              <div id="debate-detail-container" style="display:none;">
-                <div class="report-topbar">
-                  <div>
-                    <h2 id="rep-title">--</h2>
-                    <div class="muted small" id="rep-meta">--</div>
-                  </div>
-                  <div class="btn-group">
-                    <button class="btn btn-ghost btn-sm" id="btn-goto-track">周中追踪 / 复盘</button>
-                  </div>
-                </div>
-
-                <div class="report-tabs" id="report-tabs">
-                  <button class="tab-btn active" data-tab="verdict">终审裁决 & 持仓预案</button>
-                  <button class="tab-btn" data-tab="rounds">两轮辩论实录</button>
-                  <button class="tab-btn" data-tab="evidence">原始事实资料包</button>
-                </div>
-
-                <div class="tab-pane active" id="tab-verdict"></div>
-                <div class="tab-pane" id="tab-rounds"></div>
-                <div class="tab-pane" id="tab-evidence"></div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- View 3: Mid-week Tracking & Weekend Review -->
-      <section class="view" id="view-tracking">
-        <div class="kpi-grid">
-          <div class="kpi-card">
-            <div class="kpi-label">已复盘周次</div>
-            <div class="kpi-value" id="sb-total">0</div>
-            <div class="kpi-sub" id="sb-range">区间命中率 --</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">方向胜率</div>
-            <div class="kpi-value" id="sb-dir-rate">--</div>
-            <div class="kpi-sub">客观真实周 K 核验</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">多方 / 空方 历史均分</div>
-            <div class="kpi-value" id="sb-bull-bear">-- / --</div>
-            <div class="kpi-sub">0 ~ 100 客观+归因分</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">裁判历史均分</div>
-            <div class="kpi-value" id="sb-judge">--</div>
-            <div class="kpi-sub" id="sb-mem-count">活跃经验记忆 0 条</div>
-          </div>
-        </div>
-
-        <div class="panel">
-          <div class="panel-header">
-            <div>
-              <h2>🛰️ 周中两级追踪 & 周末自动复盘</h2>
-              <p class="muted small">平时点「轻量巡检(DeepSeek)」低成本查证伪线；突发黑天鹅点「深度修正 v2」保留原判；周五收盘后点「周末复盘」沉淀记忆</p>
-            </div>
-            <button class="btn btn-ghost btn-sm" id="btn-refresh-tracking">刷新状态</button>
-          </div>
-          <div id="tracking-cards-list" class="tracking-grid">
-            <div class="muted small">暂无推演记录，请先在「周度推演剧场」生成本周推演。</div>
-          </div>
-        </div>
-
-        <div class="panel">
-          <div class="panel-header">
-            <div>
-              <h2>🧠 AI 复盘记忆库（自动注入未来推演）</h2>
-              <p class="muted small">周末复盘提炼的个股与全局经验教训会自动带入下一次推演的资料包；您可以随时停用或删除</p>
-            </div>
-          </div>
-          <div id="memory-list" class="memory-list">
-            <div class="muted small">暂无已沉淀的复盘记忆</div>
-          </div>
-        </div>
-      </section>
-
-      <!-- View 4: Settings -->
-      <section class="view" id="view-settings">
-        <form id="settings-form" class="settings-grid">
-          <div class="panel">
-            <div class="panel-header">
+        <div id="stock-detail-content" style="display:none;">
+          <!-- Hero Identity + Action Pills -->
+          <div class="stock-hero">
+            <div class="hero-identity">
+              <div class="stock-avatar" id="hero-avatar">股</div>
               <div>
-                <h2>🧠 Gemini 4 Carbon（Google AI Studio 官方）</h2>
-                <p class="muted small">负责多空两轮深度辩论、裁判质证与终审、黑天鹅 v2 修正与周末深度复盘</p>
+                <div class="hero-name-line">
+                  <span class="hero-symbol" id="hero-symbol">--</span>
+                  <span class="hero-fullname" id="hero-name">--</span>
+                </div>
+                <div class="hero-exchange" id="hero-exchange">--</div>
               </div>
-              <span class="badge" id="badge-gemini">未配置</span>
             </div>
-            <div class="form-grid">
+            <div class="hero-actions">
+              <button class="pill-btn" id="btn-hero-trade">⚡ 记一笔</button>
+              <button class="pill-btn" id="btn-hero-history">流水</button>
+              <button class="pill-btn primary" id="btn-hero-debate">⚖️ 推演下周</button>
+              <button class="pill-btn ghost" id="btn-hero-remove">－ 移出自选</button>
+            </div>
+          </div>
+
+          <!-- Big Price + Change Pill + Range Selector -->
+          <div class="price-bar">
+            <div class="price-main">
+              <span class="big-price" id="hero-price">--</span>
+              <span class="price-delta" id="hero-delta">--</span>
+              <span class="pct-pill flat" id="hero-pct">--</span>
+            </div>
+            <div class="range-tabs" id="chart-range-tabs">
+              <button class="range-btn" data-days="22">1月</button>
+              <button class="range-btn active" data-days="65">3月</button>
+              <button class="range-btn" data-days="130">6月</button>
+              <button class="range-btn" data-days="250">1年</button>
+            </div>
+          </div>
+
+          <!-- Clean Interactive Line Chart -->
+          <div class="chart-box" id="chart-box">
+            <svg class="chart-svg" id="price-chart-svg" viewBox="0 0 880 240" preserveAspectRatio="none"></svg>
+            <div class="chart-tooltip" id="chart-tooltip"></div>
+          </div>
+
+          <!-- Key Stats (3-Column Borderless Grid Matching Screenshot) -->
+          <div class="section-heading" style="margin-top: 8px;">
+            <h3>关键指标</h3>
+            <span class="muted small" id="stats-quote-time"></span>
+          </div>
+          <div class="key-stats-grid" id="key-stats-grid"></div>
+
+          <!-- My Position Summary (Same Minimalist 3-Column Style) -->
+          <div class="section-heading">
+            <h3>我的持仓</h3>
+            <div style="display:flex; gap:8px;">
+              <button class="pill-btn sm" id="btn-pos-trade">⚡ 记一笔</button>
+              <button class="pill-btn sm ghost" id="btn-pos-history">查看流水</button>
+            </div>
+          </div>
+          <div class="key-stats-grid" id="position-stats-grid"></div>
+
+          <!-- Weekly Debate & Mid-week Tracking Section -->
+          <div class="section-heading">
+            <h3>下周行情推演与追踪</h3>
+            <div class="version-pills" id="stock-version-pills"></div>
+          </div>
+
+          <div class="surface-card">
+            <div class="debate-controls">
+              <input
+                type="text"
+                id="debate-custom-focus"
+                class="clean-input"
+                style="flex:1; min-width: 220px;"
+                placeholder="可选：补充本周关注焦点（如财报预告、板块轮动、解禁影响）"
+              />
+              <button class="pill-btn primary" id="btn-start-debate">🚀 满血两轮推演</button>
+              <button class="pill-btn sm" id="btn-preview-packet" title="免费拉取17项A股一手数据不消耗Token">预览17源数据</button>
+            </div>
+            <div class="progress-log" id="debate-progress-log" style="display:none;"></div>
+
+            <div id="stock-prediction-area" style="margin-top: 14px;">
+              <div class="muted small">当前标的还没有下周推演记录，点击上方「🚀 满血两轮推演」即可开启多空两轮对抗推演。</div>
+            </div>
+          </div>
+
+          <!-- Latest Stock News & Announcements (2-Column Dark Rounded Cards Matching Screenshot!) -->
+          <div class="section-heading">
+            <h3>最新资讯与公告</h3>
+            <span class="muted small">来源：东方财富 / 交易所公告</span>
+          </div>
+          <div class="news-grid" id="stock-news-grid">
+            <div class="muted small">加载资讯中...</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Pane 2: Weekend Review Scoreboard & AI Memories -->
+      <section class="pane" id="pane-scoreboard">
+        <div class="section-heading" style="margin-top: 0;">
+          <h3 style="font-size: 22px;">📊 复盘胜率榜 & AI 记忆库</h3>
+          <button class="pill-btn sm" id="btn-refresh-scoreboard">刷新</button>
+        </div>
+
+        <div class="kpi-strip">
+          <div class="kpi-tile">
+            <div class="k">已复盘周次</div>
+            <div class="v" id="sb-total">0</div>
+            <div class="s" id="sb-range">区间命中率 --</div>
+          </div>
+          <div class="kpi-tile">
+            <div class="k">方向胜率</div>
+            <div class="v" id="sb-dir-rate">--</div>
+            <div class="s">真实周 K 客观核验</div>
+          </div>
+          <div class="kpi-tile">
+            <div class="k">多方 / 空方 均分</div>
+            <div class="v" id="sb-bull-bear">-- / --</div>
+            <div class="s">0 ~ 100 综合分</div>
+          </div>
+          <div class="kpi-tile">
+            <div class="k">裁判均分</div>
+            <div class="v" id="sb-judge">--</div>
+            <div class="s" id="sb-mem-count">活跃记忆 0 条</div>
+          </div>
+        </div>
+
+        <div class="section-heading">
+          <h3>全部推演追踪与周末复盘</h3>
+        </div>
+        <div id="all-tracking-list"></div>
+
+        <div class="section-heading">
+          <h3>🧠 AI 复盘记忆库（自动注入未来推演）</h3>
+        </div>
+        <div id="memory-list"></div>
+      </section>
+
+      <!-- Pane 3: Model & Fee Settings -->
+      <section class="pane" id="pane-settings">
+        <div class="section-heading" style="margin-top: 0;">
+          <h3 style="font-size: 22px;">⚙️ 模型与费率设置</h3>
+          <span class="muted small">所有密钥仅存本地 <code>data/app.db</code>，不上传 GitHub</span>
+        </div>
+
+        <form id="settings-form" class="form-stack">
+          <div class="surface-card">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+              <div>
+                <strong>🧠 Gemini 4 Carbon（Google AI Studio 官方）</strong>
+                <div class="muted small">多空两轮辩论、裁判质证与盲测终审、黑天鹅修正与周末复盘</div>
+              </div>
+              <span class="status-badge" id="badge-gemini">未配置</span>
+            </div>
+            <div class="form-stack">
               <label class="field">
                 <span>Gemini API Key</span>
                 <input type="password" name="gemini_api_key" placeholder="从 Google AI Studio 复制的 API Key" autocomplete="off" />
               </label>
+              <div class="two-col">
+                <label class="field">
+                  <span>模型 ID（Model Name）</span>
+                  <input type="text" name="gemini_model" placeholder="例如 gemini-2.5-pro 或 Carbon 模型 ID" />
+                </label>
+                <label class="field">
+                  <span>原生 Google Search 联网搜索</span>
+                  <select name="gemini_enable_search">
+                    <option value="true">开启（推荐）</option>
+                    <option value="false">关闭</option>
+                  </select>
+                </label>
+              </div>
               <label class="field">
-                <span>模型 ID（Model Name，可直接填 Google AI Studio 里的准确模型 ID）</span>
-                <input type="text" name="gemini_model" placeholder="例如 gemini-2.5-pro 或 Google AI Studio 中的 Carbon 模型 ID" />
-              </label>
-              <label class="field">
-                <span>Gemini 专用代理（可选，完全不影响国内 A 股与 DeepSeek 直连）</span>
-                <input type="text" name="gemini_proxy" placeholder="例如 http://127.0.0.1:7890（留空则走系统默认）" />
-              </label>
-              <label class="field">
-                <span>原生 Google Search 联网搜索</span>
-                <select name="gemini_enable_search">
-                  <option value="true">开启（推荐，多空首轮与黑天鹅修正自动联网检索）</option>
-                  <option value="false">关闭</option>
-                </select>
+                <span>Gemini 专用代理（可选，完全不影响国内 A 股和 DeepSeek 直连）</span>
+                <input type="text" name="gemini_proxy" placeholder="例如 http://127.0.0.1:7890" />
               </label>
             </div>
           </div>
 
-          <div class="panel">
-            <div class="panel-header">
+          <div class="surface-card">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
               <div>
-                <h2>⚡ DeepSeek（低成本高吞吐引擎）</h2>
-                <p class="muted small">负责 17 源资讯与公告清洗压缩、证据编号打标、周中轻量巡检</p>
+                <strong>⚡ DeepSeek（资料清洗 & 周中轻量巡检）</strong>
+                <div class="muted small">高吞吐、低成本清洗 17 项一手资料包与快讯巡检</div>
               </div>
-              <span class="badge" id="badge-deepseek">未配置</span>
+              <span class="status-badge" id="badge-deepseek">未配置</span>
             </div>
-            <div class="form-grid">
+            <div class="form-stack">
               <label class="field">
                 <span>DeepSeek API Key</span>
                 <input type="password" name="deepseek_api_key" placeholder="sk-..." autocomplete="off" />
               </label>
-              <label class="field">
-                <span>API Base URL</span>
-                <input type="text" name="deepseek_base_url" placeholder="https://api.deepseek.com/v1" />
-              </label>
-              <label class="field">
-                <span>DeepSeek 模型名</span>
-                <input type="text" name="deepseek_model" placeholder="deepseek-chat" />
-              </label>
+              <div class="two-col">
+                <label class="field">
+                  <span>API Base URL</span>
+                  <input type="text" name="deepseek_base_url" placeholder="https://api.deepseek.com/v1" />
+                </label>
+                <label class="field">
+                  <span>模型名</span>
+                  <input type="text" name="deepseek_model" placeholder="deepseek-chat" />
+                </label>
+              </div>
             </div>
           </div>
 
-          <div class="panel">
-            <div class="panel-header">
+          <div class="surface-card">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
               <div>
-                <h2>🔎 可选扩展：博查中文搜索（Bocha AI）</h2>
-                <p class="muted small">完全可选！不填也能正常运行；填入后可额外增强中文财经/社区反共识检索</p>
+                <strong>🔎 可选：博查中文搜索（Bocha AI）</strong>
+                <div class="muted small">非必须！不填也正常运行，填入可增强中文社区与财经文章检索</div>
               </div>
-              <span class="badge" id="badge-bocha">未配置（可选）</span>
+              <span class="status-badge" id="badge-bocha">未配置（可选）</span>
             </div>
-            <div class="form-grid">
-              <label class="field">
-                <span>博查 API Key（可选）</span>
-                <input type="password" name="bocha_api_key" placeholder="留空即可，后续需要再填" autocomplete="off" />
-              </label>
-            </div>
+            <label class="field">
+              <span>博查 API Key</span>
+              <input type="password" name="bocha_api_key" placeholder="留空即可" autocomplete="off" />
+            </label>
           </div>
 
-          <div class="panel">
-            <div class="panel-header">
-              <div>
-                <h2>🧾 A 股默认交易费率（自动估算手续费）</h2>
-                <p class="muted small">记一笔买卖时自动估算费用，也可以在弹窗中直接改写实付金额</p>
-              </div>
+          <div class="surface-card">
+            <div style="margin-bottom:12px;">
+              <strong>🧾 A 股默认交易费率</strong>
             </div>
-            <div class="form-grid two-col">
+            <div class="two-col">
               <label class="field">
-                <span>券商佣金费率（默认万2.5 = 0.00025）</span>
+                <span>券商佣金费率（默认万2.5）</span>
                 <input type="number" step="0.00001" name="default_commission_rate" />
               </label>
               <label class="field">
-                <span>最低佣金（元，默认 5）</span>
+                <span>最低佣金（元）</span>
                 <input type="number" step="0.1" name="min_commission" />
               </label>
               <label class="field">
-                <span>卖出印花税率（默认万5 = 0.0005）</span>
+                <span>卖出印花税率（默认万5）</span>
                 <input type="number" step="0.0001" name="stamp_duty_rate" />
               </label>
               <label class="field">
-                <span>过户费率（默认十万分之1 = 0.00001）</span>
+                <span>过户费率</span>
                 <input type="number" step="0.00001" name="transfer_fee_rate" />
               </label>
             </div>
           </div>
 
-          <div class="settings-actions">
-            <button type="button" class="btn btn-ghost" id="btn-test-conn">🧪 测试 API 连通性</button>
-            <button type="submit" class="btn btn-primary">保存设置</button>
+          <div style="display:flex; justify-content:flex-end; gap:10px;">
+            <button type="button" class="pill-btn" id="btn-test-conn">🧪 测试 API 连通性</button>
+            <button type="submit" class="pill-btn primary">保存设置</button>
           </div>
-          <div id="conn-test-result" class="trade-preview" style="display:none; margin-top:10px;"></div>
+          <div id="conn-test-result" class="preview-strip" style="display:none;"></div>
         </form>
       </section>
     </main>
@@ -362,32 +333,31 @@
     <div class="modal">
       <div class="modal-header">
         <h3>添加自选股</h3>
-        <button class="icon-btn" data-close-modal="modal-add-stock">✕</button>
+        <button class="icon-close" data-close-modal="modal-add-stock">✕</button>
       </div>
       <form id="form-add-stock" class="modal-body">
         <label class="field">
-          <span>搜索股票（输入代码、中文名或拼音）</span>
-          <input type="text" id="stock-search-input" placeholder="如：600519、茅台、宁德时代" autocomplete="off" />
-          <div class="search-dropdown" id="stock-search-dropdown"></div>
+          <span>搜索股票（代码、中文名或拼音）</span>
+          <input type="text" id="modal-search-input" placeholder="如：600519、茅台、宁德时代" autocomplete="off" />
+          <div class="rail-search-dropdown" id="modal-search-dropdown" style="top: 62px;"></div>
         </label>
         <div class="two-col">
           <label class="field">
             <span>A 股代码 *</span>
-            <input type="text" name="symbol" id="add-symbol" required placeholder="6位代码，如 600519" />
+            <input type="text" name="symbol" id="add-symbol" required placeholder="6位代码" />
           </label>
           <label class="field">
-            <span>股票名称（可留空自动识别）</span>
-            <input type="text" name="name" id="add-name" placeholder="如 贵州茅台" />
+            <span>股票名称</span>
+            <input type="text" name="name" id="add-name" placeholder="留空自动识别" />
           </label>
         </div>
-        <div class="divider-title">当前已有持仓？（选填，一键建仓无需补历史流水）</div>
         <div class="two-col">
           <label class="field">
-            <span>当前持仓股数</span>
+            <span>当前持仓股数（选填）</span>
             <input type="number" step="100" min="0" name="initial_shares" value="0" />
           </label>
           <label class="field">
-            <span>当前持仓成本价（元）</span>
+            <span>当前持仓成本价（选填）</span>
             <input type="number" step="0.001" min="0" name="initial_cost" value="0" />
           </label>
         </div>
@@ -396,8 +366,8 @@
           <input type="text" name="note" placeholder="例如：核心仓 / 波段观察" />
         </label>
         <div class="modal-footer">
-          <button type="button" class="btn btn-ghost" data-close-modal="modal-add-stock">取消</button>
-          <button type="submit" class="btn btn-primary">确认添加</button>
+          <button type="button" class="pill-btn ghost" data-close-modal="modal-add-stock">取消</button>
+          <button type="submit" class="pill-btn primary">确认添加</button>
         </div>
       </form>
     </div>
@@ -408,7 +378,7 @@
     <div class="modal">
       <div class="modal-header">
         <h3>⚡ 极速记一笔</h3>
-        <button class="icon-btn" data-close-modal="modal-quick-trade">✕</button>
+        <button class="icon-close" data-close-modal="modal-quick-trade">✕</button>
       </div>
       <form id="form-quick-trade" class="modal-body">
         <div class="two-col">
@@ -433,11 +403,11 @@
 
         <div class="two-col" id="trade-shares-price-row">
           <label class="field">
-            <span id="label-trade-shares">成交股数 *</span>
+            <span>成交股数 *</span>
             <input type="number" step="100" min="0" name="shares" id="trade-shares" placeholder="如 1000" />
           </label>
           <label class="field" id="field-trade-price">
-            <span id="label-trade-price">成交价格（元）*</span>
+            <span>成交价格（元）*</span>
             <input type="number" step="0.001" min="0" name="price" id="trade-price" placeholder="自动带出参考价" />
           </label>
         </div>
@@ -445,23 +415,23 @@
         <div class="two-col">
           <label class="field" id="field-trade-amount" style="display:none;">
             <span>现金分红金额（元）*</span>
-            <input type="number" step="0.01" min="0" name="amount" id="trade-amount" placeholder="税前/实收金额" />
+            <input type="number" step="0.01" min="0" name="amount" id="trade-amount" placeholder="实收或税前金额" />
           </label>
           <label class="field">
-            <span>交易费用 / 红利税（留空按默认费率自动算）</span>
+            <span>交易费用（留空自动算）</span>
             <input type="number" step="0.01" min="0" name="fee" id="trade-fee" placeholder="自动估算" />
           </label>
           <label class="field">
             <span>备注（可选）</span>
-            <input type="text" name="note" placeholder="如：盘中做T / 减仓锁利" />
+            <input type="text" name="note" placeholder="如：盘中做T / 止盈" />
           </label>
         </div>
 
-        <div class="trade-preview" id="trade-preview">填写股数与价格后将自动预览成交额与预估费用</div>
+        <div class="preview-strip" id="trade-preview">填写股数与价格后自动预览成交额与预估费用</div>
 
         <div class="modal-footer">
-          <button type="button" class="btn btn-ghost" data-close-modal="modal-quick-trade">取消</button>
-          <button type="submit" class="btn btn-primary">记入账本</button>
+          <button type="button" class="pill-btn ghost" data-close-modal="modal-quick-trade">取消</button>
+          <button type="submit" class="pill-btn primary">记入账本</button>
         </div>
       </form>
     </div>
@@ -475,14 +445,14 @@
           <h3 id="drawer-title">交易流水</h3>
           <div class="muted small" id="drawer-sub"></div>
         </div>
-        <button class="icon-btn" data-close-modal="drawer-history">✕</button>
+        <button class="icon-close" data-close-modal="drawer-history">✕</button>
       </div>
       <div class="drawer-body">
-        <div class="drawer-stats" id="drawer-stats"></div>
-        <div class="drawer-actions">
-          <button class="btn btn-accent btn-sm" id="btn-drawer-add-trade">⚡ 为该股记一笔</button>
+        <div class="two-col" id="drawer-stats"></div>
+        <div>
+          <button class="pill-btn primary sm" id="btn-drawer-add-trade">⚡ 为该股记一笔</button>
         </div>
-        <div class="history-list" id="drawer-history-list"></div>
+        <div id="drawer-history-list" style="display:flex; flex-direction:column; gap:8px;"></div>
       </div>
     </div>
   </div>

@@ -75,7 +75,7 @@ def main() -> None:
         width=1360,
         height=860,
         min_size=(1060, 680),
-        background_color="#0b0f17",
+        background_color="#1c1c1e",
     )
     webview.start(gui="edgechromium")
     server.should_exit = True

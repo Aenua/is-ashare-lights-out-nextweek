@@ -20,7 +20,12 @@ from src.config import (
     STATIC_DIR,
     sanitize_settings_for_client,
 )
-from src.data.market_intel import build_stock_evidence_packet
+from src.data.kline import fetch_tx_kline_async
+from src.data.market_intel import (
+    build_stock_evidence_packet,
+    fetch_stock_announcements,
+    fetch_stock_news,
+)
 from src.data.quotes import fetch_tencent_quotes, search_a_share_stocks
 from src.data.symbols import normalize_a_share_symbol
 from src.db import Database, now_iso
@@ -145,6 +150,54 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
         if not app.state.enable_live_quotes:
             return {"items": []}
         return {"items": search_a_share_stocks(q)}
+
+    @app.get("/api/stocks/{symbol}/overview")
+    async def stock_overview(symbol: str, count: int = Query(default=120, ge=20, le=320)) -> dict[str, Any]:
+        """Fast overview payload for the detail pane: quote, K-line bars, news & announcements."""
+        try:
+            norm = normalize_a_share_symbol(symbol)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        with db.connect() as conn:
+            row = conn.execute("SELECT * FROM watchlist WHERE symbol = ?", (norm.code,)).fetchone()
+        stock_name = row["name"] if row else ""
+
+        if not app.state.enable_live_quotes:
+            return {
+                "symbol": norm.code,
+                "market": norm.market,
+                "name": stock_name or norm.code,
+                "quote": None,
+                "bars": [],
+                "news": [],
+                "announcements": [],
+            }
+
+        quotes = await asyncio.to_thread(fetch_tencent_quotes, [norm.tx_code], 6.0)
+        quote = quotes.get(norm.code)
+        resolved_name = stock_name or (quote.get("name") if quote else "") or norm.code
+
+        kline_res, news_res, ann_res = await asyncio.gather(
+            fetch_tx_kline_async(norm.tx_code, period="day", count=count, adjust="qfq"),
+            fetch_stock_news(norm.code, resolved_name, limit=6),
+            fetch_stock_announcements(norm.code, limit=6),
+        )
+        bars = kline_res.get("bars") or []
+        high_52w = max((b["high"] for b in bars[-250:]), default=None) if bars else None
+        low_52w = min((b["low"] for b in bars[-250:]), default=None) if bars else None
+
+        return {
+            "symbol": norm.code,
+            "market": norm.market,
+            "name": resolved_name,
+            "quote": quote,
+            "high_52w": high_52w,
+            "low_52w": low_52w,
+            "bars": bars,
+            "news": news_res.get("items") or [],
+            "announcements": ann_res.get("items") or [],
+        }
 
     @app.get("/api/data/packet/{symbol}")
     async def preview_evidence_packet(symbol: str, fresh: bool = False) -> dict[str, Any]:
