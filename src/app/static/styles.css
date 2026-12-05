@@ -90,7 +90,7 @@ svg text {
   flex-direction: column;
   padding: 20px 14px 14px;
   overflow: hidden;
-  border: 1px solid var(--border-subtle);
+  border: none;
 }
 
 .rail-header {
@@ -225,7 +225,7 @@ svg text {
 
 .stock-card {
   background: #353538;
-  border: 1px solid transparent;
+  border: none;
   border-radius: 14px;
   padding: 15px 18px;
   min-height: 76px;
@@ -234,7 +234,7 @@ svg text {
   justify-content: space-between;
   gap: 12px;
   cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease;
+  transition: background 0.15s ease;
 }
 
 .stock-card:hover {
@@ -242,8 +242,8 @@ svg text {
 }
 
 .stock-card.active {
-  background: #444449;
-  border-color: rgba(255, 255, 255, 0.16);
+  background: #46464b;
+  border: none;
 }
 
 .sc-left {
@@ -1282,9 +1282,9 @@ svg text {
 
 .add-stock-card {
   width: 100%;
-  background: transparent;
-  border: 1px dashed rgba(255, 255, 255, 0.16);
-  border-radius: var(--radius-lg);
+  background: rgba(255, 255, 255, 0.04);
+  border: none;
+  border-radius: 14px;
   padding: 14px;
   color: var(--text-secondary);
   font-size: 13px;
@@ -1298,8 +1298,7 @@ svg text {
 }
 
 .add-stock-card:hover {
-  background: rgba(255, 255, 255, 0.05);
-  border-color: rgba(255, 255, 255, 0.3);
+  background: rgba(255, 255, 255, 0.08);
   color: var(--text-primary);
 }
 
@@ -1382,7 +1381,7 @@ svg text {
   display: flex;
   align-items: center;
   padding: 0 14px;
-  border-bottom: 1px solid var(--border-subtle);
+  border-bottom: none;
   background: var(--bg-canvas);
   user-select: none;
 }
@@ -1405,13 +1404,13 @@ svg text {
   max-width: calc(100vw - 140px);
 }
 
-/* Ultra-whisper-light vertical-stack index card */
+/* Borderless transparent vertical-stack index item */
 .idx-vstack-card {
-  min-width: 112px;
-  padding: 7px 13px 8px;
-  border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.045);
-  background: rgba(255, 255, 255, 0.025);
+  min-width: 106px;
+  padding: 7px 12px 8px;
+  border-radius: 10px;
+  border: none;
+  background: transparent;
   color: var(--text-primary);
   display: flex;
   flex-direction: column;
@@ -1421,19 +1420,21 @@ svg text {
   text-align: left;
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
-  transition: background 0.15s ease, border-color 0.15s ease;
+  transition: background 0.15s ease;
 }
 
 .sh-index-trigger {
   cursor: pointer;
-  background: rgba(255, 255, 255, 0.03);
-  border-color: rgba(255, 255, 255, 0.055);
+  background: transparent;
+  border: none;
 }
 
-.sh-index-trigger:hover,
+.sh-index-trigger:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
 .sh-index-trigger.open {
-  background: rgba(255, 255, 255, 0.065);
-  border-color: rgba(255, 255, 255, 0.11);
+  background: transparent;
 }
 
 .idx-top-row {
