@@ -26,8 +26,8 @@ dist/
 build/
 
 # Local Data, Models & Logs
-data/
-!data/.gitkeep
+/data/
+!/data/.gitkeep
 *.db
 *.sqlite
 *.sqlite3
