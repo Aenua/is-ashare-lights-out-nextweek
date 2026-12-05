@@ -123,21 +123,25 @@ async function loadIndices() {
 
     if (sh) {
       const cls = colorClass(sh.change_pct);
+      const arrow = sh.change_pct > 0 ? "▲ " : sh.change_pct < 0 ? "▼ " : "";
       document.getElementById("sh-price").textContent = fmtPrice(sh.price);
       const pctEl = document.getElementById("sh-pct");
-      pctEl.textContent = fmtPct(sh.change_pct);
-      pctEl.className = "idx-pct " + cls;
+      pctEl.textContent = sh.change_pct != null ? `${arrow}${fmtPct(sh.change_pct)}` : "--";
+      pctEl.className = "idx-chg-row " + cls;
     }
 
     const inner = document.getElementById("indices-expand-inner");
     inner.innerHTML = others
       .map((idx) => {
         const cls = colorClass(idx.change_pct);
+        const arrow = idx.change_pct > 0 ? "▲ " : idx.change_pct < 0 ? "▼ " : "";
         return `
-          <div class="inline-idx-chip">
-            <span class="n">${esc(idx.short_name || idx.name)}</span>
-            <span class="p">${fmtPrice(idx.price)}</span>
-            <span class="${cls}" style="font-weight:650;">${fmtPct(idx.change_pct)}</span>
+          <div class="idx-vstack-card">
+            <div class="idx-top-row">
+              <span class="idx-name">${esc(idx.short_name || idx.name)}</span>
+            </div>
+            <div class="idx-price-big">${fmtPrice(idx.price)}</div>
+            <div class="idx-chg-row ${cls}">${idx.change_pct != null ? `${arrow}${fmtPct(idx.change_pct)}` : "--"}</div>
           </div>
         `;
       })

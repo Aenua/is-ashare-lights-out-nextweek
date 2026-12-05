@@ -13,17 +13,21 @@
       <div class="topbar-drag-layer pywebview-drag-region" title="按住空白处拖动窗口"></div>
 
       <div class="topbar-indices-area">
-        <button type="button" class="sh-index-trigger" id="sh-index-trigger" title="点击向右侧展开全部指数">
-          <span class="idx-name">上证</span>
-          <span class="idx-val" id="sh-price">--</span>
-          <span class="idx-pct" id="sh-pct">--</span>
-          <span class="idx-caret" id="sh-caret">▸</span>
+        <button type="button" class="idx-vstack-card sh-index-trigger" id="sh-index-trigger" title="点击向右侧展开全部指数">
+          <div class="idx-top-row">
+            <span class="idx-name">上证</span>
+            <span class="idx-caret" id="sh-caret">›</span>
+          </div>
+          <div class="idx-price-big" id="sh-price">--</div>
+          <div class="idx-chg-row flat" id="sh-pct">--</div>
         </button>
 
         <div class="indices-expand-strip" id="indices-expand-strip">
           <div class="indices-expand-inner" id="indices-expand-inner"></div>
-          <span class="indices-live-dot" id="indices-live-dot" title="交易时段每15秒自动刷新"></span>
-          <button type="button" class="strip-refresh-btn" id="btn-refresh-indices" title="立即刷新指数">↻</button>
+          <div class="strip-meta-col">
+            <span class="indices-live-dot" id="indices-live-dot" title="交易时段每15秒自动刷新"></span>
+            <button type="button" class="strip-refresh-btn" id="btn-refresh-indices" title="立即刷新指数">↻</button>
+          </div>
         </div>
       </div>
 
