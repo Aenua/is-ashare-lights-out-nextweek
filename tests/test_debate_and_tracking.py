@@ -363,7 +363,10 @@ def test_deep_web_research_6_plus_2_and_dedupe(tmp_path: Path) -> None:
     # Duplicate URL only appears once across all web extracts
     assert mock_ds.prompts[0].count("https://dup.example.com/same") <= 1
 
-    # Step 4.6 DeepSeek neutral dispute fact-checker ran and persisted into judge_r1
+    # Step 4.6 DeepSeek neutral dispute fact-checker ran with full raw evidence index and persisted into judge_r1
+    assert len(mock_ds.prompts) >= 2
+    assert "原始编号证据全量索引" in mock_ds.prompts[1]
+    assert "[Q1]" in mock_ds.prompts[1]
     fc = pred["judge_r1"].get("dispute_fact_check") or {}
     assert len(fc.get("dispute_verifications") or []) == 1
     assert fc["dispute_verifications"][0]["bear_claim_status"] == "支持"

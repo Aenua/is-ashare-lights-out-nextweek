@@ -236,6 +236,7 @@ def build_dispute_fact_check_prompts(
 
     user = (
         f"【一手清洗《事实资料包》】\n{json.dumps(fact_sheet, ensure_ascii=False)}\n\n"
+        f"【原始编号证据全量索引（供核验原始编号如 Q#/T#/F#/C#/R#/M#，防止清洗摘要遗漏）】\n{format_evidence_text(packet)}\n\n"
         f"【裁判第1轮核心争议焦点】\n{json.dumps(judge_r1.get('key_disputes', []), ensure_ascii=False)}{followup_txt}"
     )
     return system, user
