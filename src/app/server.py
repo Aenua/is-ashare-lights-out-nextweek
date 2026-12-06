@@ -182,12 +182,32 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             return {"items": []}
         return {"items": search_a_share_stocks(q)}
 
+    _mem_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+
+    def _mem_get(key: str) -> dict[str, Any] | None:
+        hit = _mem_cache.get(key)
+        if not hit:
+            return None
+        expires_at, val = hit
+        if time.monotonic() >= expires_at:
+            _mem_cache.pop(key, None)
+            return None
+        return val
+
+    def _mem_set(key: str, val: dict[str, Any], ttl_sec: float) -> None:
+        if len(_mem_cache) > 256:
+            now_m = time.monotonic()
+            for k in [k for k, (exp, _) in _mem_cache.items() if exp <= now_m]:
+                _mem_cache.pop(k, None)
+        _mem_cache[key] = (time.monotonic() + ttl_sec, val)
+
     @app.get("/api/stocks/{symbol}/overview")
     async def stock_overview(
         symbol: str,
         count: int = Query(default=260, ge=20, le=1500),
         period: str = Query(default="day"),
         adjust: str = Query(default="qfq"),
+        fresh: bool = Query(default=False),
     ) -> dict[str, Any]:
         """Fast overview payload for the detail pane: quote, K-line bars, news & announcements."""
         try:
@@ -219,22 +239,28 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
                 "announcements": [],
             }
 
-        quotes = await asyncio.to_thread(fetch_tencent_quotes, [norm.tx_code], 6.0)
-        quote = quotes.get(norm.code)
-        resolved_name = stock_name or (quote.get("name") if quote else "") or norm.code
+        cache_key = f"ov:{norm.code}:{period}:{adjust}:{count}"
+        if not fresh:
+            cached = _mem_get(cache_key)
+            if cached is not None:
+                return cached
 
-        kline_res, news_res, ann_res = await asyncio.gather(
+        # Run all 4 external fetches truly concurrently (avoid serial wait on quote!)
+        quotes, kline_res, news_res, ann_res = await asyncio.gather(
+            asyncio.to_thread(fetch_tencent_quotes, [norm.tx_code], 6.0),
             fetch_tx_kline_async(norm.tx_code, period=period, count=count, adjust=adjust),
-            fetch_stock_news(norm.code, resolved_name, limit=6),
+            fetch_stock_news(norm.code, stock_name or norm.code, limit=6),
             fetch_stock_announcements(norm.code, limit=6),
         )
+        quote = quotes.get(norm.code)
+        resolved_name = stock_name or (quote.get("name") if quote else "") or norm.code
         bars = kline_res.get("bars") or []
         if quote:
             enrich_bars_turnover(bars, quote.get("circ_mv_yi"), quote.get("price"))
         high_52w = max((b["high"] for b in bars[-250:]), default=None) if bars else None
         low_52w = min((b["low"] for b in bars[-250:]), default=None) if bars else None
 
-        return {
+        result = {
             "symbol": norm.code,
             "market": norm.market,
             "name": resolved_name,
@@ -249,6 +275,8 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             "news": news_res.get("items") or [],
             "announcements": ann_res.get("items") or [],
         }
+        _mem_set(cache_key, result, ttl_sec=120.0)
+        return result
 
     @app.get("/api/stocks/{symbol}/kline")
     async def stock_kline(
@@ -256,6 +284,7 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
         period: str = Query(default="day"),
         adjust: str = Query(default="qfq"),
         count: int = Query(default=1200, ge=20, le=1500),
+        fresh: bool = Query(default=False),
     ) -> dict[str, Any]:
         """Dedicated K-line endpoint supporting day/week/month and qfq/hfq/none."""
         try:
@@ -278,6 +307,12 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
                 "bars": [],
             }
 
+        cache_key = f"kl:{norm.code}:{period}:{adjust}:{count}"
+        if not fresh:
+            cached = _mem_get(cache_key)
+            if cached is not None:
+                return cached
+
         res = await fetch_tx_kline_async(norm.tx_code, period=period, count=count, adjust=adjust)
         bars = res.get("bars") or []
         if bars and any(b.get("turnover_pct") is None for b in bars):
@@ -285,7 +320,7 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             q = quotes.get(norm.code)
             if q:
                 enrich_bars_turnover(bars, q.get("circ_mv_yi"), q.get("price"))
-        return {
+        result = {
             "symbol": norm.code,
             "period": period,
             "adjust": adjust,
@@ -295,6 +330,9 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             "error": res.get("error"),
             "bars": bars,
         }
+        if bars:
+            _mem_set(cache_key, result, ttl_sec=120.0)
+        return result
 
     @app.get("/api/stocks/{symbol}/quote")
     def stock_live_quote(symbol: str) -> dict[str, Any]:
@@ -312,6 +350,7 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
     async def stock_intraday(
         symbol: str,
         days: int = Query(default=30, ge=1, le=30),
+        fresh: bool = Query(default=False),
     ) -> dict[str, Any]:
         """Fetch hybrid intraday trend data (recent 5d at 1-min + up to 30d at 5-min)."""
         try:
@@ -334,8 +373,14 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
                 "status": "ok",
             }
 
+        cache_key = f"id:{norm.code}:{days}"
+        if not fresh:
+            cached = _mem_get(cache_key)
+            if cached is not None:
+                return cached
+
         res = await fetch_intraday_async(norm.tx_code, days=days)
-        return {
+        result = {
             "symbol": norm.code,
             "days": res.get("days", 0),
             "dates": res.get("dates") or [],
@@ -349,6 +394,9 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             "status": res.get("status", "ok"),
             "error": res.get("error"),
         }
+        if result["points_1m"] or result["points_5m"] or result["points"]:
+            _mem_set(cache_key, result, ttl_sec=25.0)
+        return result
 
     @app.get("/api/data/packet/{symbol}")
     async def preview_evidence_packet(symbol: str, fresh: bool = False) -> dict[str, Any]:
@@ -492,7 +540,7 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
 
             if payload.initial_shares > 0:
                 init_date = payload.initial_date.strip() or date.today().isoformat()
-                init_amount = round(payload.initial_shares * payload.initial_cost, 2)
+                init_amount = round(payload.initial_shares * payload.initial_cost, 4)
                 conn.execute(
                     """
                     INSERT INTO trades (symbol, trade_type, trade_date, shares, price, amount, fee, note, created_at)
@@ -530,13 +578,35 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
         return {"status": "ok", "symbol": norm.code}
 
     @app.delete("/api/watchlist/{symbol}")
-    def delete_watchlist_stock(symbol: str) -> dict[str, Any]:
+    def delete_watchlist_stock(
+        symbol: str,
+        delete_trades: bool = False,
+        delete_debates: bool = False,
+    ) -> dict[str, Any]:
         norm = normalize_a_share_symbol(symbol)
+        deleted_trades = 0
+        deleted_predictions = 0
+        deleted_runs = 0
+        deleted_memories = 0
         with db.connect() as conn:
             cur = conn.execute("DELETE FROM watchlist WHERE symbol = ?", (norm.code,))
             if cur.rowcount == 0:
                 raise HTTPException(status_code=404, detail=f"未找到自选股 {norm.code}")
-        return {"status": "ok", "deleted": norm.code}
+            if delete_trades:
+                deleted_trades = conn.execute("DELETE FROM trades WHERE symbol = ?", (norm.code,)).rowcount
+            if delete_debates:
+                # Cascades to midweek_checks & weekly_reviews via FK ON DELETE CASCADE
+                deleted_predictions = conn.execute("DELETE FROM predictions WHERE symbol = ?", (norm.code,)).rowcount
+                deleted_runs = conn.execute("DELETE FROM debate_runs WHERE symbol = ?", (norm.code,)).rowcount
+                deleted_memories = conn.execute("DELETE FROM stock_memories WHERE symbol = ?", (norm.code,)).rowcount
+        return {
+            "status": "ok",
+            "deleted": norm.code,
+            "deleted_trades": deleted_trades,
+            "deleted_predictions": deleted_predictions,
+            "deleted_runs": deleted_runs,
+            "deleted_memories": deleted_memories,
+        }
 
     # ---------- Trades Ledger ----------
 
@@ -600,7 +670,7 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
                 raise HTTPException(status_code=400, detail="股数必须大于 0")
             shares = payload.shares
             price = payload.price
-            amount = round(payload.amount if payload.amount is not None else shares * price, 2)
+            amount = round(payload.amount if payload.amount is not None else shares * price, 4)
             fee = (
                 float(payload.fee)
                 if payload.fee is not None

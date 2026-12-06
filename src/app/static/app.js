@@ -5,8 +5,14 @@ const state = {
   chartPeriod: "intraday",
   chartAdjust: "qfq",
   overviewCache: {},
+  overviewCacheTs: {},
+  localStockCache: {},
   klineCache: {},
   intradayCache: {},
+  inflightIntraday: {},
+  inflightKline: {},
+  inflightOverview: {},
+  prewarmTimer: null,
   usageSummary: null,
   costScope: "latest", // "latest" | "total"
   currentPrediction: null,
@@ -50,7 +56,9 @@ function fmtPrice(v) {
 
 function fmtCost(v) {
   if (v === null || v === undefined || Number.isNaN(Number(v))) return "--";
-  return Number(v).toFixed(3);
+  const num = Number(v);
+  const s4 = num.toFixed(4);
+  return s4.endsWith("0") ? num.toFixed(3) : s4;
 }
 
 function fmtPct(v) {
@@ -105,26 +113,59 @@ window.closeModal = function (id) {
 };
 
 let _confirmResolver = null;
+let _confirmHasOptions = false;
 
 function resolveConfirmDialog(result) {
   const modal = document.getElementById("modal-confirm");
+  const optsEl = document.getElementById("confirm-modal-options");
+  const values = {};
+  if (_confirmHasOptions && optsEl) {
+    optsEl.querySelectorAll('input[type="checkbox"][data-opt-key]').forEach((cb) => {
+      values[cb.dataset.optKey] = !!cb.checked;
+    });
+  }
   if (modal) modal.classList.remove("open");
   if (_confirmResolver) {
     const fn = _confirmResolver;
+    const hasOpts = _confirmHasOptions;
     _confirmResolver = null;
-    fn(!!result);
+    _confirmHasOptions = false;
+    fn(hasOpts ? { confirmed: !!result, values } : !!result);
   }
 }
 
-function showConfirmDialog({ title = "确认操作", message = "", confirmText = "确认", danger = true } = {}) {
+function showConfirmDialog({ title = "确认操作", message = "", confirmText = "确认", danger = true, options = null } = {}) {
   return new Promise((resolve) => {
-    if (_confirmResolver) _confirmResolver(false);
+    if (_confirmResolver) resolveConfirmDialog(false);
+    const hasOpts = Array.isArray(options) && options.length > 0;
     _confirmResolver = resolve;
+    _confirmHasOptions = hasOpts;
     const titleEl = document.getElementById("confirm-modal-title");
     const msgEl = document.getElementById("confirm-modal-msg");
+    const optsEl = document.getElementById("confirm-modal-options");
     const okBtn = document.getElementById("btn-confirm-ok");
     if (titleEl) titleEl.textContent = title;
     if (msgEl) msgEl.textContent = message;
+    if (optsEl) {
+      if (hasOpts) {
+        optsEl.innerHTML = options
+          .map(
+            (opt) => `
+            <label class="confirm-option-item">
+              <input type="checkbox" data-opt-key="${esc(opt.key)}" ${opt.checked ? "checked" : ""} />
+              <span class="confirm-option-text">
+                <span class="confirm-option-label">${esc(opt.label)}</span>
+                ${opt.desc ? `<span class="confirm-option-desc">${esc(opt.desc)}</span>` : ""}
+              </span>
+            </label>`
+          )
+          .join("");
+        optsEl.style.display = "flex";
+      } else {
+        optsEl.innerHTML = "";
+        optsEl.style.display = "none";
+      }
+    }
     if (okBtn) {
       okBtn.textContent = confirmText;
       okBtn.className = `pill-btn ${danger ? "danger" : "primary"}`;
@@ -345,9 +386,38 @@ async function loadWatchlist(keepSelection = true) {
     }
 
     await selectStock(state.selectedSymbol);
+    schedulePrewarmWatchlist();
   } catch (err) {
     showToast("加载自选失败：" + err.message);
   }
+}
+
+function schedulePrewarmWatchlist() {
+  if (state.prewarmTimer) clearTimeout(state.prewarmTimer);
+  state.prewarmTimer = setTimeout(async () => {
+    const targets = state.watchlist
+      .map((x) => x.symbol)
+      .filter((sym) => sym && sym !== state.selectedSymbol)
+      .slice(0, 8);
+    if (!targets.length) return;
+    const isIntraday = state.chartPeriod === "intraday";
+    const queue = [...targets];
+    const worker = async () => {
+      while (queue.length) {
+        const sym = queue.shift();
+        if (!sym || sym === state.selectedSymbol) continue;
+        try {
+          await Promise.all([
+            isIntraday
+              ? loadStockIntraday(sym, false, true)
+              : loadStockKline(sym, state.chartPeriod, state.chartAdjust, true),
+            loadStockOverview(sym, { silent: true }),
+          ]);
+        } catch (_) {}
+      }
+    };
+    await Promise.all([worker(), worker()]);
+  }, 600);
 }
 
 function renderMiniSummary(s) {
@@ -402,6 +472,36 @@ function renderWatchlistCards() {
 // Right Detail Pane: Hero + Chart + Key Stats + Position + Debate + Per-Stock Scoreboard + News
 // =====================================================================
 
+async function loadStockOverview(symbol, { forceFresh = false, silent = false } = {}) {
+  const TTL_MS = 120000;
+  const cached = state.overviewCache[symbol];
+  const ts = state.overviewCacheTs[symbol] || 0;
+  if (!forceFresh && cached && Date.now() - ts < TTL_MS) {
+    return cached;
+  }
+  if (!forceFresh && state.inflightOverview[symbol]) {
+    return state.inflightOverview[symbol];
+  }
+  const url = `/api/stocks/${symbol}/overview?count=260${forceFresh ? "&fresh=true" : ""}`;
+  const req = api(url)
+    .then((ov) => {
+      if (ov) {
+        state.overviewCache[symbol] = ov;
+        state.overviewCacheTs[symbol] = Date.now();
+      }
+      return ov;
+    })
+    .catch((err) => {
+      if (!silent) showToast("加载个股资讯失败：" + err.message);
+      return cached || null;
+    })
+    .finally(() => {
+      delete state.inflightOverview[symbol];
+    });
+  state.inflightOverview[symbol] = req;
+  return req;
+}
+
 window.selectStock = async function (symbol) {
   state.selectedSymbol = symbol;
   renderWatchlistCards();
@@ -414,65 +514,92 @@ window.selectStock = async function (symbol) {
   document.getElementById("stock-detail-content").style.display = "block";
   state.viewingLiveDebate = null;
   state.detailScrollTop = 0;
-  renderHeroAndPosition(item, null);
+
+  const cachedOv = state.overviewCache[symbol] || null;
+  const cachedLocal = state.localStockCache[symbol] || null;
+
+  // 0ms immediate paint from in-memory caches so switching feels instantaneous
+  renderHeroAndPosition(item, cachedOv);
+  if (cachedOv) {
+    renderStockNews(cachedOv.news || [], cachedOv.announcements || []);
+  }
+  if (cachedLocal) {
+    state.stockPredictions = cachedLocal.predictions;
+    state.stockFailedRuns = cachedLocal.failedRuns;
+    state.stockScoreboard = cachedLocal.scoreboard;
+    state.currentPrediction = state.stockPredictions[0] || null;
+    renderStockPredictionsUI();
+    renderStockScoreboard(cachedLocal.scoreboard);
+  } else {
+    state.stockPredictions = [];
+    state.stockFailedRuns = [];
+    state.currentPrediction = null;
+  }
 
   const isIntraday = state.chartPeriod === "intraday";
-  const chartDataPromise = isIntraday
+  syncChartToolbarMode(state.chartPeriod);
+
+  // Pipeline 1 (Local SQLite ~3ms): Predictions + Scoreboard + Failed Runs — NEVER blocked by external network!
+  const localPromise = Promise.all([
+    api(`/api/predictions?symbol=${symbol}&limit=30`),
+    api(`/api/reviews/scoreboard?symbol=${symbol}`),
+    api(`/api/debate/runs?symbol=${symbol}&limit=10`).catch(() => ({ items: [] })),
+  ])
+    .then(([predList, sb, runsRes]) => {
+      const predictions = predList.items || [];
+      const failedRuns = (runsRes?.items || []).filter((r) => r.status === "FAILED");
+      state.localStockCache[symbol] = { predictions, failedRuns, scoreboard: sb };
+      if (state.selectedSymbol !== symbol) return;
+      state.stockPredictions = predictions;
+      state.stockFailedRuns = failedRuns;
+      state.stockScoreboard = sb;
+      state.currentPrediction = predictions[0] || null;
+      renderStockPredictionsUI();
+      renderStockScoreboard(sb);
+      klineChart.setPrediction(state.currentPrediction);
+    })
+    .catch((err) => {
+      if (state.selectedSymbol === symbol) showToast("加载推演记录失败：" + err.message);
+    });
+
+  // Pipeline 2 (Chart — 0ms on cache hit, independent of news/overview!):
+  const chartPromise = (isIntraday
     ? loadStockIntraday(symbol)
-    : loadStockKline(symbol, state.chartPeriod, state.chartAdjust);
-
-  try {
-    const [overview, predList, sb, runsRes] = await Promise.all([
-      api(`/api/stocks/${symbol}/overview?count=260`),
-      api(`/api/predictions?symbol=${symbol}&limit=30`),
-      api(`/api/reviews/scoreboard?symbol=${symbol}`),
-      api(`/api/debate/runs?symbol=${symbol}&limit=10`).catch(() => ({ items: [] })),
-    ]);
+    : loadStockKline(symbol, state.chartPeriod, state.chartAdjust)
+  ).then((chartRes) => {
     if (state.selectedSymbol !== symbol) return;
-    state.overviewCache[symbol] = overview;
-    state.stockPredictions = predList.items || [];
-    state.stockFailedRuns = (runsRes?.items || []).filter((r) => r.status === "FAILED");
-    state.stockScoreboard = sb;
-
-    renderHeroAndPosition(item, overview);
-    renderStockScoreboard(sb);
-    renderStockNews(overview.news || [], overview.announcements || []);
-
-    if (state.stockPredictions.length) {
-      const detail = await api(`/api/predictions/${state.stockPredictions[0].id}`);
-      state.currentPrediction = detail.prediction;
-    } else {
-      state.currentPrediction = null;
-    }
-    renderStockPredictionsUI();
-
-    const chartRes = await chartDataPromise;
-    if (state.selectedSymbol !== symbol) return;
-    syncChartToolbarMode(state.chartPeriod);
+    const ovNow = state.overviewCache[symbol];
     if (isIntraday) {
       klineChart.setIntradayData({
         points1m: chartRes?.points_1m || chartRes?.points || [],
         points5m: chartRes?.points_5m || [],
         dates: chartRes?.dates || [],
         dates1m: chartRes?.dates_1m || [],
-        preClose: chartRes?.pre_close ?? overview?.quote?.prev_close,
+        preClose: chartRes?.pre_close ?? ovNow?.quote?.prev_close ?? item.quote?.prev_close,
         asOf: chartRes?.as_of,
         prediction: state.currentPrediction,
       });
     } else {
-      const barsToUse = (chartRes && chartRes.bars && chartRes.bars.length) ? chartRes.bars : (overview.bars || []);
+      const barsToUse = (chartRes && chartRes.bars && chartRes.bars.length) ? chartRes.bars : (ovNow?.bars || []);
       klineChart.setData({
         bars: barsToUse,
         period: state.chartPeriod,
         adjust: state.chartAdjust,
-        asOf: chartRes?.as_of || overview.as_of,
+        asOf: chartRes?.as_of || ovNow?.as_of,
         prediction: state.currentPrediction,
-        stockName: overview.name || item.name || symbol,
+        stockName: ovNow?.name || item.name || symbol,
       });
     }
-  } catch (err) {
-    showToast("加载个股详情失败：" + err.message);
-  }
+  });
+
+  // Pipeline 3 (Overview: 52w high/low + News + Announcements — 0ms if fresh, background refresh otherwise):
+  loadStockOverview(symbol, { silent: Boolean(cachedOv) }).then((overview) => {
+    if (!overview || state.selectedSymbol !== symbol) return;
+    renderHeroAndPosition(item, overview);
+    renderStockNews(overview.news || [], overview.announcements || []);
+  });
+
+  await Promise.all([localPromise, chartPromise]);
 };
 
 function renderHeroAndPosition(item, overview) {
@@ -673,42 +800,70 @@ function syncChartToolbarMode(period) {
   if (intraEl) intraEl.style.display = isIntraday ? "flex" : "none";
 }
 
-async function loadStockIntraday(symbol, forceFresh = false) {
+async function loadStockIntraday(symbol, forceFresh = false, silent = false) {
   if (!forceFresh && state.intradayCache[symbol]) return state.intradayCache[symbol];
-  const loadingEl = document.getElementById("kline-loading");
-  if (!forceFresh && loadingEl) loadingEl.style.display = "flex";
-  try {
-    const res = await api(`/api/stocks/${symbol}/intraday?days=30`);
-    if (res && ((res.points_5m && res.points_5m.length) || (res.points_1m && res.points_1m.length) || (res.points && res.points.length))) {
-      state.intradayCache[symbol] = res;
-    }
-    return res;
-  } catch (err) {
-    if (!forceFresh) showToast("加载分时走势失败：" + err.message);
-    return null;
-  } finally {
-    if (!forceFresh && loadingEl) loadingEl.style.display = "none";
+  if (!forceFresh && state.inflightIntraday[symbol]) {
+    const showSpin = !silent && state.selectedSymbol === symbol;
+    const loadingEl = document.getElementById("kline-loading");
+    if (showSpin && loadingEl) loadingEl.style.display = "flex";
+    return state.inflightIntraday[symbol].finally(() => {
+      if (showSpin && loadingEl && state.selectedSymbol === symbol) loadingEl.style.display = "none";
+    });
   }
+  const showSpinner = !forceFresh && !silent && state.selectedSymbol === symbol;
+  const loadingEl = document.getElementById("kline-loading");
+  if (showSpinner && loadingEl) loadingEl.style.display = "flex";
+  const req = api(`/api/stocks/${symbol}/intraday?days=30${forceFresh ? "&fresh=true" : ""}`)
+    .then((res) => {
+      if (res && ((res.points_5m && res.points_5m.length) || (res.points_1m && res.points_1m.length) || (res.points && res.points.length))) {
+        state.intradayCache[symbol] = res;
+      }
+      return res;
+    })
+    .catch((err) => {
+      if (!forceFresh && !silent && state.selectedSymbol === symbol) showToast("加载分时走势失败：" + err.message);
+      return null;
+    })
+    .finally(() => {
+      delete state.inflightIntraday[symbol];
+      if (showSpinner && loadingEl && state.selectedSymbol === symbol) loadingEl.style.display = "none";
+    });
+  state.inflightIntraday[symbol] = req;
+  return req;
 }
 
-async function loadStockKline(symbol, period = "day", adjust = "qfq") {
+async function loadStockKline(symbol, period = "day", adjust = "qfq", silent = false) {
   const cacheKey = `${symbol}_${period}_${adjust}`;
   if (state.klineCache[cacheKey]) return state.klineCache[cacheKey];
-  const loadingEl = document.getElementById("kline-loading");
-  if (loadingEl) loadingEl.style.display = "flex";
-  try {
-    const count = (PERIOD_META[period] || PERIOD_META.day).count;
-    const res = await api(`/api/stocks/${symbol}/kline?period=${period}&adjust=${adjust}&count=${count}`);
-    if (res && res.bars && res.bars.length) {
-      state.klineCache[cacheKey] = res;
-    }
-    return res;
-  } catch (err) {
-    showToast("加载 K 线失败：" + err.message);
-    return null;
-  } finally {
-    if (loadingEl) loadingEl.style.display = "none";
+  if (state.inflightKline[cacheKey]) {
+    const showSpin = !silent && state.selectedSymbol === symbol;
+    const loadingEl = document.getElementById("kline-loading");
+    if (showSpin && loadingEl) loadingEl.style.display = "flex";
+    return state.inflightKline[cacheKey].finally(() => {
+      if (showSpin && loadingEl && state.selectedSymbol === symbol) loadingEl.style.display = "none";
+    });
   }
+  const showSpinner = !silent && state.selectedSymbol === symbol;
+  const loadingEl = document.getElementById("kline-loading");
+  if (showSpinner && loadingEl) loadingEl.style.display = "flex";
+  const count = (PERIOD_META[period] || PERIOD_META.day).count;
+  const req = api(`/api/stocks/${symbol}/kline?period=${period}&adjust=${adjust}&count=${count}`)
+    .then((res) => {
+      if (res && res.bars && res.bars.length) {
+        state.klineCache[cacheKey] = res;
+      }
+      return res;
+    })
+    .catch((err) => {
+      if (!silent && state.selectedSymbol === symbol) showToast("加载 K 线失败：" + err.message);
+      return null;
+    })
+    .finally(() => {
+      delete state.inflightKline[cacheKey];
+      if (showSpinner && loadingEl && state.selectedSymbol === symbol) loadingEl.style.display = "none";
+    });
+  state.inflightKline[cacheKey] = req;
+  return req;
 }
 
 const klineChart = (() => {
@@ -3473,16 +3628,39 @@ document.getElementById("btn-hero-remove").addEventListener("click", async () =>
   if (!state.selectedSymbol) return;
   const item = state.watchlist.find((x) => x.symbol === state.selectedSymbol);
   const label = item?.name ? `${item.name} (${state.selectedSymbol})` : state.selectedSymbol;
-  const ok = await showConfirmDialog({
+  const res = await showConfirmDialog({
     title: "移出自选",
-    message: `确定将「${label}」移出自选吗？本地交易流水与历史推演记录将继续保留，重新加入自选后可直接查看。`,
+    message: `确定将「${label}」移出自选吗？默认保留本地数据，如需一并删除可勾选下方选项：`,
     confirmText: "移出自选",
     danger: true,
+    options: [
+      {
+        key: "delete_trades",
+        label: "同时删除持仓数据",
+        desc: "永久清空该标的的期初建仓、买卖与分红送转交易流水",
+        checked: false,
+      },
+      {
+        key: "delete_debates",
+        label: "同时删除推演数据",
+        desc: "永久清空该标的的历史推演报告、运行日志、复盘与个股经验记忆",
+        checked: false,
+      },
+    ],
   });
-  if (!ok) return;
+  if (!res?.confirmed) return;
+  const delTrades = !!res.values?.delete_trades;
+  const delDebates = !!res.values?.delete_debates;
   try {
-    await api(`/api/watchlist/${state.selectedSymbol}`, { method: "DELETE" });
-    showToast("已移出自选");
+    const qs = new URLSearchParams({
+      delete_trades: delTrades ? "true" : "false",
+      delete_debates: delDebates ? "true" : "false",
+    });
+    await api(`/api/watchlist/${state.selectedSymbol}?${qs.toString()}`, { method: "DELETE" });
+    const cleared = [];
+    if (delTrades) cleared.push("持仓数据");
+    if (delDebates) cleared.push("推演数据");
+    showToast(cleared.length ? `已移出自选并删除${cleared.join("与")}` : "已移出自选（历史数据已保留）");
     await loadWatchlist(false);
   } catch (err) {
     showToast(err.message);
@@ -4277,7 +4455,7 @@ setInterval(async () => {
   const sym = state.selectedSymbol;
   _live1mBusy = true;
   try {
-    const res = await api(`/api/stocks/${sym}/intraday?days=5`);
+    const res = await api(`/api/stocks/${sym}/intraday?days=5&fresh=true`);
     if (state.selectedSymbol !== sym || state.chartPeriod !== "intraday") return;
     if (res?.points_1m?.length) {
       if (state.intradayCache[sym]) {

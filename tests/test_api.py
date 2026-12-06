@@ -354,6 +354,72 @@ def test_usage_summary_and_pricing_calculation(tmp_path: Path) -> None:
     assert body["latest"]["total_cost_cny"] > 0.072
 
 
+def test_remove_watchlist_selective_data_deletion(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    db = client.app.state.db
+
+    def _seed(sym: str) -> None:
+        r = client.post(
+            "/api/watchlist",
+            json={"symbol": sym, "name": f"测试{sym}", "initial_shares": 100, "initial_cost": 3.4884},
+        )
+        assert r.status_code == 201
+        with db.connect() as conn:
+            conn.execute(
+                "INSERT INTO predictions (symbol, week_label, version, created_at) VALUES (?, '2026-W50', 1, '2026-12-07T00:00:00')",
+                (sym,),
+            )
+            conn.execute(
+                "INSERT INTO debate_runs (symbol, stock_name, status, started_at) VALUES (?, '测试', 'DONE', '2026-12-07T00:00:00')",
+                (sym,),
+            )
+            conn.execute(
+                "INSERT INTO stock_memories (symbol, lesson, created_at) VALUES (?, '个股教训', '2026-12-07T00:00:00')",
+                (sym,),
+            )
+
+    # Also seed one GLOBAL memory (symbol IS NULL) to verify it is NEVER deleted
+    with db.connect() as conn:
+        conn.execute("INSERT INTO stock_memories (symbol, lesson, created_at) VALUES (NULL, '全局铁律', '2026-12-07T00:00:00')")
+
+    # Case 1: default (keep both trades & debates)
+    _seed("002414")
+    d1 = client.delete("/api/watchlist/002414").json()
+    assert d1["deleted_trades"] == 0 and d1["deleted_predictions"] == 0
+    with db.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM trades WHERE symbol = '002414'").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM predictions WHERE symbol = '002414'").fetchone()[0] == 1
+
+    # Case 2: delete_trades=true only
+    _seed("600519")
+    d2 = client.delete("/api/watchlist/600519?delete_trades=true&delete_debates=false").json()
+    assert d2["deleted_trades"] == 1 and d2["deleted_predictions"] == 0
+    with db.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM trades WHERE symbol = '600519'").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM predictions WHERE symbol = '600519'").fetchone()[0] == 1
+
+    # Case 3: delete_debates=true only (trades kept, global memory kept)
+    _seed("000001")
+    d3 = client.delete("/api/watchlist/000001?delete_trades=false&delete_debates=true").json()
+    assert d3["deleted_trades"] == 0
+    assert d3["deleted_predictions"] == 1 and d3["deleted_runs"] == 1 and d3["deleted_memories"] == 1
+    with db.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM trades WHERE symbol = '000001'").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM predictions WHERE symbol = '000001'").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM debate_runs WHERE symbol = '000001'").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM stock_memories WHERE symbol IS NULL").fetchone()[0] == 1
+
+    # Case 4: delete both trades & debates
+    _seed("300750")
+    d4 = client.delete("/api/watchlist/300750?delete_trades=true&delete_debates=true").json()
+    assert d4["deleted_trades"] == 1 and d4["deleted_predictions"] == 1 and d4["deleted_runs"] == 1
+    with db.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM trades WHERE symbol = '300750'").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM predictions WHERE symbol = '300750'").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM stock_memories WHERE symbol IS NULL").fetchone()[0] == 1
+
+
+
 
 
 
