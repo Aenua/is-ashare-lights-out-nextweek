@@ -12,12 +12,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
 
-from src.data.indicators import compute_chip_distribution, compute_technical_indicators
+from src.data.indicators import compute_chip_distribution, compute_technical_indicators, compute_weekly_structure
 from src.data.kline import fetch_tx_kline_async
 from src.data.quotes import DEFAULT_HEADERS, fetch_tencent_quotes
 from src.data.symbols import normalize_a_share_symbol
@@ -212,12 +213,11 @@ async def fetch_market_breadth_and_emotion() -> dict[str, Any]:
 
 
 async def fetch_board_fund_flow() -> dict[str, Any]:
-    """Fetch Eastmoney industry sector 1d & 5d net main fund flow ranking."""
+    """Fetch Eastmoney industry sector 1d & 5d net main fund flow ranking (both top inflow & top outflow)."""
     url = "https://push2.eastmoney.com/api/qt/clist/get"
-    params = {
+    base_params = {
         "pn": "1",
-        "pz": "80",
-        "po": "1",
+        "pz": "100",
         "np": "1",
         "fltt": "2",
         "invt": "2",
@@ -225,31 +225,302 @@ async def fetch_board_fund_flow() -> dict[str, Any]:
         "fs": "m:90+t:2",
         "fields": "f12,f14,f3,f62,f184,f109,f164",
     }
-    try:
-        data = await _get_json(url, params=params, timeout=8.0)
-        diff = ((data.get("data") or {}).get("diff")) or []
-        cleaned = []
-        for row in diff:
-            cleaned.append(
+
+    def _parse(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        out = []
+        for row in rows:
+            if row.get("f62") in (None, "-"):
+                continue
+            out.append(
                 {
                     "name": row.get("f14"),
                     "change_pct": row.get("f3"),
-                    "main_net_yi": round(float(row["f62"]) / 1e8, 2) if row.get("f62") not in (None, "-") else None,
+                    "main_net_yi": round(float(row["f62"]) / 1e8, 2),
                     "main_ratio_pct": row.get("f184"),
                     "change_5d_pct": row.get("f109"),
                     "main_net_5d_yi": round(float(row["f164"]) / 1e8, 2) if row.get("f164") not in (None, "-") else None,
                 }
             )
-        if not cleaned:
+        return out
+
+    try:
+        in_data, out_data = await asyncio.gather(
+            _get_json(url, params={**base_params, "po": "1"}, timeout=8.0),
+            _get_json(url, params={**base_params, "po": "0"}, timeout=8.0),
+        )
+        total_boards = int(((in_data.get("data") or {}).get("total")) or 0)
+        in_rows = _parse(((in_data.get("data") or {}).get("diff")) or [])
+        out_rows = _parse(((out_data.get("data") or {}).get("diff")) or [])
+        if not in_rows and not out_rows:
             return {"status": "failed", "source": "em_board_fund_flow", "error": "板块资金流返回为空"}
+        for idx, b in enumerate(in_rows, start=1):
+            b["rank"] = idx
+        for idx, b in enumerate(out_rows, start=1):
+            b["rank"] = max(1, total_boards - idx + 1) if total_boards else None
+        # Merge deduplicated board map for stock own-industry lookup
+        seen_names: set[str] = set()
+        merged: list[dict[str, Any]] = []
+        for b in in_rows + out_rows:
+            nm = str(b.get("name") or "")
+            if nm and nm not in seen_names:
+                seen_names.add(nm)
+                merged.append(b)
         return {
             "status": "ok",
             "source": "em_board_fund_flow",
-            "top_inflow": cleaned[:8],
-            "top_outflow": list(reversed(cleaned[-8:])),
+            "total_boards": total_boards or len(merged),
+            "top_inflow": in_rows[:8],
+            "top_outflow": out_rows[:8],
+            "all_boards": merged,
         }
     except Exception as exc:
         return {"status": "failed", "source": "em_board_fund_flow", "error": str(exc)}
+
+
+async def fetch_concept_fund_flow() -> dict[str, Any]:
+    """Fetch Eastmoney hot concept theme 1d & 5d net main fund flow ranking (both top inflow & top outflow)."""
+    url = "https://push2.eastmoney.com/api/qt/clist/get"
+    base_params = {
+        "pn": "1",
+        "pz": "80",
+        "np": "1",
+        "fltt": "2",
+        "invt": "2",
+        "fid": "f62",
+        "fs": "m:90+t:3",
+        "fields": "f12,f14,f3,f62,f109,f164",
+    }
+    skip_words = (
+        "昨日", "百元", "破净", "高股息", "含可转债", "标准普尔", "富时罗素", "MSCI",
+        "沪股通", "深股通", "融资融券", "转融券", "基金重仓", "机构重仓", "证金持股",
+        "HS300", "上证", "深证", "中证", "创业板", "科创", "板块", "预盈", "预增", "预减",
+        "百日", "趋势股", "参股", "AB股", "AH股", "注册制", "次新", "ST", "退市",
+    )
+
+    def _parse(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        out = []
+        for row in rows:
+            name = str(row.get("f14") or "").strip()
+            if not name or row.get("f62") in (None, "-") or any(skip in name for skip in skip_words):
+                continue
+            out.append(
+                {
+                    "name": name,
+                    "change_pct": row.get("f3"),
+                    "main_net_yi": round(float(row["f62"]) / 1e8, 2),
+                    "change_5d_pct": row.get("f109"),
+                    "main_net_5d_yi": round(float(row["f164"]) / 1e8, 2) if row.get("f164") not in (None, "-") else None,
+                }
+            )
+        return out
+
+    try:
+        in_data, out_data = await asyncio.gather(
+            _get_json(url, params={**base_params, "po": "1"}, timeout=8.0),
+            _get_json(url, params={**base_params, "po": "0"}, timeout=8.0),
+        )
+        in_rows = _parse(((in_data.get("data") or {}).get("diff")) or [])
+        out_rows = _parse(((out_data.get("data") or {}).get("diff")) or [])
+        if not in_rows and not out_rows:
+            return {"status": "failed", "source": "em_concept_fund_flow", "error": "概念板块资金流为空"}
+        return {
+            "status": "ok",
+            "source": "em_concept_fund_flow",
+            "top_inflow": in_rows[:6],
+            "top_outflow": out_rows[:5],
+        }
+    except Exception as exc:
+        return {"status": "failed", "source": "em_concept_fund_flow", "error": str(exc)}
+
+
+async def fetch_style_indices() -> dict[str, Any]:
+    """Fetch size-style benchmark indices (SSE50, CSI300, CSI500, CSI1000, CNI2000, BSE50)."""
+    url = "https://push2.eastmoney.com/api/qt/ulist.np/get"
+    params = {
+        "fltt": "2",
+        "fields": "f12,f14,f2,f3,f6",
+        "secids": "1.000016,1.000300,1.000905,1.000852,0.399303,0.899050",
+    }
+    try:
+        data = await _get_json(url, params=params, timeout=8.0)
+        diff = ((data.get("data") or {}).get("diff")) or []
+        items = []
+        by_code: dict[str, dict[str, Any]] = {}
+        for r in diff:
+            code_i = str(r.get("f12") or "")
+            item = {
+                "code": code_i,
+                "name": str(r.get("f14") or ""),
+                "price": float(r["f2"]) if r.get("f2") not in (None, "-", "") else None,
+                "change_pct": float(r["f3"]) if r.get("f3") not in (None, "-", "") else None,
+                "amount_yi": round(float(r["f6"]) / 1e8, 1) if r.get("f6") not in (None, "-", "") else None,
+            }
+            items.append(item)
+            by_code[code_i] = item
+        if not items:
+            return {"status": "failed", "source": "em_style_indices", "error": "大小盘风格指数为空"}
+        sz50 = (by_code.get("000016") or {}).get("change_pct")
+        zz1000 = (by_code.get("000852") or {}).get("change_pct")
+        spread = round(zz1000 - sz50, 2) if (sz50 is not None and zz1000 is not None) else None
+        style_label = "大小盘均衡"
+        if spread is not None:
+            if spread >= 1.0:
+                style_label = "中小盘明显占优"
+            elif spread <= -1.0:
+                style_label = "大盘权重明显占优"
+        return {
+            "status": "ok",
+            "source": "em_style_indices",
+            "items": items,
+            "by_code": by_code,
+            "small_minus_large_pct": spread,
+            "style_label": style_label,
+        }
+    except Exception as exc:
+        return {"status": "failed", "source": "em_style_indices", "error": str(exc)}
+
+
+async def fetch_index_futures_basis(style_res: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Fetch China index futures continuous contracts (IF/IH/IC/IM) and compute basis vs spot indices."""
+    url = "https://hq.sinajs.cn/list=CFF_RE_IF0,CFF_RE_IH0,CFF_RE_IC0,CFF_RE_IM0"
+    headers = {**DEFAULT_HEADERS, "Referer": "https://finance.sina.com.cn/"}
+    spot_map = {
+        "IF0": ("沪深300(IF)", "000300"),
+        "IH0": ("上证50(IH)", "000016"),
+        "IC0": ("中证500(IC)", "000905"),
+        "IM0": ("中证1000(IM)", "000852"),
+    }
+    by_spot = (style_res or {}).get("by_code") or {}
+    try:
+        async with httpx.AsyncClient(timeout=8.0, trust_env=False, headers=headers) as client:
+            resp = await client.get(url)
+            resp.raise_for_status()
+            text = resp.content.decode("gbk", errors="replace")
+        items = []
+        for line in text.splitlines():
+            if '="' not in line:
+                continue
+            key_part, rest = line.split('="', 1)
+            body = rest.rstrip('";')
+            if not body:
+                continue
+            parts = body.split(",")
+            tag = key_part.split("CFF_RE_")[-1]
+            if tag not in spot_map or len(parts) < 15:
+                continue
+            fut_price = float(parts[3]) if parts[3] else None
+            prev_settle = float(parts[14]) if parts[14] else (float(parts[13]) if parts[13] else None)
+            fut_pct = round(((fut_price - prev_settle) / prev_settle) * 100.0, 2) if (fut_price and prev_settle) else None
+            label, spot_code = spot_map[tag]
+            spot_price = (by_spot.get(spot_code) or {}).get("price")
+            basis_pts = round(fut_price - spot_price, 2) if (fut_price and spot_price) else None
+            basis_pct = round(((fut_price - spot_price) / spot_price) * 100.0, 2) if (fut_price and spot_price) else None
+            items.append(
+                {
+                    "contract": tag,
+                    "label": label,
+                    "futures_price": round(fut_price, 2) if fut_price else None,
+                    "futures_chg_pct": fut_pct,
+                    "spot_price": round(spot_price, 2) if spot_price else None,
+                    "basis_pts": basis_pts,
+                    "basis_pct": basis_pct,
+                }
+            )
+        if not items:
+            return {"status": "failed", "source": "sina_index_futures", "error": "股指期货主力合约返回为空"}
+        return {"status": "ok", "source": "sina_index_futures", "items": items}
+    except Exception as exc:
+        return {"status": "failed", "source": "sina_index_futures", "error": str(exc)}
+
+
+async def fetch_market_margin_total() -> dict[str, Any]:
+    """Fetch A-share market-wide total margin balance and 1d/3d/5d/10d net leverage inflow."""
+    res = await fetch_datacenter_report(
+        report_name="RPTA_RZRQ_LSHJ",
+        filter_expr="",
+        sort_col="dim_date",
+        sort_type=-1,
+        page_size=3,
+        source_name="em_market_margin_total",
+        columns="DIM_DATE,RZYE,RZYEZB,RZJME,RZJME3D,RZJME5D,RZJME10D,RQYE,RZRQYE",
+    )
+    if res["status"] != "ok" or not res["rows"]:
+        return {"status": "failed", "source": "em_market_margin_total", "error": res.get("error") or "两市两融汇总为空"}
+    r0 = res["rows"][0]
+
+    def _yi(k: str) -> float | None:
+        v = r0.get(k)
+        return round(float(v) / 1e8, 2) if v not in (None, "") else None
+
+    return {
+        "status": "ok",
+        "source": "em_market_margin_total",
+        "data": {
+            "date": str(r0.get("DIM_DATE") or "")[:10],
+            "rz_balance_yi": _yi("RZYE"),
+            "rz_ratio_circ_pct": round(float(r0["RZYEZB"]), 2) if r0.get("RZYEZB") is not None else None,
+            "rz_net_1d_yi": _yi("RZJME"),
+            "rz_net_3d_yi": _yi("RZJME3D"),
+            "rz_net_5d_yi": _yi("RZJME5D"),
+            "rz_net_10d_yi": _yi("RZJME10D"),
+            "rq_balance_yi": _yi("RQYE"),
+        },
+    }
+
+
+async def fetch_macro_rates_and_pmi() -> dict[str, Any]:
+    """Fetch China/US 10Y treasury yields + official China PMI & CPI."""
+    yield_res, pmi_res, cpi_res = await asyncio.gather(
+        fetch_datacenter_report(
+            report_name="RPTA_WEB_TREASURYYIELD",
+            filter_expr="",
+            sort_col="SOLAR_DATE",
+            sort_type=-1,
+            page_size=2,
+            source_name="em_treasury_yield",
+            columns="SOLAR_DATE,EMM00166466,EMG00001310",
+        ),
+        fetch_datacenter_report(
+            report_name="RPT_ECONOMY_PMI",
+            filter_expr="",
+            sort_col="REPORT_DATE",
+            sort_type=-1,
+            page_size=2,
+            source_name="em_china_pmi",
+            columns="REPORT_DATE,MAKE_INDEX,NMAKE_INDEX",
+        ),
+        fetch_datacenter_report(
+            report_name="RPT_ECONOMY_CPI",
+            filter_expr="",
+            sort_col="REPORT_DATE",
+            sort_type=-1,
+            page_size=2,
+            source_name="em_china_cpi",
+            columns="REPORT_DATE,NATIONAL_SAME,NATIONAL_SEQUENTIAL",
+        ),
+    )
+    if yield_res["status"] != "ok" and pmi_res["status"] != "ok" and cpi_res["status"] != "ok":
+        return {"status": "failed", "source": "em_macro_rates_pmi", "error": "宏观利率与PMI获取失败"}
+
+    out: dict[str, Any] = {}
+    if yield_res.get("rows"):
+        y0 = yield_res["rows"][0]
+        cn10 = round(float(y0["EMM00166466"]), 3) if y0.get("EMM00166466") is not None else None
+        us10 = round(float(y0["EMG00001310"]), 3) if y0.get("EMG00001310") is not None else None
+        out["rates_date"] = str(y0.get("SOLAR_DATE") or "")[:10]
+        out["cn_10y_pct"] = cn10
+        out["us_10y_pct"] = us10
+        out["cn_us_spread_bp"] = int(round((cn10 - us10) * 100)) if (cn10 is not None and us10 is not None) else None
+    if pmi_res.get("rows"):
+        p0 = pmi_res["rows"][0]
+        out["pmi_month"] = str(p0.get("REPORT_DATE") or "")[:7]
+        out["mfg_pmi"] = round(float(p0["MAKE_INDEX"]), 1) if p0.get("MAKE_INDEX") is not None else None
+        out["non_mfg_pmi"] = round(float(p0["NMAKE_INDEX"]), 1) if p0.get("NMAKE_INDEX") is not None else None
+    if cpi_res.get("rows"):
+        c0 = cpi_res["rows"][0]
+        out["cpi_month"] = str(c0.get("REPORT_DATE") or "")[:7]
+        out["cpi_yoy_pct"] = round(float(c0["NATIONAL_SAME"]), 2) if c0.get("NATIONAL_SAME") is not None else None
+    return {"status": "ok", "source": "em_macro_rates_pmi", "data": out}
 
 
 async def fetch_cls_telegraph(limit: int = 20) -> dict[str, Any]:
@@ -287,27 +558,148 @@ async def fetch_cls_telegraph(limit: int = 20) -> dict[str, Any]:
         return {"status": "failed", "source": "em_global_news", "error": str(exc)}
 
 
+async def fetch_market_breadth_turnover() -> dict[str, Any]:
+    """Fetch A-share market-wide turnover (SH+SZ) & advance/decline breadth via Eastmoney push2."""
+    url = "https://push2.eastmoney.com/api/qt/ulist.np/get"
+    params = {
+        "fltt": "2",
+        "fields": "f12,f14,f2,f3,f6,f104,f105,f106",
+        "secids": "1.000001,0.399001,0.399006,1.000688",
+    }
+    try:
+        data = await _get_json(url, params=params, timeout=8.0)
+        diff = ((data.get("data") or {}).get("diff")) or []
+        by_code = {str(r.get("f12")): r for r in diff}
+        sh = by_code.get("000001") or {}
+        sz = by_code.get("399001") or {}
+        cyb = by_code.get("399006") or {}
+        kc = by_code.get("000688") or {}
+
+        def _f(obj: dict[str, Any], key: str) -> float:
+            v = obj.get(key)
+            return float(v) if v not in (None, "-", "") else 0.0
+
+        def _i(obj: dict[str, Any], key: str) -> int:
+            v = obj.get(key)
+            return int(float(v)) if v not in (None, "-", "") else 0
+
+        sh_amt_yi = round(_f(sh, "f6") / 1e8, 1)
+        sz_amt_yi = round(_f(sz, "f6") / 1e8, 1)
+        total_amt_yi = round(sh_amt_yi + sz_amt_yi, 1)
+        up_count = _i(sh, "f104") + _i(sz, "f104")
+        down_count = _i(sh, "f105") + _i(sz, "f105")
+        flat_count = _i(sh, "f106") + _i(sz, "f106")
+        total_stocks = up_count + down_count + flat_count
+        if total_amt_yi <= 0 and total_stocks == 0:
+            return {"status": "failed", "source": "em_market_breadth", "error": "两市成交额与涨跌家数为空"}
+        return {
+            "status": "ok",
+            "source": "em_market_breadth",
+            "data": {
+                "total_amount_yi": total_amt_yi,
+                "sh_amount_yi": sh_amt_yi,
+                "sz_amount_yi": sz_amt_yi,
+                "up_count": up_count,
+                "down_count": down_count,
+                "flat_count": flat_count,
+                "up_ratio_pct": round((up_count / total_stocks) * 100.0, 1) if total_stocks > 0 else None,
+                "cyb_up": _i(cyb, "f104"),
+                "cyb_down": _i(cyb, "f105"),
+                "cyb_amount_yi": round(_f(cyb, "f6") / 1e8, 1),
+                "kc50_up": _i(kc, "f104"),
+                "kc50_down": _i(kc, "f105"),
+            },
+        }
+    except Exception as exc:
+        return {"status": "failed", "source": "em_market_breadth", "error": str(exc)}
+
+
+async def fetch_global_macro_commodities() -> dict[str, Any]:
+    """Fetch global macro barometers (Gold, WTI Crude, LME Copper, Philadelphia SOX, DXY) via Sina."""
+    url = "https://hq.sinajs.cn/list=hf_GC,hf_CL,hf_CAD,gb_sox,DINIW"
+    headers = {**DEFAULT_HEADERS, "Referer": "https://finance.sina.com.cn/"}
+    try:
+        async with httpx.AsyncClient(timeout=8.0, trust_env=False, headers=headers) as client:
+            resp = await client.get(url)
+            resp.raise_for_status()
+            text = resp.content.decode("gbk", errors="replace")
+        items: list[dict[str, Any]] = []
+        for line in text.splitlines():
+            if '="' not in line:
+                continue
+            key_part, rest = line.split('="', 1)
+            body = rest.rstrip('";')
+            if not body:
+                continue
+            parts = body.split(",")
+            if any(tag in key_part for tag in ("hf_GC", "hf_CL", "hf_CAD")) and len(parts) >= 14:
+                price = float(parts[0]) if parts[0] else None
+                prev = float(parts[7]) if parts[7] else None
+                pct = round(((price - prev) / prev) * 100.0, 2) if (price is not None and prev) else None
+                items.append({"code": key_part.split("hq_str_")[-1], "name": parts[13] or key_part, "price": round(price, 2) if price is not None else None, "change_pct": pct})
+            elif "gb_sox" in key_part and len(parts) >= 3:
+                price = float(parts[1]) if parts[1] else None
+                pct = float(parts[2]) if parts[2] else None
+                items.append({"code": "gb_sox", "name": "费城半导体(SOX)", "price": round(price, 2) if price is not None else None, "change_pct": round(pct, 2) if pct is not None else None})
+            elif "DINIW" in key_part and len(parts) >= 10:
+                price = float(parts[1]) if parts[1] else None
+                prev = float(parts[3]) if parts[3] else None
+                pct = round(((price - prev) / prev) * 100.0, 2) if (price is not None and prev) else None
+                items.append({"code": "DINIW", "name": "美元指数(DXY)", "price": round(price, 2) if price is not None else None, "change_pct": pct})
+        if not items:
+            return {"status": "failed", "source": "sina_global_macro", "error": "全球商品与宏观风向标为空"}
+        return {"status": "ok", "source": "sina_global_macro", "items": items}
+    except Exception as exc:
+        return {"status": "failed", "source": "sina_global_macro", "error": str(exc)}
+
+
 async def fetch_market_context(db: Database | None = None, use_cache: bool = True) -> dict[str, Any]:
     """Fetch or return cached market-wide A-share context shared across watchlist stocks."""
-    cache_key = "market_context_v1"
+    cache_key = "market_context_v3"
     if use_cache:
         cached = _cache_get(db, cache_key)
         if cached:
             return {**cached, "cached": True}
 
-    benchmarks, a50_fx, emotion, boards, telegraph = await asyncio.gather(
+    (
+        benchmarks,
+        a50_fx,
+        breadth,
+        global_macro,
+        emotion,
+        boards,
+        concepts,
+        style_indices,
+        margin_total,
+        macro_rates,
+        telegraph,
+    ) = await asyncio.gather(
         fetch_global_benchmarks(),
         fetch_a50_and_fx(),
+        fetch_market_breadth_turnover(),
+        fetch_global_macro_commodities(),
         fetch_market_breadth_and_emotion(),
         fetch_board_fund_flow(),
+        fetch_concept_fund_flow(),
+        fetch_style_indices(),
+        fetch_market_margin_total(),
+        fetch_macro_rates_and_pmi(),
         fetch_cls_telegraph(limit=20),
     )
+    futures_basis = await fetch_index_futures_basis(style_indices)
     payload = {
         "as_of": datetime.now().isoformat(timespec="seconds"),
         "benchmarks": benchmarks,
         "a50_and_fx": a50_fx,
+        "market_breadth": breadth,
+        "global_macro": global_macro,
         "shortline_emotion": emotion,
         "board_fund_flow": boards,
+        "concept_fund_flow": concepts,
+        "style_indices": style_indices,
+        "index_futures_basis": futures_basis,
+        "market_margin_total": margin_total,
+        "macro_rates_pmi": macro_rates,
         "cls_telegraph": telegraph,
         "cached": False,
     }
@@ -404,20 +796,22 @@ async def fetch_datacenter_report(
     report_name: str,
     filter_expr: str,
     sort_col: str,
-    sort_type: int = -1,
+    sort_type: int | str = -1,
     page_size: int = 10,
     source_name: str = "em_datacenter",
+    columns: str = "ALL",
 ) -> dict[str, Any]:
     url = "https://datacenter-web.eastmoney.com/api/data/v1/get"
     params = {
         "reportName": report_name,
-        "columns": "ALL",
-        "filter": filter_expr,
+        "columns": columns,
         "sortColumns": sort_col,
         "sortTypes": str(sort_type),
         "pageNumber": "1",
         "pageSize": str(page_size),
     }
+    if filter_expr:
+        params["filter"] = filter_expr
     try:
         data = await _get_json(url, params=params, timeout=9.0)
         rows = ((data.get("result") or {}).get("data")) or []
@@ -616,6 +1010,874 @@ async def fetch_stock_news(code: str, name: str = "", limit: int = 12) -> dict[s
         return {"status": "failed", "source": "em_stock_news", "items": [], "error": str(exc)}
 
 
+async def fetch_stock_financials_f10(code: str) -> dict[str, Any]:
+    """Fetch latest 4 quarterly/annual official financial KPIs including operating cash flow & single-quarter QoQ/YoY."""
+    res = await fetch_datacenter_report(
+        report_name="RPT_F10_FINANCE_MAINFINADATA",
+        filter_expr=f'(SECURITY_CODE="{code}")',
+        sort_col="REPORT_DATE",
+        sort_type=-1,
+        page_size=4,
+        source_name="em_financials",
+    )
+    if res["status"] != "ok":
+        return res
+    periods = []
+    for r in res["rows"]:
+        def _yi(k: str) -> float | None:
+            v = r.get(k)
+            return round(float(v) / 1e8, 2) if v not in (None, "") else None
+
+        def _pct(k: str) -> float | None:
+            v = r.get(k)
+            return round(float(v), 2) if v not in (None, "") else None
+
+        periods.append(
+            {
+                "report_name": str(r.get("REPORT_DATE_NAME") or str(r.get("REPORT_DATE") or "")[:10]),
+                "notice_date": str(r.get("NOTICE_DATE") or "")[:10],
+                "revenue_yi": _yi("TOTALOPERATEREVE"),
+                "revenue_yoy_pct": _pct("TOTALOPERATEREVETZ"),
+                "net_profit_yi": _yi("PARENTNETPROFIT"),
+                "net_profit_yoy_pct": _pct("PARENTNETPROFITTZ"),
+                "deduct_profit_yi": _yi("KCFJCXSYJLR"),
+                "deduct_profit_yoy_pct": _pct("KCFJCXSYJLRTZ"),
+                "q_rev_yoy_pct": _pct("DJD_TOI_YOY"),
+                "q_profit_yoy_pct": _pct("DJD_DPNP_YOY"),
+                "q_profit_qoq_pct": _pct("DJD_DPNP_QOQ"),
+                "ocf_yi": _yi("NETCASH_OPERATE_PK"),
+                "ocf_yoy_pct": _pct("MGJYXJJETZ"),
+                "ocf_to_profit": _pct("NCO_NETPROFIT"),
+                "gross_margin_pct": _pct("XSMLL"),
+                "roe_pct": _pct("ROEJQ"),
+                "debt_ratio_pct": _pct("ZCFZL"),
+                "ar_days": _pct("YSZKZZTS"),
+            }
+        )
+    return {"status": "ok", "source": "em_financials", "periods": periods}
+
+
+async def fetch_stock_holder_num(code: str) -> dict[str, Any]:
+    """Fetch official shareholder count trend (key chip concentration indicator)."""
+    res = await fetch_datacenter_report(
+        report_name="RPT_HOLDERNUM_DET",
+        filter_expr=f'(SECURITY_CODE="{code}")',
+        sort_col="END_DATE",
+        sort_type=-1,
+        page_size=4,
+        source_name="em_holder_num",
+    )
+    if res["status"] != "ok":
+        return res
+    items = []
+    for r in res["rows"]:
+        items.append(
+            {
+                "end_date": str(r.get("END_DATE") or "")[:10],
+                "holder_num": int(r["HOLDER_NUM"]) if r.get("HOLDER_NUM") else None,
+                "pre_holder_num": int(r["PRE_HOLDER_NUM"]) if r.get("PRE_HOLDER_NUM") else None,
+                "change_num": int(r["HOLDER_NUM_CHANGE"]) if r.get("HOLDER_NUM_CHANGE") is not None else None,
+                "change_pct": round(float(r["HOLDER_NUM_RATIO"]), 2) if r.get("HOLDER_NUM_RATIO") is not None else None,
+                "avg_hold_shares": round(float(r["AVG_HOLD_NUM"]), 0) if r.get("AVG_HOLD_NUM") else None,
+            }
+        )
+    return {"status": "ok", "source": "em_holder_num", "items": items}
+
+
+async def fetch_stock_core_themes(code: str) -> dict[str, Any]:
+    """Fetch official F10 core themes & selection reasons."""
+    res = await fetch_datacenter_report(
+        report_name="RPT_F10_CORETHEME_BOARDTYPE",
+        filter_expr=f'(SECURITY_CODE="{code}")',
+        sort_col="BOARD_RANK",
+        sort_type=1,
+        page_size=6,
+        source_name="em_core_themes",
+    )
+    if res["status"] != "ok":
+        return res
+    items = [
+        {
+            "board_name": str(r.get("BOARD_NAME") or "").strip(),
+            "reason": str(r.get("SELECTED_BOARD_REASON") or "").strip()[:180],
+            "is_precise": bool(r.get("IS_PRECISE")),
+        }
+        for r in res["rows"]
+        if str(r.get("BOARD_NAME") or "").strip()
+    ]
+    return {"status": "ok", "source": "em_core_themes", "items": items}
+
+
+async def fetch_stock_insider_trades(code: str) -> dict[str, Any]:
+    """Fetch official executive/insider share increase/decrease records with exact dates & prices."""
+    res = await fetch_datacenter_report(
+        report_name="RPT_EXECUTIVE_HOLD_DETAILS",
+        filter_expr=f'(SECURITY_CODE="{code}")',
+        sort_col="CHANGE_DATE",
+        sort_type=-1,
+        page_size=6,
+        source_name="em_insider_trades",
+    )
+    if res["status"] != "ok":
+        return res
+    items = []
+    for r in res["rows"]:
+        chg = r.get("CHANGE_SHARES")
+        amt = r.get("CHANGE_AMOUNT")
+        items.append(
+            {
+                "date": str(r.get("CHANGE_DATE") or "")[:10],
+                "person": str(r.get("PERSON_NAME") or "").strip(),
+                "position": str(r.get("POSITION_NAME") or "").strip(),
+                "change_shares_wan": round(float(chg) / 1e4, 2) if chg is not None else None,
+                "avg_price": round(float(r["AVERAGE_PRICE"]), 2) if r.get("AVERAGE_PRICE") else None,
+                "change_amount_wan": round(float(amt) / 1e4, 1) if amt is not None else None,
+                "reason": str(r.get("CHANGE_REASON") or "").strip(),
+            }
+        )
+    return {"status": "ok", "source": "em_insider_trades", "items": items}
+
+
+async def fetch_stock_block_trades(code: str) -> dict[str, Any]:
+    """Fetch official block trade (大宗交易) records with discount/premium & buyer/seller desks."""
+    res = await fetch_datacenter_report(
+        report_name="RPT_DATA_BLOCKTRADE",
+        filter_expr=f'(SECURITY_CODE="{code}")',
+        sort_col="TRADE_DATE",
+        sort_type=-1,
+        page_size=5,
+        source_name="em_block_trades",
+    )
+    if res["status"] != "ok":
+        return res
+    items = []
+    for r in res["rows"]:
+        prem = r.get("PREMIUM_RATIO")
+        amt = r.get("DEAL_AMT")
+        items.append(
+            {
+                "date": str(r.get("TRADE_DATE") or "")[:10],
+                "price": round(float(r["DEAL_PRICE"]), 2) if r.get("DEAL_PRICE") else None,
+                "premium_pct": round(float(prem) * 100.0, 2) if prem is not None else None,
+                "amount_wan": round(float(amt) / 1e4, 1) if amt is not None else None,
+                "buyer": str(r.get("BUYER_NAME") or "").strip(),
+                "seller": str(r.get("SELLER_NAME") or "").strip(),
+            }
+        )
+    return {"status": "ok", "source": "em_block_trades", "items": items}
+
+
+async def fetch_stock_pledge(code: str) -> dict[str, Any]:
+    """Fetch CSDC weekly official share pledge ratio (股权质押)."""
+    res = await fetch_datacenter_report(
+        report_name="RPT_CSDC_LIST",
+        filter_expr=f'(SECURITY_CODE="{code}")',
+        sort_col="TRADE_DATE",
+        sort_type=-1,
+        page_size=2,
+        source_name="em_pledge",
+    )
+    if res["status"] != "ok":
+        return res
+    if not res["rows"]:
+        return {"status": "ok", "source": "em_pledge", "latest": None}
+    r0 = res["rows"][0]
+    return {
+        "status": "ok",
+        "source": "em_pledge",
+        "latest": {
+            "date": str(r0.get("TRADE_DATE") or "")[:10],
+            "pledge_ratio_pct": round(float(r0["PLEDGE_RATIO"]), 2) if r0.get("PLEDGE_RATIO") is not None else None,
+            "pledge_deal_num": int(r0["PLEDGE_DEAL_NUM"]) if r0.get("PLEDGE_DEAL_NUM") is not None else None,
+            "industry": str(r0.get("INDUSTRY") or "").strip(),
+        },
+    }
+
+
+async def fetch_stock_org_consensus(code: str) -> dict[str, Any]:
+    """Fetch official institutional surveys + broker consensus EPS/ratings."""
+    survey_res, pred_res = await asyncio.gather(
+        fetch_datacenter_report(
+            report_name="RPT_ORG_SURVEYNEW",
+            filter_expr=f'(SECURITY_CODE="{code}")',
+            sort_col="NOTICE_DATE",
+            sort_type=-1,
+            page_size=4,
+            source_name="em_org_survey",
+        ),
+        fetch_datacenter_report(
+            report_name="RPT_WEB_RESPREDICT",
+            filter_expr=f'(SECURITY_CODE="{code}")',
+            sort_col="SECURITY_CODE",
+            sort_type=-1,
+            page_size=1,
+            source_name="em_consensus_rating",
+        ),
+    )
+    if survey_res["status"] != "ok" and pred_res["status"] != "ok":
+        return {"status": "failed", "source": "em_org_consensus", "error": survey_res.get("error") or pred_res.get("error")}
+
+    surveys = [
+        {
+            "date": str(r.get("RECEIVE_START_DATE") or r.get("NOTICE_DATE") or "")[:10],
+            "way": str(r.get("RECEIVE_WAY_EXPLAIN") or "").strip(),
+            "org_count": int(r["SUM"]) if r.get("SUM") else (int(r["NUM"]) if r.get("NUM") else None),
+            "target": str(r.get("RECEIVE_OBJECT") or "").strip()[:60],
+        }
+        for r in (survey_res.get("rows") or [])
+    ]
+
+    consensus: dict[str, Any] = {}
+    p_rows = pred_res.get("rows") or []
+    if p_rows:
+        p0 = p_rows[0]
+        eps_series = []
+        for idx in (1, 2, 3, 4):
+            yr = p0.get(f"YEAR{idx}")
+            mk = p0.get(f"YEAR_MARK{idx}") or ""
+            ep = p0.get(f"EPS{idx}")
+            if yr and ep is not None:
+                eps_series.append(f"{yr}{mk}:{round(float(ep), 2)}")
+        consensus = {
+            "industry_board": str(p0.get("INDUSTRY_BOARD") or "").strip(),
+            "concepts": str(p0.get("CONCEPTINDEX_BOARD") or "").strip()[:140],
+            "rating_org_num": p0.get("RATING_ORG_NUM"),
+            "rating_buy_num": p0.get("RATING_BUY_NUM"),
+            "rating_add_num": p0.get("RATING_ADD_NUM"),
+            "rating_neutral_num": p0.get("RATING_NEUTRAL_NUM"),
+            "eps_forecast": eps_series,
+        }
+
+    return {"status": "ok", "source": "em_org_consensus", "surveys": surveys, "consensus": consensus}
+
+
+def _em_f10_code(code: str, market: str) -> str:
+    return f"{market.upper()}{code}"
+
+
+async def fetch_stock_valuation_history(code: str) -> dict[str, Any]:
+    """Fetch ~2 years (500 trading days) of daily PE/PB/PS and compute exact historical percentiles."""
+    res = await fetch_datacenter_report(
+        report_name="RPT_VALUEANALYSIS_DET",
+        filter_expr=f'(SECURITY_CODE="{code}")',
+        sort_col="TRADE_DATE",
+        sort_type=-1,
+        page_size=500,
+        source_name="em_valuation_hist",
+        columns="TRADE_DATE,PE_TTM,PB_MRQ,PS_TTM",
+    )
+    if res["status"] != "ok":
+        return res
+    rows = res["rows"]
+    if not rows:
+        return {"status": "ok", "source": "em_valuation_hist", "data": None}
+
+    latest = rows[0]
+
+    def _stats(field: str, positive_only: bool = False) -> dict[str, Any] | None:
+        cur_raw = latest.get(field)
+        if cur_raw in (None, ""):
+            return None
+        cur = float(cur_raw)
+        vals = [
+            float(r[field])
+            for r in rows
+            if r.get(field) not in (None, "") and (not positive_only or float(r[field]) > 0)
+        ]
+        if not vals:
+            return {"current": round(cur, 2), "pct_rank": None, "sample_days": 0}
+        if positive_only and cur <= 0:
+            return {"current": round(cur, 2), "pct_rank": None, "sample_days": len(vals), "note": "当前为负"}
+        vals_sorted = sorted(vals)
+        below = sum(1 for v in vals_sorted if v <= cur)
+        pct = round((below / len(vals_sorted)) * 100.0, 1)
+        med = vals_sorted[len(vals_sorted) // 2]
+        return {
+            "current": round(cur, 2),
+            "pct_rank": pct,
+            "min": round(vals_sorted[0], 2),
+            "median": round(med, 2),
+            "max": round(vals_sorted[-1], 2),
+            "sample_days": len(vals_sorted),
+        }
+
+    return {
+        "status": "ok",
+        "source": "em_valuation_hist",
+        "data": {
+            "as_of": str(latest.get("TRADE_DATE") or "")[:10],
+            "start_date": str(rows[-1].get("TRADE_DATE") or "")[:10],
+            "total_days": len(rows),
+            "pe_ttm": _stats("PE_TTM", positive_only=True),
+            "pb_mrq": _stats("PB_MRQ", positive_only=True),
+            "ps_ttm": _stats("PS_TTM", positive_only=True),
+        },
+    }
+
+
+async def fetch_stock_peer_comparison(code: str, market: str) -> dict[str, Any]:
+    """Fetch F10 industry valuation comparison (median/avg/peers) & excess return vs CSI300."""
+    url = "https://emweb.securities.eastmoney.com/PC_HSF10/IndustryAnalysis/PageAjax"
+    headers = {**EM_HEADERS, "Referer": "https://emweb.securities.eastmoney.com/"}
+    try:
+        data = await _get_json(url, params={"code": _em_f10_code(code, market)}, headers=headers, timeout=9.0)
+        gzbj = data.get("gzbj") or []
+        scbx = data.get("scbx") or []
+
+        def _r2(v: Any) -> float | None:
+            return round(float(v), 2) if v not in (None, "", "-") else None
+
+        ind_median = None
+        ind_avg = None
+        self_row = None
+        peers: list[dict[str, Any]] = []
+        for row in gzbj:
+            sec = str(row.get("CORRE_SECURITY_CODE") or "")
+            name = str(row.get("CORRE_SECURITY_NAME") or "")
+            item = {
+                "code": sec,
+                "name": name,
+                "pe_ttm": _r2(row.get("PE_TTM")),
+                "pb_mrq": _r2(row.get("PB_MRQ")),
+                "ps_ttm": _r2(row.get("PS_TTM")),
+                "peg": _r2(row.get("PEG")),
+            }
+            if name == "行业中值":
+                ind_median = item
+            elif name == "行业平均":
+                ind_avg = item
+            elif sec == code:
+                self_row = item
+            else:
+                peers.append(item)
+
+        time_labels = {1: "近1月", 2: "近3月", 3: "近6月", 4: "近1年"}
+        vs_hs300 = []
+        for row in scbx:
+            tt = row.get("TIME_TYPE")
+            if tt in time_labels and row.get("CHANGERATE") is not None and row.get("HS300_CHANGERATE") is not None:
+                stk_r = round(float(row["CHANGERATE"]), 2)
+                idx_r = round(float(row["HS300_CHANGERATE"]), 2)
+                vs_hs300.append(
+                    {
+                        "period": time_labels[tt],
+                        "stock_pct": stk_r,
+                        "hs300_pct": idx_r,
+                        "excess_pct": round(stk_r - idx_r, 2),
+                    }
+                )
+
+        return {
+            "status": "ok",
+            "source": "em_peer_compare",
+            "data": {
+                "self": self_row,
+                "industry_median": ind_median,
+                "industry_avg": ind_avg,
+                "top_peers": peers[:3],
+                "vs_hs300": vs_hs300,
+            },
+        }
+    except Exception as exc:
+        return {"status": "failed", "source": "em_peer_compare", "error": str(exc)}
+
+
+async def fetch_stock_lhb_desks(code: str) -> dict[str, Any]:
+    """Fetch Dragon-Tiger List top-5 buy & sell broker/institution desk details."""
+    buy_res, sell_res = await asyncio.gather(
+        fetch_datacenter_report(
+            report_name="RPT_BILLBOARD_DAILYDETAILSBUY",
+            filter_expr=f'(SECURITY_CODE="{code}")',
+            sort_col="TRADE_DATE",
+            sort_type=-1,
+            page_size=10,
+            source_name="em_lhb_buy",
+            columns="TRADE_DATE,OPERATEDEPT_NAME,BUY,SELL,NET,EXPLANATION",
+        ),
+        fetch_datacenter_report(
+            report_name="RPT_BILLBOARD_DAILYDETAILSSELL",
+            filter_expr=f'(SECURITY_CODE="{code}")',
+            sort_col="TRADE_DATE",
+            sort_type=-1,
+            page_size=10,
+            source_name="em_lhb_sell",
+            columns="TRADE_DATE,OPERATEDEPT_NAME,BUY,SELL,NET,EXPLANATION",
+        ),
+    )
+    if buy_res["status"] != "ok" and sell_res["status"] != "ok":
+        return {"status": "failed", "source": "em_lhb_desks", "error": buy_res.get("error") or sell_res.get("error")}
+
+    buy_rows = buy_res.get("rows") or []
+    sell_rows = sell_res.get("rows") or []
+    if not buy_rows and not sell_rows:
+        return {"status": "ok", "source": "em_lhb_desks", "latest": None}
+
+    latest_date = str((buy_rows[0] if buy_rows else sell_rows[0]).get("TRADE_DATE") or "")[:10]
+    cutoff = (datetime.now() - timedelta(days=90)).strftime("%Y-%m-%d")
+
+    def _clean(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        out = []
+        seen = set()
+        for r in rows:
+            if str(r.get("TRADE_DATE") or "")[:10] != latest_date:
+                continue
+            dept = str(r.get("OPERATEDEPT_NAME") or "").strip()
+            buy_w = round(float(r.get("BUY") or 0) / 1e4, 1)
+            sell_w = round(float(r.get("SELL") or 0) / 1e4, 1)
+            net_w = round(float(r.get("NET") or 0) / 1e4, 1)
+            sig = (dept, buy_w, sell_w)
+            if sig in seen:
+                continue
+            seen.add(sig)
+            out.append({"dept": dept, "buy_wan": buy_w, "sell_wan": sell_w, "net_wan": net_w})
+        return out[:5]
+
+    buys = _clean(buy_rows)
+    sells = _clean(sell_rows)
+    inst_buy_cnt = sum(1 for x in buys if "机构专用" in x["dept"])
+    inst_sell_cnt = sum(1 for x in sells if "机构专用" in x["dept"])
+    inst_net_wan = round(
+        sum(x["net_wan"] for x in buys if "机构专用" in x["dept"])
+        + sum(x["net_wan"] for x in sells if "机构专用" in x["dept"]),
+        1,
+    )
+    north_net_wan = round(
+        sum(x["net_wan"] for x in buys if ("深股通" in x["dept"] or "沪股通" in x["dept"]))
+        + sum(x["net_wan"] for x in sells if ("深股通" in x["dept"] or "沪股通" in x["dept"])),
+        1,
+    )
+    return {
+        "status": "ok",
+        "source": "em_lhb_desks",
+        "latest": {
+            "date": latest_date,
+            "is_recent_90d": latest_date >= cutoff,
+            "reason": str((buy_rows[0] if buy_rows else sell_rows[0]).get("EXPLANATION") or "").strip(),
+            "inst_buy_count": inst_buy_cnt,
+            "inst_sell_count": inst_sell_cnt,
+            "inst_net_wan": inst_net_wan,
+            "north_net_wan": north_net_wan,
+            "top_buys": buys[:3],
+            "top_sells": sells[:3],
+        },
+    }
+
+
+async def fetch_stock_balance_sheet(code: str) -> dict[str, Any]:
+    """Fetch key balance sheet risk & leading indicators (cash, AR, inventory, contract liabilities, goodwill, debt)."""
+    res = await fetch_datacenter_report(
+        report_name="RPT_DMSK_FN_BALANCE",
+        filter_expr=f'(SECURITY_CODE="{code}")',
+        sort_col="REPORT_DATE",
+        sort_type=-1,
+        page_size=2,
+        source_name="em_balance_sheet",
+    )
+    if res["status"] != "ok":
+        return res
+    rows = res["rows"]
+    if not rows:
+        return {"status": "ok", "source": "em_balance_sheet", "latest": None}
+
+    r0 = rows[0]
+
+    def _yi(k: str) -> float | None:
+        v = r0.get(k)
+        return round(float(v) / 1e8, 2) if v not in (None, "") else None
+
+    def _r2(k: str) -> float | None:
+        v = r0.get(k)
+        return round(float(v), 2) if v not in (None, "") else None
+
+    goodwill_yi = _yi("GOODWILL")
+    equity_yi = _yi("TOTAL_EQUITY")
+    goodwill_ratio = round((goodwill_yi / equity_yi) * 100.0, 1) if (goodwill_yi and equity_yi and equity_yi > 0) else None
+    contract_yi = _yi("CONTRACT_LIAB") if r0.get("CONTRACT_LIAB") is not None else _yi("ADVANCE_RECEIVABLES")
+    contract_yoy = _r2("CONTRACT_LIAB_RATIO") if r0.get("CONTRACT_LIAB_RATIO") is not None else _r2("ADVANCE_RECEIVABLES_RATIO")
+
+    return {
+        "status": "ok",
+        "source": "em_balance_sheet",
+        "latest": {
+            "report_date": str(r0.get("REPORT_DATE") or "")[:10],
+            "notice_date": str(r0.get("NOTICE_DATE") or "")[:10],
+            "cash_yi": _yi("MONETARYFUNDS"),
+            "cash_yoy_pct": _r2("MONETARYFUNDS_RATIO"),
+            "ar_yi": _yi("ACCOUNTS_RECE"),
+            "ar_yoy_pct": _r2("ACCOUNTS_RECE_RATIO"),
+            "inventory_yi": _yi("INVENTORY"),
+            "inventory_yoy_pct": _r2("INVENTORY_RATIO"),
+            "contract_liab_yi": contract_yi,
+            "contract_liab_yoy_pct": contract_yoy,
+            "goodwill_yi": goodwill_yi,
+            "goodwill_to_equity_pct": goodwill_ratio,
+            "short_loan_yi": _yi("SHORT_LOAN"),
+            "total_equity_yi": equity_yi,
+            "total_assets_yi": _yi("TOTAL_ASSETS"),
+        },
+    }
+
+
+async def fetch_stock_f10_ops_and_calendar(code: str, market: str) -> dict[str, Any]:
+    """Fetch F10 OperationsRequired (broker report abstracts + target price + major events calendar) and earnings appointment."""
+    ops_url = "https://emweb.securities.eastmoney.com/PC_HSF10/OperationsRequired/PageAjax"
+    headers = {**EM_HEADERS, "Referer": "https://emweb.securities.eastmoney.com/"}
+
+    async def _fetch_ops() -> dict[str, Any]:
+        try:
+            data = await _get_json(ops_url, params={"code": _em_f10_code(code, market)}, headers=headers, timeout=9.0)
+            return {"status": "ok", "data": data}
+        except Exception as exc:
+            return {"status": "failed", "error": str(exc)}
+
+    ops_res, appoin_res = await asyncio.gather(
+        _fetch_ops(),
+        fetch_datacenter_report(
+            report_name="RPT_PUBLIC_BS_APPOIN",
+            filter_expr=f'(SECURITY_CODE="{code}")',
+            sort_col="REPORT_DATE",
+            sort_type=-1,
+            page_size=2,
+            source_name="em_earnings_calendar",
+        ),
+    )
+
+    reports: list[dict[str, Any]] = []
+    events: list[dict[str, Any]] = []
+    if ops_res["status"] == "ok":
+        d = ops_res["data"]
+        for r in (d.get("ybzy") or [])[:4]:
+            raw_content = str(r.get("content") or "").replace("\u3000", " ").replace("\r", " ").replace("\n", " ").strip()
+            reports.append(
+                {
+                    "date": str(r.get("publish_time") or "")[:10],
+                    "org": str(r.get("source") or "").strip(),
+                    "rating": str(r.get("s_rating_name") or r.get("em_rating_name") or "").strip(),
+                    "aim_price": str(r.get("aim_price") or "").strip(),
+                    "title": str(r.get("title") or "").strip(),
+                    "summary": raw_content[:180],
+                }
+            )
+        dstx_groups = (d.get("dstx") or {}).get("data") or []
+        for grp in dstx_groups:
+            items_in_grp = grp if isinstance(grp, list) else [grp]
+            for ev in items_in_grp:
+                if not isinstance(ev, dict):
+                    continue
+                ev_type = str(ev.get("EVENT_TYPE") or "").strip()
+                if ev_type in {"融资融券", "大宗交易", "龙虎榜"}:
+                    continue
+                content = str(ev.get("LEVEL1_CONTENT") or "").strip()
+                if content:
+                    events.append(
+                        {
+                            "date": str(ev.get("NOTICE_DATE") or "")[:10],
+                            "type": ev_type,
+                            "content": content[:140],
+                        }
+                    )
+
+    earnings_cal = None
+    if appoin_res["status"] == "ok" and appoin_res["rows"]:
+        a0 = appoin_res["rows"][0]
+        earnings_cal = {
+            "report_name": str(a0.get("REPORT_TYPE_NAME") or "").strip(),
+            "appoint_date": str(a0.get("APPOINT_PUBLISH_DATE") or a0.get("FIRST_APPOINT_DATE") or "")[:10],
+            "actual_date": str(a0.get("ACTUAL_PUBLISH_DATE") or "")[:10],
+            "is_published": str(a0.get("IS_PUBLISH") or "") == "1",
+        }
+
+    return {
+        "broker_reports": {
+            "status": "ok" if ops_res["status"] == "ok" else "failed",
+            "source": "em_broker_reports",
+            "items": reports[:3],
+            "error": ops_res.get("error"),
+        },
+        "major_events": {
+            "status": "ok" if (ops_res["status"] == "ok" or appoin_res["status"] == "ok") else "failed",
+            "source": "em_major_events",
+            "events": events[:5],
+            "earnings_calendar": earnings_cal,
+            "error": ops_res.get("error") or appoin_res.get("error"),
+        },
+    }
+
+
+async def fetch_stock_major_holder_plan(code: str) -> dict[str, Any]:
+    """Fetch 5%+ major shareholder increase/decrease announcements."""
+    res = await fetch_datacenter_report(
+        report_name="RPT_SHARE_HOLDER_INCREASE",
+        filter_expr=f'(SECURITY_CODE="{code}")',
+        sort_col="NOTICE_DATE",
+        sort_type=-1,
+        page_size=5,
+        source_name="em_major_holder_plan",
+    )
+    if res["status"] != "ok":
+        return res
+    cutoff = (datetime.now() - timedelta(days=365)).strftime("%Y-%m-%d")
+    items = []
+    for r in res["rows"]:
+        nd = str(r.get("NOTICE_DATE") or "")[:10]
+        items.append(
+            {
+                "notice_date": nd,
+                "holder": str(r.get("HOLDER_NAME") or "").strip()[:36],
+                "direction": str(r.get("DIRECTION") or "").strip(),
+                "change_shares_wan": round(float(r.get("CHANGE_NUM") or 0), 2),
+                "change_ratio_pct": round(float(r.get("CHANGE_RATE") or 0), 2) if r.get("CHANGE_RATE") is not None else None,
+                "after_ratio_pct": round(float(r.get("AFTER_CHANGE_RATE") or 0), 2) if r.get("AFTER_CHANGE_RATE") is not None else None,
+                "is_recent_1y": nd >= cutoff,
+            }
+        )
+    return {"status": "ok", "source": "em_major_holder_plan", "items": items}
+
+
+async def fetch_stock_top_holders_and_inst(code: str) -> dict[str, Any]:
+    """Fetch Top 10 tradable shareholders changes & institutional holdings summary."""
+    fh_res, org_res = await asyncio.gather(
+        fetch_datacenter_report(
+            report_name="RPT_F10_EH_FREEHOLDERS",
+            filter_expr=f'(SECURITY_CODE="{code}")',
+            sort_col="END_DATE,HOLDER_RANK",
+            sort_type="-1,1",
+            page_size=10,
+            source_name="em_freeholders",
+            columns="END_DATE,REPORT_DATE_NAME,HOLDER_RANK,HOLDER_NAME,FREE_HOLDNUM_RATIO,HOLD_NUM_CHANGE,HOLDER_TYPE",
+        ),
+        fetch_datacenter_report(
+            report_name="RPT_MAIN_ORGHOLD",
+            filter_expr=f'(SECURITY_CODE="{code}")',
+            sort_col="REPORT_DATE",
+            sort_type=-1,
+            page_size=8,
+            source_name="em_orghold",
+            columns="REPORT_DATE,ORG_TYPE,ORG_TYPE_NAME,HOULD_NUM,FREESHARES_RATIO,HOLDCHA,HOLDCHA_RATIO",
+        ),
+    )
+    if fh_res["status"] != "ok" and org_res["status"] != "ok":
+        return {"status": "failed", "source": "em_top_holders_inst", "error": fh_res.get("error") or org_res.get("error")}
+
+    fh_rows = fh_res.get("rows") or []
+    fh_latest_date = str(fh_rows[0].get("END_DATE") or "")[:10] if fh_rows else ""
+    fh_report_name = str(fh_rows[0].get("REPORT_DATE_NAME") or fh_latest_date) if fh_rows else ""
+    top_holders = [
+        {
+            "rank": r.get("HOLDER_RANK"),
+            "name": str(r.get("HOLDER_NAME") or "").strip()[:32],
+            "ratio_pct": round(float(r.get("FREE_HOLDNUM_RATIO") or 0), 2),
+            "change": str(r.get("HOLD_NUM_CHANGE") or "不变").strip(),
+        }
+        for r in fh_rows
+        if str(r.get("END_DATE") or "")[:10] == fh_latest_date
+    ]
+
+    org_rows = org_res.get("rows") or []
+    org_latest_date = str(org_rows[0].get("REPORT_DATE") or "")[:10] if org_rows else ""
+    inst_breakdown = [
+        {
+            "type": str(r.get("ORG_TYPE_NAME") or "").strip(),
+            "count": int(r["HOULD_NUM"]) if r.get("HOULD_NUM") is not None else 0,
+            "free_ratio_pct": round(float(r.get("FREESHARES_RATIO") or 0), 2),
+            "action": str(r.get("HOLDCHA") or "").strip(),
+            "change_pct": round(float(r["HOLDCHA_RATIO"]), 1) if r.get("HOLDCHA_RATIO") is not None else None,
+        }
+        for r in org_rows
+        if str(r.get("REPORT_DATE") or "")[:10] == org_latest_date
+    ]
+
+    return {
+        "status": "ok",
+        "source": "em_top_holders_inst",
+        "report_name": fh_report_name or org_latest_date,
+        "end_date": fh_latest_date or org_latest_date,
+        "top_holders": top_holders,
+        "inst_breakdown": inst_breakdown,
+    }
+
+
+async def fetch_stock_main_business(code: str) -> dict[str, Any]:
+    """Fetch revenue & gross margin breakdown by product/industry segment."""
+    res = await fetch_datacenter_report(
+        report_name="RPT_F10_FN_MAINOP",
+        filter_expr=f'(SECURITY_CODE="{code}")',
+        sort_col="REPORT_DATE,MAINOP_TYPE,MAIN_BUSINESS_INCOME",
+        sort_type="-1,1,-1",
+        page_size=15,
+        source_name="em_main_business",
+        columns="REPORT_DATE,REPORT_NAME,MAINOP_TYPE,ITEM_NAME,MAIN_BUSINESS_INCOME,MBI_RATIO,GROSS_RPOFIT_RATIO",
+    )
+    if res["status"] != "ok":
+        return res
+    rows = res["rows"]
+    if not rows:
+        return {"status": "ok", "source": "em_main_business", "report_name": "", "items": []}
+
+    latest_date = str(rows[0].get("REPORT_DATE") or "")[:10]
+    latest_name = str(rows[0].get("REPORT_NAME") or latest_date)
+    same_period = [r for r in rows if str(r.get("REPORT_DATE") or "")[:10] == latest_date]
+    # Prefer by-product breakdown (MAINOP_TYPE == "2"), fallback to by-industry ("1")
+    by_prod = [r for r in same_period if str(r.get("MAINOP_TYPE") or "") == "2"]
+    chosen = by_prod if by_prod else [r for r in same_period if str(r.get("MAINOP_TYPE") or "") == "1"]
+    chosen.sort(key=lambda x: float(x.get("MAIN_BUSINESS_INCOME") or 0), reverse=True)
+
+    items = [
+        {
+            "name": str(r.get("ITEM_NAME") or "").strip()[:30],
+            "income_yi": round(float(r.get("MAIN_BUSINESS_INCOME") or 0) / 1e8, 2),
+            "ratio_pct": round(float(r.get("MBI_RATIO") or 0) * 100.0, 1),
+            "gross_margin_pct": round(float(r["GROSS_RPOFIT_RATIO"]) * 100.0, 1) if r.get("GROSS_RPOFIT_RATIO") is not None else None,
+        }
+        for r in chosen[:4]
+    ]
+    return {"status": "ok", "source": "em_main_business", "report_date": latest_date, "report_name": latest_name, "items": items}
+
+
+async def fetch_stock_dividend(code: str) -> dict[str, Any]:
+    """Fetch recent cash dividend & ex-dividend records."""
+    res = await fetch_datacenter_report(
+        report_name="RPT_SHAREBONUS_DET",
+        filter_expr=f'(SECURITY_CODE="{code}")',
+        sort_col="REPORT_DATE",
+        sort_type=-1,
+        page_size=3,
+        source_name="em_dividend",
+        columns="REPORT_DATE,IMPL_PLAN_PROFILE,EX_DIVIDEND_DATE,ASSIGN_PROGRESS,DIVIDENT_RATIO",
+    )
+    if res["status"] != "ok":
+        return res
+    items = [
+        {
+            "report_date": str(r.get("REPORT_DATE") or "")[:10],
+            "plan": str(r.get("IMPL_PLAN_PROFILE") or "").strip(),
+            "ex_date": str(r.get("EX_DIVIDEND_DATE") or "")[:10],
+            "progress": str(r.get("ASSIGN_PROGRESS") or "").strip(),
+            "yield_pct": round(float(r["DIVIDENT_RATIO"]) * 100.0, 2) if r.get("DIVIDENT_RATIO") is not None else None,
+        }
+        for r in res["rows"]
+    ]
+    return {"status": "ok", "source": "em_dividend", "items": items}
+
+
+async def fetch_stock_survey_qa(code: str) -> dict[str, Any]:
+    """Fetch official management Q&A transcript from recent earnings briefings / institutional surveys."""
+    res = await fetch_datacenter_report(
+        report_name="RPT_ORG_SURVEY",
+        filter_expr=f'(SECURITY_CODE="{code}")',
+        sort_col="NOTICE_DATE",
+        sort_type=-1,
+        page_size=2,
+        source_name="em_survey_qa",
+        columns="NOTICE_DATE,RECEIVE_START_DATE,RECEIVE_OBJECT,CONTENT",
+    )
+    if res["status"] != "ok":
+        return res
+    items = []
+    for r in res["rows"]:
+        raw = str(r.get("CONTENT") or "").strip()
+        if not raw:
+            continue
+        # Strip repetitive polite boilerplate to maximize factual density per token
+        cleaned = re.sub(r"\s+", " ", raw)
+        cleaned = re.sub(r"(尊敬的投资者，?您好[!！。,.，]*|您好[!！。,.，]*|谢谢(您的)?关注[!！。,.，]*|感谢(您的)?关注[!！。,.，]*)", "", cleaned)
+        cleaned = re.sub(r"\s+", " ", cleaned).strip()
+        if len(cleaned) < 20:
+            continue
+        items.append(
+            {
+                "date": str(r.get("RECEIVE_START_DATE") or r.get("NOTICE_DATE") or "")[:10],
+                "audience": str(r.get("RECEIVE_OBJECT") or "").strip()[:50],
+                "qa_digest": cleaned[:780],
+            }
+        )
+        break  # Keep the latest rich transcript so context stays focused
+    return {"status": "ok", "source": "em_survey_qa", "items": items}
+
+
+async def fetch_stock_profit_revision(code: str, market: str) -> dict[str, Any]:
+    """Fetch analyst consensus EPS revision momentum (current vs prior month) & 3Y revenue/profit/ROE forecast."""
+    url = "https://emweb.securities.eastmoney.com/PC_HSF10/ProfitForecast/PageAjax"
+    headers = {**EM_HEADERS, "Referer": "https://emweb.securities.eastmoney.com/"}
+    try:
+        data = await _get_json(url, params={"code": _em_f10_code(code, market)}, headers=headers, timeout=9.0)
+        yctj = data.get("yctj_list") or []
+        pjtj = data.get("pjtj") or []
+
+        forecasts = []
+        for row in yctj:
+            if str(row.get("YEAR_MARK") or "") != "E":
+                continue
+            eps_cur = float(row["EPS"]) if row.get("EPS") not in (None, "") else None
+            eps_prev = float(row["EPS_LASTMONTHS"]) if row.get("EPS_LASTMONTHS") not in (None, "") else None
+            rev_pct = None
+            if eps_cur is not None and eps_prev is not None and abs(eps_prev) > 1e-6:
+                rev_pct = round(((eps_cur - eps_prev) / abs(eps_prev)) * 100.0, 2)
+            forecasts.append(
+                {
+                    "year": row.get("YEAR"),
+                    "eps": round(eps_cur, 3) if eps_cur is not None else None,
+                    "eps_last_month": round(eps_prev, 3) if eps_prev is not None else None,
+                    "eps_revision_pct": rev_pct,
+                    "revenue_yi": round(float(row["TOTAL_OPERATE_INCOME"]) / 1e8, 2) if row.get("TOTAL_OPERATE_INCOME") not in (None, "") else None,
+                    "net_profit_yi": round(float(row["PARENT_NETPROFIT"]) / 1e8, 2) if row.get("PARENT_NETPROFIT") not in (None, "") else None,
+                    "roe_pct": round(float(row["ROE"]), 2) if row.get("ROE") not in (None, "") else None,
+                }
+            )
+        rating_3m = None
+        for r in pjtj:
+            if str(r.get("DATE_TYPE") or "") in {"3月内", "6月内", "1月内"} and r.get("RATING_ORG_NUM"):
+                rating_3m = {
+                    "window": r.get("DATE_TYPE"),
+                    "compre_rating": r.get("COMPRE_RATING"),
+                    "org_num": r.get("RATING_ORG_NUM"),
+                }
+                if r.get("DATE_TYPE") == "3月内":
+                    break
+        return {
+            "status": "ok",
+            "source": "em_profit_revision",
+            "forecasts": forecasts[:3],
+            "rating_summary": rating_3m,
+        }
+    except Exception as exc:
+        return {"status": "failed", "source": "em_profit_revision", "error": str(exc)}
+
+
+async def fetch_stock_convertible_bond(code: str) -> dict[str, Any]:
+    """Fetch convertible bond linkage (conversion premium, scale, redemption/put trigger prices) if any."""
+    res = await fetch_datacenter_report(
+        report_name="RPT_BOND_CB_LIST",
+        filter_expr=f'(CONVERT_STOCK_CODE="{code}")',
+        sort_col="LISTING_DATE",
+        sort_type=-1,
+        page_size=3,
+        source_name="em_convertible_bond",
+        columns="SECURITY_CODE,SECURITY_NAME_ABBR,TRANSFER_PRICE,TRANSFER_VALUE,TRANSFER_PREMIUM_RATIO,ACTUAL_ISSUE_SCALE,REDEEM_TRIG_PRICE,RESALE_TRIG_PRICE,LISTING_DATE,DELIST_DATE",
+    )
+    if res["status"] != "ok":
+        return res
+    today = datetime.now().strftime("%Y-%m-%d")
+    active = []
+    for r in res["rows"]:
+        delist = str(r.get("DELIST_DATE") or "")[:10]
+        if delist and delist < today:
+            continue
+        active.append(
+            {
+                "bond_code": str(r.get("SECURITY_CODE") or ""),
+                "bond_name": str(r.get("SECURITY_NAME_ABBR") or ""),
+                "transfer_price": round(float(r["TRANSFER_PRICE"]), 2) if r.get("TRANSFER_PRICE") not in (None, "") else None,
+                "transfer_value": round(float(r["TRANSFER_VALUE"]), 2) if r.get("TRANSFER_VALUE") not in (None, "") else None,
+                "premium_pct": round(float(r["TRANSFER_PREMIUM_RATIO"]), 2) if r.get("TRANSFER_PREMIUM_RATIO") not in (None, "") else None,
+                "issue_scale_yi": round(float(r["ACTUAL_ISSUE_SCALE"]), 2) if r.get("ACTUAL_ISSUE_SCALE") not in (None, "") else None,
+                "redeem_trig_price": round(float(r["REDEEM_TRIG_PRICE"]), 2) if r.get("REDEEM_TRIG_PRICE") not in (None, "") else None,
+                "resale_trig_price": round(float(r["RESALE_TRIG_PRICE"]), 2) if r.get("RESALE_TRIG_PRICE") not in (None, "") else None,
+            }
+        )
+    return {"status": "ok", "source": "em_convertible_bond", "items": active}
+
+
 # ==============================================================================
 # 3. Master Evidence Packet Assembler (Zero Position Leakage!)
 # ==============================================================================
@@ -647,6 +1909,25 @@ async def build_stock_evidence_packet(
         news_res,
         lhb_res,
         forecast_res,
+        fin_res,
+        holder_res,
+        themes_res,
+        insider_res,
+        block_res,
+        pledge_res,
+        org_res,
+        val_hist_res,
+        peer_res,
+        lhb_desks_res,
+        bal_res,
+        ops_cal_res,
+        major_plan_res,
+        top_holders_res,
+        main_biz_res,
+        div_res,
+        survey_qa_res,
+        profit_rev_res,
+        cb_bond_res,
     ) = await asyncio.gather(
         fetch_market_context(db=db, use_cache=use_cache),
         fetch_tx_kline_async(norm.tx_code, period="day", count=260, adjust="qfq"),
@@ -658,11 +1939,33 @@ async def build_stock_evidence_packet(
         fetch_stock_news(code, resolved_name, limit=12),
         fetch_stock_dragon_tiger(code),
         fetch_stock_earnings_forecast(code),
+        fetch_stock_financials_f10(code),
+        fetch_stock_holder_num(code),
+        fetch_stock_core_themes(code),
+        fetch_stock_insider_trades(code),
+        fetch_stock_block_trades(code),
+        fetch_stock_pledge(code),
+        fetch_stock_org_consensus(code),
+        fetch_stock_valuation_history(code),
+        fetch_stock_peer_comparison(code, market),
+        fetch_stock_lhb_desks(code),
+        fetch_stock_balance_sheet(code),
+        fetch_stock_f10_ops_and_calendar(code, market),
+        fetch_stock_major_holder_plan(code),
+        fetch_stock_top_holders_and_inst(code),
+        fetch_stock_main_business(code),
+        fetch_stock_dividend(code),
+        fetch_stock_survey_qa(code),
+        fetch_stock_profit_revision(code, market),
+        fetch_stock_convertible_bond(code),
     )
+    broker_rep_res = ops_cal_res["broker_reports"]
+    major_events_res = ops_cal_res["major_events"]
 
     bars = kline_res.get("bars") or []
     technicals = compute_technical_indicators(bars) if bars else {"status": "failed", "error": kline_res.get("error")}
     chips = compute_chip_distribution(bars) if bars else {"status": "failed", "error": kline_res.get("error")}
+    weekly_struct = compute_weekly_structure(bars) if bars else {"status": "failed", "error": kline_res.get("error")}
 
     # Load active past weekend review lessons (stock-specific + global)
     memories: list[dict[str, Any]] = []
@@ -739,26 +2042,130 @@ async def build_stock_evidence_packet(
             f"集中度 {chips['concentration_90_pct']}%；结论：{chips['chip_signal']}。",
             "calc_cyq",
         )
+    if weekly_struct.get("status") == "ok":
+        ws = weekly_struct
+        _add_ev(
+            "T",
+            "周线结构与波动统计",
+            f"周线状态：{ws['w_alignment']}（周MA5={ws['w_ma5']}, 周MA10={ws['w_ma10']}, 周MA20={ws['w_ma20']}；{ws['w_macd_signal']}）；"
+            f"最近一周涨跌 {ws['latest_week_ret_pct']}%；近{ws['sample_weeks']}周涨跌幅分布：P10={ws['week_ret_p10_pct']}% / 中位={ws['week_ret_p50_pct']}% / P90={ws['week_ret_p90_pct']}%（周胜率 {ws['week_win_rate_pct']}%）；"
+            f"日ATR14={ws['atr14_pct']}%（推算周自然波幅 ±{ws['weekly_atr_est_pct']}%）；近5日量能处近一年 {ws['vol_5d_pct_rank']}% 分位（{ws['vol_regime']}）。",
+            "calc_weekly_structure",
+            ws.get("as_of_date", ""),
+        )
     if fund_flow_res.get("status") == "ok":
         s = fund_flow_res["summary"]
+        recent5 = (fund_flow_res.get("recent_days") or [])[-5:]
+        daily_str = "；".join(
+            f"{d['date'][5:]}主力{d.get('main_net_wan', 0):+.0f}万(超大单{d.get('super_net_wan', 0):+.0f}/小单{d.get('small_net_wan', 0):+.0f})"
+            for d in recent5
+        )
         _add_ev(
             "C",
             "个股资金流",
             f"近5日主力净流入 {s['main_net_5d_wan']} 万元，近10日主力净流入 {s['main_net_10d_wan']} 万元；"
-            f"最近一日({s['latest_day']['date']})主力净流入 {s['latest_day']['main_net_wan']} 万元（占比 {s['latest_day']['main_ratio_pct']}%）。",
+            f"最近一日({s['latest_day']['date']})主力净流入 {s['latest_day']['main_net_wan']} 万元（占比 {s['latest_day']['main_ratio_pct']}%）。"
+            + (f"近5日逐日明细：{daily_str}。" if daily_str else ""),
             "em_fund_flow",
             s["latest_day"]["date"],
         )
     if margin_res.get("status") == "ok" and margin_res.get("recent_days"):
-        latest_m = margin_res["recent_days"][0]
+        m_days = margin_res["recent_days"]
+        latest_m = m_days[0]
+        trend_txt = ""
+        if len(m_days) >= 2 and latest_m.get("rz_balance_yi") is not None and m_days[-1].get("rz_balance_yi") is not None:
+            diff_yi = round(latest_m["rz_balance_yi"] - m_days[-1]["rz_balance_yi"], 2)
+            trend_txt = f"；近{len(m_days)}日融资余额变化 {diff_yi:+.2f} 亿元（{m_days[-1]['date']} 为 {m_days[-1]['rz_balance_yi']} 亿元）"
         _add_ev(
             "C",
             "融资融券",
             f"最新两融({latest_m['date']})：融资余额 {latest_m['rz_balance_yi']} 亿元，"
-            f"当日融资净买入 {latest_m['rz_net_buy_wan']} 万元，融券余额 {latest_m['rq_balance_wan']} 万元。",
+            f"当日融资净买入 {latest_m['rz_net_buy_wan']} 万元，融券余额 {latest_m['rq_balance_wan']} 万元{trend_txt}。",
             "em_margin_trading",
             latest_m["date"],
         )
+    if fin_res.get("status") == "ok" and fin_res.get("periods"):
+        p0 = fin_res["periods"][0]
+        q_str = ""
+        if p0.get("q_profit_yoy_pct") is not None or p0.get("q_profit_qoq_pct") is not None:
+            q_str = f"；单季净利同比 {p0.get('q_profit_yoy_pct')}% / 环比 {p0.get('q_profit_qoq_pct')}%"
+        _add_ev(
+            "F",
+            "多期财报与现金流",
+            f"{p0['report_name']}（公告日{p0['notice_date']}）：营收 {p0['revenue_yi']} 亿（同比 {p0['revenue_yoy_pct']}%），"
+            f"归母净利 {p0['net_profit_yi']} 亿（同比 {p0['net_profit_yoy_pct']}%），扣非净利 {p0['deduct_profit_yi']} 亿（同比 {p0['deduct_profit_yoy_pct']}%）"
+            f"{q_str}；经营性现金流净额 {p0['ocf_yi']} 亿（同比 {p0['ocf_yoy_pct']}%，净现比 {p0['ocf_to_profit']}）；"
+            f"毛利率 {p0['gross_margin_pct']}%，ROE {p0['roe_pct']}%，资产负债率 {p0['debt_ratio_pct']}%，应收账款周转 {p0['ar_days']} 天。",
+            "em_financials",
+            p0.get("notice_date", ""),
+        )
+        if len(fin_res["periods"]) > 1:
+            hist_str = " | ".join(
+                f"{x['report_name']}:营收{x['revenue_yi']}亿({x['revenue_yoy_pct']}%) 净利{x['net_profit_yi']}亿({x['net_profit_yoy_pct']}%) 现金流{x['ocf_yi']}亿"
+                for x in fin_res["periods"][1:4]
+            )
+            _add_ev("F", "历史财报趋势", hist_str, "em_financials")
+    if holder_res.get("status") == "ok" and holder_res.get("items"):
+        h0 = holder_res["items"][0]
+        hist_h = " → ".join(f"{x['end_date']}:{x['holder_num']}户({x['change_pct']}%)" for x in reversed(holder_res["items"][:3]))
+        _add_ev(
+            "C",
+            "股东户数变化",
+            f"最新截止 {h0['end_date']} 股东户数 {h0['holder_num']} 户（较上期 {h0['change_num']:+d} 户 / {h0['change_pct']:+.2f}%，"
+            f"户均持股 {h0['avg_hold_shares']} 股）；近3期趋势：{hist_h}。",
+            "em_holder_num",
+            h0["end_date"],
+        )
+    if themes_res.get("status") == "ok" and themes_res.get("items"):
+        t_names = "、".join(x["board_name"] for x in themes_res["items"][:6])
+        reasons = "；".join(f"[{x['board_name']}] {x['reason']}" for x in themes_res["items"][:2] if x.get("reason"))
+        _add_ev(
+            "F",
+            "官方核心题材",
+            f"核心归属板块：{t_names}。" + (f"入选要点：{reasons}" if reasons else ""),
+            "em_core_themes",
+        )
+    if insider_res.get("status") == "ok":
+        if insider_res.get("items"):
+            desc = "；".join(
+                f"{x['date']} {x['position']}{x['person']} {x['change_shares_wan']:+.2f}万股(均价{x['avg_price']}元, 约{x['change_amount_wan']}万, {x['reason']})"
+                for x in insider_res["items"][:4]
+            )
+            _add_ev("R", "高管增减持明细", f"近期披露高管持股变动：{desc}", "em_insider_trades", insider_res["items"][0]["date"])
+        else:
+            _add_ev("R", "高管增减持明细", "近期无披露的高管增减持记录。", "em_insider_trades")
+    if block_res.get("status") == "ok" and block_res.get("items"):
+        desc = "；".join(
+            f"{x['date']} 成交价{x['price']}元(折溢价{x['premium_pct']:+.2f}%, {x['amount_wan']}万, 买方:{x['buyer']})"
+            for x in block_res["items"][:4]
+        )
+        _add_ev("C", "大宗交易", f"近期大宗交易记录：{desc}", "em_block_trades", block_res["items"][0]["date"])
+    if pledge_res.get("status") == "ok" and pledge_res.get("latest"):
+        pl = pledge_res["latest"]
+        risk_tag = "【高质押警惕】" if (pl.get("pledge_ratio_pct") or 0) >= 30 else "质押风险可控"
+        _add_ev(
+            "R",
+            "股权质押",
+            f"截至 {pl['date']} 股份质押比例 {pl['pledge_ratio_pct']}%（质押笔数 {pl['pledge_deal_num']} 笔，{risk_tag}）。",
+            "em_pledge",
+            pl["date"],
+        )
+    if org_res.get("status") == "ok":
+        cons = org_res.get("consensus") or {}
+        survs = org_res.get("surveys") or []
+        parts_o = []
+        if cons:
+            eps_s = " / ".join(cons.get("eps_forecast") or [])
+            parts_o.append(
+                f"二级行业 {cons.get('industry_board') or '--'}；机构评级统计：覆盖{cons.get('rating_org_num') or 0}家"
+                f"(买入{cons.get('rating_buy_num') or 0}/增持{cons.get('rating_add_num') or 0}/中性{cons.get('rating_neutral_num') or 0})"
+                + (f"；一致EPS预测：{eps_s}" if eps_s else "")
+            )
+        if survs:
+            sv_str = "；".join(f"{x['date']}({x['way']}, 接待{x['org_count'] or '--'}家)" for x in survs[:3])
+            parts_o.append(f"近期调研：{sv_str}")
+        if parts_o:
+            _add_ev("F", "机构调研与一致预期", "；".join(parts_o) + "。", "em_org_consensus")
     if lockup_res.get("status") == "ok":
         if lockup_res["has_upcoming_lockup"]:
             desc = "; ".join(
@@ -783,6 +2190,204 @@ async def build_stock_evidence_packet(
             "earnings_forecast",
             f0["notice_date"],
         )
+    if val_hist_res.get("status") == "ok" and val_hist_res.get("data"):
+        vh = val_hist_res["data"]
+        v_parts = []
+        for label, key in (("PE(TTM)", "pe_ttm"), ("PB(MRQ)", "pb_mrq"), ("PS(TTM)", "ps_ttm")):
+            st = vh.get(key)
+            if not st:
+                continue
+            if st.get("pct_rank") is not None:
+                v_parts.append(
+                    f"{label}={st['current']}（近{vh['total_days']}交易日 {st['pct_rank']}% 分位，区间[{st['min']}, {st['max']}]，中位{st['median']}）"
+                )
+            else:
+                v_parts.append(f"{label}={st['current']}({st.get('note', '分位不可用')})")
+        if v_parts:
+            _add_ev(
+                "F",
+                "历史估值分位",
+                f"区间 {vh['start_date']}~{vh['as_of']}：" + "；".join(v_parts) + "。",
+                "em_valuation_hist",
+                vh["as_of"],
+            )
+    if peer_res.get("status") == "ok" and peer_res.get("data"):
+        pd = peer_res["data"]
+        p_parts = []
+        im = pd.get("industry_median")
+        ia = pd.get("industry_avg")
+        if im:
+            p_parts.append(
+                f"行业中值 PE(TTM)={im['pe_ttm']} / PB={im['pb_mrq']} / PS={im['ps_ttm']} / PEG={im['peg']}"
+            )
+        if ia:
+            p_parts.append(f"行业均值 PB={ia['pb_mrq']} / PS={ia['ps_ttm']}")
+        if pd.get("top_peers"):
+            peers_s = "、".join(
+                f"{x['name']}(PE={x['pe_ttm']},PB={x['pb_mrq']})" for x in pd["top_peers"][:3]
+            )
+            p_parts.append(f"主要同行：{peers_s}")
+        if pd.get("vs_hs300"):
+            ex_s = "；".join(
+                f"{x['period']}个股{x['stock_pct']:+.1f}% vs 沪深300 {x['hs300_pct']:+.1f}%(超额{x['excess_pct']:+.1f}%)"
+                for x in pd["vs_hs300"][:3]
+            )
+            p_parts.append(f"相对大盘强弱：{ex_s}")
+        if p_parts:
+            _add_ev("F", "同行估值与相对强弱", "；".join(p_parts) + "。", "em_peer_compare")
+    if bal_res.get("status") == "ok" and bal_res.get("latest"):
+        bl = bal_res["latest"]
+        risk_flags = []
+        if (bl.get("ar_yoy_pct") or 0) >= 50:
+            risk_flags.append("【应收账款高增警惕】")
+        if (bl.get("goodwill_to_equity_pct") or 0) >= 20:
+            risk_flags.append("【高商誉减值风险】")
+        b_parts = [
+            f"货币资金 {bl['cash_yi']}亿(同比{bl['cash_yoy_pct']}%)",
+            f"应收账款 {bl['ar_yi']}亿(同比{bl['ar_yoy_pct']}%)",
+            f"存货 {bl['inventory_yi']}亿(同比{bl['inventory_yoy_pct']}%)",
+        ]
+        if bl.get("contract_liab_yi") is not None:
+            b_parts.append(f"合同负债/预收 {bl['contract_liab_yi']}亿(同比{bl['contract_liab_yoy_pct']}%)")
+        if bl.get("goodwill_yi") is not None:
+            b_parts.append(f"商誉 {bl['goodwill_yi']}亿(占净资产{bl['goodwill_to_equity_pct']}%)")
+        if bl.get("short_loan_yi") is not None:
+            b_parts.append(f"短期借款 {bl['short_loan_yi']}亿")
+        b_parts.append(f"净资产 {bl['total_equity_yi']}亿")
+        _add_ev(
+            "R",
+            "资产负债表风控指标",
+            f"{''.join(risk_flags)}截至 {bl['report_date']}：" + "，".join(b_parts) + "。",
+            "em_balance_sheet",
+            bl.get("notice_date") or bl["report_date"],
+        )
+    if main_biz_res.get("status") == "ok" and main_biz_res.get("items"):
+        biz_s = "；".join(
+            f"{x['name']} {x['income_yi']}亿(占比{x['ratio_pct']}%"
+            + (f", 毛利率{x['gross_margin_pct']}%" if x.get("gross_margin_pct") is not None else "")
+            + ")"
+            for x in main_biz_res["items"][:4]
+        )
+        _add_ev(
+            "F",
+            "主营业务构成",
+            f"{main_biz_res['report_name']}分项营收与毛利：{biz_s}。",
+            "em_main_business",
+            main_biz_res.get("report_date", ""),
+        )
+    if top_holders_res.get("status") == "ok":
+        th_parts = []
+        insts = top_holders_res.get("inst_breakdown") or []
+        if insts:
+            inst_s = "；".join(
+                f"{x['type']}{x['count']}家(占流通{x['free_ratio_pct']}%"
+                + (f", {x['action']}" if x.get("action") else "")
+                + ")"
+                for x in insts[:4]
+            )
+            th_parts.append(f"机构持仓({top_holders_res['report_name']})：{inst_s}")
+        holders = top_holders_res.get("top_holders") or []
+        if holders:
+            movers = [h for h in holders if h["change"] not in ("不变", "")]
+            show_h = movers[:4] if movers else holders[:3]
+            h_s = "；".join(f"#{h['rank']}{h['name']}({h['ratio_pct']}%, {h['change']})" for h in show_h)
+            th_parts.append(f"十大流通股东动向：{h_s}")
+        if th_parts:
+            _add_ev("C", "十大流通股东与机构持仓", "；".join(th_parts) + "。", "em_top_holders_inst", top_holders_res.get("end_date", ""))
+    if lhb_desks_res.get("status") == "ok" and lhb_desks_res.get("latest"):
+        ld = lhb_desks_res["latest"]
+        if ld["is_recent_90d"]:
+            buy_s = "、".join(f"{x['dept']}({x['net_wan']:+.0f}万)" for x in ld["top_buys"][:3])
+            sell_s = "、".join(f"{x['dept']}({x['net_wan']:+.0f}万)" for x in ld["top_sells"][:3])
+            _add_ev(
+                "C",
+                "龙虎榜席位明细",
+                f"最近上榜 {ld['date']}({ld['reason']})：机构专用买{ld['inst_buy_count']}家/卖{ld['inst_sell_count']}家"
+                f"(机构合计净额 {ld['inst_net_wan']:+.1f}万)，沪深股通净额 {ld['north_net_wan']:+.1f}万；"
+                f"买前席位：{buy_s or '无'}；卖前席位：{sell_s or '无'}。",
+                "em_lhb_desks",
+                ld["date"],
+            )
+    if major_plan_res.get("status") == "ok":
+        recent_plans = [x for x in (major_plan_res.get("items") or []) if x.get("is_recent_1y")]
+        if recent_plans:
+            p_s = "；".join(
+                f"{x['notice_date']} {x['holder']} {x['direction']}{x['change_shares_wan']}万股(占总股本{x['change_ratio_pct']}%)"
+                for x in recent_plans[:3]
+            )
+            _add_ev("R", "大股东增减持计划", f"近一年重要股东增减持披露：{p_s}。", "em_major_holder_plan", recent_plans[0]["notice_date"])
+        else:
+            _add_ev("R", "大股东增减持计划", "近一年无5%以上重要大股东增减持公告记录。", "em_major_holder_plan")
+    if broker_rep_res.get("status") == "ok" and broker_rep_res.get("items"):
+        for rep in broker_rep_res["items"][:3]:
+            aim_s = f"，目标价 {rep['aim_price']} 元" if rep.get("aim_price") else ""
+            _add_ev(
+                "F",
+                "卖方研报摘要",
+                f"[{rep['org']}|{rep['rating']}{aim_s}] {rep['title']} — {rep['summary']}",
+                "em_broker_reports",
+                rep["date"],
+            )
+    if major_events_res.get("status") == "ok":
+        ev_parts = []
+        cal = major_events_res.get("earnings_calendar")
+        if cal and cal.get("report_name"):
+            st_txt = f"已于 {cal['actual_date']} 披露" if cal["is_published"] else f"【即将披露】预约日 {cal['appoint_date']}"
+            ev_parts.append(f"财报排期：{cal['report_name']}（{st_txt}）")
+        for ev in (major_events_res.get("events") or [])[:4]:
+            ev_parts.append(f"{ev['date']}[{ev['type']}] {ev['content']}")
+        if ev_parts:
+            _add_ev("R", "大事提醒与财报排期", "；".join(ev_parts) + "。", "em_major_events")
+    if div_res.get("status") == "ok" and div_res.get("items"):
+        d_s = "；".join(
+            f"{x['report_date']}期 {x['plan']}(除权日{x['ex_date'] or '待定'}, 股息率{x['yield_pct']}%)"
+            for x in div_res["items"][:2]
+        )
+        _add_ev("F", "分红送转记录", f"近期分红方案：{d_s}。", "em_dividend", div_res["items"][0]["ex_date"] or div_res["items"][0]["report_date"])
+    if survey_qa_res.get("status") == "ok" and survey_qa_res.get("items"):
+        qa0 = survey_qa_res["items"][0]
+        _add_ev(
+            "F",
+            "管理层调研问答纪要",
+            f"{qa0['date']}（{qa0['audience'] or '投资者调研/业绩说明会'}）核心问答摘录：{qa0['qa_digest']}",
+            "em_survey_qa",
+            qa0["date"],
+        )
+    if profit_rev_res.get("status") == "ok" and profit_rev_res.get("forecasts"):
+        pr_items = []
+        for fc in profit_rev_res["forecasts"][:3]:
+            rev_tag = ""
+            if fc.get("eps_revision_pct") is not None:
+                if fc["eps_revision_pct"] > 0.2:
+                    rev_tag = f", 较上月【上调{fc['eps_revision_pct']:+.1f}%】"
+                elif fc["eps_revision_pct"] < -0.2:
+                    rev_tag = f", 较上月【下调{fc['eps_revision_pct']:+.1f}%】"
+                else:
+                    rev_tag = ", 较上月持平"
+            pr_items.append(
+                f"{fc['year']}E:EPS={fc['eps']}{rev_tag} / 营收{fc['revenue_yi']}亿 / 净利{fc['net_profit_yi']}亿 / ROE {fc['roe_pct']}%"
+            )
+        rs = profit_rev_res.get("rating_summary")
+        rs_s = f"；{rs['window']}综合评级 {rs['compre_rating']}({rs['org_num']}家)" if rs else ""
+        _add_ev("F", "卖方盈利预测与修正动量", " | ".join(pr_items) + rs_s + "。", "em_profit_revision")
+    if cb_bond_res.get("status") == "ok" and cb_bond_res.get("items"):
+        cb_parts = []
+        for b in cb_bond_res["items"][:2]:
+            bits = [f"{b['bond_name']}({b['bond_code']})"]
+            if b.get("transfer_price") is not None:
+                bits.append(f"转股价{b['transfer_price']}元")
+            if b.get("transfer_value") is not None:
+                bits.append(f"转股价值{b['transfer_value']}")
+            if b.get("premium_pct") is not None:
+                bits.append(f"溢价率{b['premium_pct']}%")
+            if b.get("issue_scale_yi") is not None:
+                bits.append(f"规模{b['issue_scale_yi']}亿")
+            if b.get("redeem_trig_price") is not None:
+                bits.append(f"强赎触发{b['redeem_trig_price']}元")
+            if b.get("resale_trig_price") is not None:
+                bits.append(f"回售触发{b['resale_trig_price']}元")
+            cb_parts.append(" / ".join(bits))
+        _add_ev("C", "可转债联动博弈", f"存续可转债：{'；'.join(cb_parts)}。", "em_convertible_bond")
 
     # Market context evidence
     if market_ctx["benchmarks"].get("status") == "ok":
@@ -795,6 +2400,24 @@ async def build_stock_evidence_packet(
         a50_s = f"富时A50 {af['a50']['price']}({af['a50']['change_pct']}%)" if "a50" in af else "A50缺失"
         fx_s = f"离岸人民币 {af['usdcnh']['price']}" if "usdcnh" in af else ""
         _add_ev("M", "夜盘与汇率", f"{a50_s}；{fx_s}", "sina_a50_fx")
+    mb_res = market_ctx.get("market_breadth") or {}
+    if mb_res.get("status") == "ok":
+        mb = mb_res["data"]
+        _add_ev(
+            "M",
+            "两市成交额与涨跌广度",
+            f"沪深两市总成交额 {mb['total_amount_yi']} 亿元（沪市 {mb['sh_amount_yi']}亿 / 深市 {mb['sz_amount_yi']}亿 / 创业板 {mb['cyb_amount_yi']}亿）；"
+            f"全市场上涨 {mb['up_count']} 家、下跌 {mb['down_count']} 家、平盘 {mb['flat_count']} 家（上涨占比 {mb['up_ratio_pct']}%）；"
+            f"创业板涨/跌 {mb['cyb_up']}/{mb['cyb_down']}，科创50涨/跌 {mb['kc50_up']}/{mb['kc50_down']}。",
+            "em_market_breadth",
+        )
+    gm_res = market_ctx.get("global_macro") or {}
+    if gm_res.get("status") == "ok" and gm_res.get("items"):
+        gm_s = " | ".join(
+            f"{x['name']} {x['price']}" + (f"({x['change_pct']:+.2f}%)" if x.get("change_pct") is not None else "")
+            for x in gm_res["items"]
+        )
+        _add_ev("M", "全球商品与宏观风向标", gm_s, "sina_global_macro")
     if market_ctx["shortline_emotion"].get("status") in {"ok", "partial"}:
         em = market_ctx["shortline_emotion"]["data"]
         themes = ", ".join(f"{t['industry']}({t['count']})" for t in em.get("top_limit_up_industries", [])[:5])
@@ -813,7 +2436,73 @@ async def build_stock_evidence_packet(
         top_out = ", ".join(
             f"{b['name']}({b['main_net_yi']}亿)" for b in market_ctx["board_fund_flow"]["top_outflow"][:5]
         )
-        _add_ev("M", "行业板块资金流", f"主力净流入前五：{top_in}；净流出前五：{top_out}。", "em_board_fund_flow")
+        own_ind_txt = ""
+        stock_ind_candidates = [
+            str((profile_res.get("data") or {}).get("industry") or "").strip(),
+            str((org_res.get("consensus") or {}).get("industry_board") or "").strip(),
+        ]
+        all_boards = market_ctx["board_fund_flow"].get("all_boards") or []
+        total_b = market_ctx["board_fund_flow"].get("total_boards") or len(all_boards)
+        for cand in stock_ind_candidates:
+            if not cand or not all_boards:
+                continue
+            cand_clean = cand.rstrip("ⅠⅡⅢ123")
+            matched = next(
+                (b for b in all_boards if b.get("name") and (b["name"] == cand or b["name"] == cand_clean or cand_clean in b["name"] or b["name"] in cand_clean)),
+                None,
+            )
+            if matched:
+                own_ind_txt = (
+                    f" 本股所属行业[{matched['name']}]资金排名第 {matched['rank']}/{total_b}："
+                    f"当日涨跌 {matched['change_pct']}%（主力净额 {matched['main_net_yi']}亿），"
+                    f"近5日涨跌 {matched['change_5d_pct']}%（5日主力 {matched['main_net_5d_yi']}亿）。"
+                )
+                break
+        _add_ev("M", "行业板块资金流", f"主力净流入前五：{top_in}；净流出前五：{top_out}。{own_ind_txt}", "em_board_fund_flow")
+    cf_res = market_ctx.get("concept_fund_flow") or {}
+    if cf_res.get("status") == "ok":
+        c_in = ", ".join(f"{b['name']}({b['change_pct']}%, {b['main_net_yi']}亿)" for b in cf_res.get("top_inflow", [])[:5])
+        c_out = ", ".join(f"{b['name']}({b['change_pct']}%, {b['main_net_yi']}亿)" for b in cf_res.get("top_outflow", [])[:4])
+        _add_ev("M", "热门概念题材资金流", f"概念主力净流入前五：{c_in}；净流出前四：{c_out}。", "em_concept_fund_flow")
+    st_res = market_ctx.get("style_indices") or {}
+    if st_res.get("status") == "ok" and st_res.get("items"):
+        st_s = " | ".join(f"{x['name']} {x['change_pct']:+.2f}%" for x in st_res["items"] if x.get("change_pct") is not None)
+        sp = st_res.get("small_minus_large_pct")
+        sp_s = f"；风格差(中证1000-上证50)={sp:+.2f}%（{st_res.get('style_label')}）" if sp is not None else ""
+        _add_ev("M", "大小盘风格分化", f"{st_s}{sp_s}。", "em_style_indices")
+    fb_res = market_ctx.get("index_futures_basis") or {}
+    if fb_res.get("status") == "ok" and fb_res.get("items"):
+        fb_s = " | ".join(
+            f"{x['label']} 期价{x['futures_price']}({x['futures_chg_pct']:+.2f}%)"
+            + (f" 基差{x['basis_pts']:+.1f}点({x['basis_pct']:+.2f}%)" if x.get("basis_pct") is not None else "")
+            for x in fb_res["items"]
+        )
+        _add_ev("M", "股指期货升贴水基差", fb_s, "sina_index_futures")
+    mt_res = market_ctx.get("market_margin_total") or {}
+    if mt_res.get("status") == "ok" and mt_res.get("data"):
+        mt = mt_res["data"]
+        _add_ev(
+            "M",
+            "全市场两融杠杆水位",
+            f"截至 {mt['date']} 沪深融资总余额 {mt['rz_balance_yi']} 亿元（占流通市值 {mt['rz_ratio_circ_pct']}%），"
+            f"当日净买入 {mt['rz_net_1d_yi']:+.1f} 亿，近3日 {mt['rz_net_3d_yi']:+.1f} 亿，"
+            f"近5日 {mt['rz_net_5d_yi']:+.1f} 亿，近10日 {mt['rz_net_10d_yi']:+.1f} 亿；融券余额 {mt['rq_balance_yi']} 亿。",
+            "em_market_margin_total",
+            mt["date"],
+        )
+    mr_res = market_ctx.get("macro_rates_pmi") or {}
+    if mr_res.get("status") == "ok" and mr_res.get("data"):
+        mr = mr_res["data"]
+        m_parts = []
+        if mr.get("cn_10y_pct") is not None:
+            spread_s = f"（中美利差 {mr['cn_us_spread_bp']:+d}bp）" if mr.get("cn_us_spread_bp") is not None else ""
+            m_parts.append(f"中债10Y={mr['cn_10y_pct']}% / 美债10Y={mr.get('us_10y_pct')}%{spread_s}")
+        if mr.get("mfg_pmi") is not None:
+            m_parts.append(f"{mr.get('pmi_month')}官方制造业PMI={mr['mfg_pmi']} / 非制造业={mr.get('non_mfg_pmi')}")
+        if mr.get("cpi_yoy_pct") is not None:
+            m_parts.append(f"{mr.get('cpi_month')}CPI同比={mr['cpi_yoy_pct']}%")
+        if m_parts:
+            _add_ev("M", "宏观利率与PMI景气", "；".join(m_parts) + "。", "em_macro_rates_pmi", mr.get("rates_date", ""))
 
     # Announcements & News
     for ann in (ann_res.get("items") or [])[:8]:
@@ -833,6 +2522,7 @@ async def build_stock_evidence_packet(
         "tencent_kline": kline_res.get("status", "failed"),
         "technicals": technicals.get("status", "failed"),
         "chip_distribution": chips.get("status", "failed"),
+        "weekly_structure": weekly_struct.get("status", "failed"),
         "em_stock_info": profile_res.get("status", "failed"),
         "em_fund_flow": fund_flow_res.get("status", "failed"),
         "em_margin": margin_res.get("status", "failed"),
@@ -841,10 +2531,37 @@ async def build_stock_evidence_packet(
         "em_stock_news": news_res.get("status", "failed"),
         "em_dragon_tiger": lhb_res.get("status", "failed"),
         "earnings_forecast": forecast_res.get("status", "failed"),
+        "em_financials": fin_res.get("status", "failed"),
+        "em_holder_num": holder_res.get("status", "failed"),
+        "em_core_themes": themes_res.get("status", "failed"),
+        "em_insider_trades": insider_res.get("status", "failed"),
+        "em_block_trades": block_res.get("status", "failed"),
+        "em_pledge": pledge_res.get("status", "failed"),
+        "em_org_consensus": org_res.get("status", "failed"),
+        "em_valuation_hist": val_hist_res.get("status", "failed"),
+        "em_peer_compare": peer_res.get("status", "failed"),
+        "em_lhb_desks": lhb_desks_res.get("status", "failed"),
+        "em_balance_sheet": bal_res.get("status", "failed"),
+        "em_broker_reports": broker_rep_res.get("status", "failed"),
+        "em_major_events": major_events_res.get("status", "failed"),
+        "em_major_holder_plan": major_plan_res.get("status", "failed"),
+        "em_top_holders_inst": top_holders_res.get("status", "failed"),
+        "em_main_business": main_biz_res.get("status", "failed"),
+        "em_dividend": div_res.get("status", "failed"),
+        "em_survey_qa": survey_qa_res.get("status", "failed"),
+        "em_profit_revision": profit_rev_res.get("status", "failed"),
+        "em_convertible_bond": cb_bond_res.get("status", "failed"),
         "benchmarks": market_ctx["benchmarks"].get("status", "failed"),
         "a50_and_fx": market_ctx["a50_and_fx"].get("status", "failed"),
+        "market_breadth": mb_res.get("status", "failed"),
+        "global_macro": gm_res.get("status", "failed"),
         "shortline_emotion": market_ctx["shortline_emotion"].get("status", "failed"),
         "board_fund_flow": market_ctx["board_fund_flow"].get("status", "failed"),
+        "concept_fund_flow": cf_res.get("status", "failed"),
+        "style_indices": st_res.get("status", "failed"),
+        "index_futures_basis": fb_res.get("status", "failed"),
+        "market_margin_total": mt_res.get("status", "failed"),
+        "macro_rates_pmi": mr_res.get("status", "failed"),
         "cls_telegraph": market_ctx["cls_telegraph"].get("status", "failed"),
     }
 
@@ -857,6 +2574,7 @@ async def build_stock_evidence_packet(
         "technicals": technicals,
         "chips": chips,
         "profile": profile_res.get("data") if profile_res.get("status") == "ok" else None,
+        "consensus": (org_res.get("consensus") if org_res.get("status") == "ok" else None),
         "fund_flow": fund_flow_res.get("summary") if fund_flow_res.get("status") == "ok" else None,
         "lockup": lockup_res,
         "market_context": market_ctx,

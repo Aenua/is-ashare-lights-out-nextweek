@@ -9,8 +9,10 @@ from datetime import date
 from pathlib import Path
 from typing import Any, AsyncIterator
 
+from urllib.parse import quote
+
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -29,6 +31,7 @@ from src.data.market_intel import (
 from src.data.quotes import fetch_tencent_quotes, search_a_share_stocks
 from src.data.symbols import normalize_a_share_symbol
 from src.db import Database, now_iso
+from src.debate.exporter import render_prediction_markdown, render_run_log_markdown
 from src.debate.engine import (
     append_debate_run_log,
     create_debate_run,
@@ -792,6 +795,23 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    @app.get("/api/debate/runs/{run_id}/export.md")
+    def api_export_debate_run_md(run_id: int) -> PlainTextResponse:
+        try:
+            run = get_debate_run(db, run_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        filename, md_text = render_run_log_markdown(run)
+        encoded = quote(filename)
+        return PlainTextResponse(
+            content=md_text,
+            media_type="text/markdown; charset=utf-8",
+            headers={
+                "Content-Disposition": f"attachment; filename*=UTF-8''{encoded}",
+                "X-Export-Filename": encoded,
+            },
+        )
+
     @app.delete("/api/debate/runs/{run_id}")
     def api_delete_debate_run(run_id: int) -> dict[str, Any]:
         with db.connect() as conn:
@@ -814,6 +834,23 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             return {"prediction": get_prediction_detail(db, prediction_id)}
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/predictions/{prediction_id}/export.md")
+    def api_export_prediction_md(prediction_id: int) -> PlainTextResponse:
+        try:
+            pred = get_prediction_detail(db, prediction_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        filename, md_text = render_prediction_markdown(pred)
+        encoded = quote(filename)
+        return PlainTextResponse(
+            content=md_text,
+            media_type="text/markdown; charset=utf-8",
+            headers={
+                "Content-Disposition": f"attachment; filename*=UTF-8''{encoded}",
+                "X-Export-Filename": encoded,
+            },
+        )
 
     @app.delete("/api/predictions/{prediction_id}")
     def api_delete_prediction(prediction_id: int) -> dict[str, Any]:

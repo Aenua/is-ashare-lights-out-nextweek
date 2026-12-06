@@ -137,28 +137,56 @@ function showConfirmDialog({ title = "确认操作", message = "", confirmText =
 // Rightward-Expanding Indices Bar & 15s Market-Hours Auto Refresh
 // =====================================================================
 
+function _getTzWeekdayMinutes(timeZone, now = new Date()) {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      weekday: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).formatToParts(now);
+    const map = {};
+    for (const p of parts) map[p.type] = p.value;
+    const dayMap = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+    const day = dayMap[map.weekday] ?? 0;
+    const h = Number(map.hour || 0) % 24;
+    const m = Number(map.minute || 0);
+    return { day, hm: h * 60 + m };
+  } catch (_) {
+    const utcMs = now.getTime() + now.getTimezoneOffset() * 60000;
+    const offsetH = timeZone === "America/New_York" ? -5 : 8;
+    const d = new Date(utcMs + offsetH * 3600000);
+    return { day: d.getDay(), hm: d.getHours() * 60 + d.getMinutes() };
+  }
+}
+
 function isAShareMarketOpen() {
-  const now = new Date();
-  const utcMs = now.getTime() + now.getTimezoneOffset() * 60000;
-  const bj = new Date(utcMs + 8 * 3600000);
-  const day = bj.getDay();
-  const hm = bj.getHours() * 60 + bj.getMinutes();
+  const { day, hm } = _getTzWeekdayMinutes("Asia/Shanghai");
   return day >= 1 && day <= 5 && ((hm >= 565 && hm <= 692) || (hm >= 778 && hm <= 902));
 }
 
-function isAnyIndexMarketOpen() {
+function getOpenIndexMarkets() {
   const now = new Date();
-  const utcMs = now.getTime() + now.getTimezoneOffset() * 60000;
-  const bj = new Date(utcMs + 8 * 3600000);
-  const day = bj.getDay();
-  const hm = bj.getHours() * 60 + bj.getMinutes();
+  const open = [];
+  const cn = _getTzWeekdayMinutes("Asia/Shanghai", now);
+  if (cn.day >= 1 && cn.day <= 5 && ((cn.hm >= 555 && cn.hm <= 695) || (cn.hm >= 775 && cn.hm <= 905))) {
+    open.push("A股");
+  }
+  const hk = _getTzWeekdayMinutes("Asia/Hong_Kong", now);
+  if (hk.day >= 1 && hk.day <= 5 && ((hk.hm >= 555 && hk.hm <= 725) || (hk.hm >= 775 && hk.hm <= 970))) {
+    open.push("港股");
+  }
+  // New York local time automatically handles US Daylight Saving Time (EDT 21:30 vs EST 22:30 Beijing time)
+  const us = _getTzWeekdayMinutes("America/New_York", now);
+  if (us.day >= 1 && us.day <= 5 && us.hm >= 565 && us.hm <= 965) {
+    open.push("美股");
+  }
+  return open;
+}
 
-  const cnOpen = day >= 1 && day <= 5 && ((hm >= 555 && hm <= 695) || (hm >= 775 && hm <= 905));
-  const hkOpen = day >= 1 && day <= 5 && ((hm >= 555 && hm <= 725) || (hm >= 775 && hm <= 970));
-  const usEvening = day >= 1 && day <= 5 && hm >= 1285;
-  const usEarlyMorning = day >= 2 && day <= 6 && hm <= 305;
-
-  return cnOpen || hkOpen || usEvening || usEarlyMorning;
+function isAnyIndexMarketOpen() {
+  return getOpenIndexMarkets().length > 0;
 }
 
 function fmtTokensShort(n) {
@@ -280,10 +308,11 @@ async function loadIndices() {
       .join("");
 
     const dot = document.getElementById("indices-live-dot");
-    const open = isAnyIndexMarketOpen();
+    const openMarkets = getOpenIndexMarkets();
+    const open = openMarkets.length > 0;
     dot.classList.toggle("live", open);
     const ts = new Date().toLocaleTimeString("zh-CN", { hour12: false });
-    dot.title = open ? `开盘时段 · 每15秒自动刷新 (上次 ${ts})` : `当前休市 (更新于 ${ts})`;
+    dot.title = open ? `${openMarkets.join(" / ")}开盘中 · 每15秒自动刷新 (上次 ${ts})` : `当前全市场休市 (更新于 ${ts})`;
   } catch (_) {
     document.getElementById("sh-price").textContent = "--";
   }
@@ -302,13 +331,17 @@ async function loadWatchlist(keepSelection = true) {
 
     const exists = keepSelection && state.selectedSymbol && state.watchlist.some((x) => x.symbol === state.selectedSymbol);
     if (!exists) {
-      state.selectedSymbol = null;
-      document.getElementById("stock-empty-welcome").style.display = "flex";
-      document.getElementById("stock-detail-content").style.display = "none";
-      const reportView = document.getElementById("prediction-report-view");
-      if (reportView) reportView.style.display = "none";
-      renderWatchlistCards();
-      return;
+      if (state.watchlist.length > 0) {
+        state.selectedSymbol = state.watchlist[0].symbol;
+      } else {
+        state.selectedSymbol = null;
+        document.getElementById("stock-empty-welcome").style.display = "flex";
+        document.getElementById("stock-detail-content").style.display = "none";
+        const reportView = document.getElementById("prediction-report-view");
+        if (reportView) reportView.style.display = "none";
+        renderWatchlistCards();
+        return;
+      }
     }
 
     await selectStock(state.selectedSymbol);
@@ -2088,8 +2121,9 @@ const DEBATE_STAGE_NEXT_CEILING = {
   fact_sheet: 52,
   round1_research: 63,
   round1_done: 70,
-  judge_r1: 77,
-  bocha_followup: 81,
+  judge_r1: 75,
+  bocha_followup: 79,
+  fact_check: 82,
   judge_r1_done: 87,
   round2_debate: 91,
   round2_done: 94,
@@ -2332,13 +2366,17 @@ function renderLiveDebateView(run, isLiveActive = false) {
     }
   }
   if (actionsEl) {
+    const iconExport = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`;
     if (isError) {
       const iconRetry = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>`;
       const iconTrash = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>`;
       actionsEl.innerHTML = `
+        ${runId ? `<button type="button" class="circle-icon-btn" data-tip="导出日志 MD" aria-label="导出日志 Markdown" onclick="exportRunLogMarkdown(${runId})">${iconExport}</button>` : ""}
         <button type="button" class="circle-icon-btn" data-tip="重新推演" aria-label="重新推演" onclick="retryFromLiveView()">${iconRetry}</button>
         ${runId ? `<button type="button" class="circle-icon-btn warn" data-tip="删除记录" aria-label="删除记录" onclick="dismissDebateRun(${runId}, true)">${iconTrash}</button>` : ""}
       `;
+    } else if (runId) {
+      actionsEl.innerHTML = `<button type="button" class="circle-icon-btn" data-tip="导出日志 MD" aria-label="导出日志 Markdown" onclick="exportRunLogMarkdown(${runId})">${iconExport}</button>`;
     } else {
       actionsEl.innerHTML = "";
     }
@@ -2507,6 +2545,56 @@ window.dismissDebateRun = async function (runId, closeView = false) {
 window.retryFromLiveView = function () {
   closePredictionReportView();
   startDebateForSelected();
+};
+
+async function _downloadMarkdownFromEndpoint(url, fallbackFilename) {
+  const res = await fetch(url);
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(errText || `导出失败 (${res.status})`);
+  }
+  const mdText = await res.text();
+  const headerName = res.headers.get("X-Export-Filename");
+  const filename = headerName ? decodeURIComponent(headerName) : fallbackFilename;
+
+  // Prefer native Windows Save-As dialog when running inside PyWebView desktop client
+  if (window.pywebview?.api?.save_markdown) {
+    const saved = await window.pywebview.api.save_markdown(filename, mdText);
+    if (saved?.status === "ok") {
+      showToast(`已导出：${saved.path}`);
+    } else if (saved?.status === "error") {
+      throw new Error(saved.error || "保存文件失败");
+    }
+    return;
+  }
+
+  // Fallback for regular web browser mode
+  const blob = new Blob([mdText], { type: "text/markdown;charset=utf-8" });
+  const blobUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = blobUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
+  showToast(`已下载：${filename}`);
+}
+
+window.exportPredictionMarkdown = async function (predId) {
+  try {
+    await _downloadMarkdownFromEndpoint(`/api/predictions/${predId}/export.md`, `prediction_${predId}.md`);
+  } catch (err) {
+    showToast("导出 Markdown 失败：" + err.message);
+  }
+};
+
+window.exportRunLogMarkdown = async function (runId) {
+  try {
+    await _downloadMarkdownFromEndpoint(`/api/debate/runs/${runId}/export.md`, `debate_run_${runId}.md`);
+  } catch (err) {
+    showToast("导出日志失败：" + err.message);
+  }
 };
 
 window.deletePrediction = async function (predId, fromReportView = false) {
@@ -2686,9 +2774,11 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
     const iconCheck = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`;
     const iconRevise = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
     const iconReview = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/></svg>`;
+    const iconExport = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`;
     const iconTrash = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>`;
     actionsEl.innerHTML = p.id > 0
       ? `
+        <button type="button" class="circle-icon-btn" data-tip="导出 Markdown" aria-label="导出 Markdown 文档" onclick="exportPredictionMarkdown(${p.id})">${iconExport}</button>
         <button type="button" class="circle-icon-btn" data-tip="周中检查" aria-label="周中检查" onclick="triggerMidweekCheck(${p.id})">${iconCheck}</button>
         <button type="button" class="circle-icon-btn warn" data-tip="深度修正" aria-label="深度修正" onclick="triggerMidweekRevision(${p.id})">${iconRevise}</button>
         <button type="button" class="circle-icon-btn" data-tip="周末复盘" aria-label="周末复盘" onclick="triggerWeeklyReview(${p.id})">${iconReview}</button>
@@ -2791,6 +2881,11 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
   ].filter((x) => x.evidence);
 
   const disputes = j1.key_disputes || [];
+  const fcData = j1.dispute_fact_check || {};
+  const fcMap = {};
+  for (const v of (fcData.dispute_verifications || [])) {
+    if (v && v.topic) fcMap[String(v.topic).trim()] = v;
+  }
   const followupSources = j1.followup_web_sources || [];
   const runLogs = Array.isArray(p.run_logs) ? p.run_logs : [];
 
@@ -2799,7 +2894,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
       <button class="sub-tab-btn ${initialTab === "verdict" ? "active" : ""}" data-sub="verdict">终审与持仓预案</button>
       <button class="sub-tab-btn ${initialTab === "rounds" ? "active" : ""}" data-sub="rounds">两轮辩论实录</button>
       <button class="sub-tab-btn ${initialTab === "track" ? "active" : ""}" data-sub="track">周中追踪 (${checks.length}) & 复盘</button>
-      <button class="sub-tab-btn ${initialTab === "evidence" ? "active" : ""}" data-sub="evidence">17源一手证据 (${(dp.evidence_items || []).length})</button>
+      <button class="sub-tab-btn ${initialTab === "evidence" ? "active" : ""}" data-sub="evidence">${dp.total_source_count || 45}源一手证据 (${(dp.evidence_items || []).length})</button>
       ${runLogs.length ? `<button class="sub-tab-btn ${initialTab === "logs" ? "active" : ""}" data-sub="logs">推演日志 (${runLogs.length})</button>` : ""}
     </div>
 
@@ -2908,24 +3003,33 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
           disputes.length
             ? `<div class="claim-list">
                 ${disputes
-                  .map((d, idx) =>
-                    renderClaimCard({
+                  .map((d, idx) => {
+                    const topic = d.topic || "核心争议";
+                    const fcItem = fcMap[String(topic).trim()] || (fcData.dispute_verifications || [])[idx];
+                    const fcTag = fcItem
+                      ? `多:${fcItem.bull_claim_status || "--"} / 空:${fcItem.bear_claim_status || "--"}`
+                      : "";
+                    return renderClaimCard({
                       index: idx + 1,
-                      claim: d.topic || "核心争议",
+                      claim: topic,
+                      kindTag: fcTag,
                       evidence: [
                         d.bull_claim ? `多方主张：${d.bull_claim}` : "",
                         d.bear_claim ? `空方主张：${d.bear_claim}` : "",
                         d.why_it_matters ? `关键影响：${d.why_it_matters}` : "",
+                        fcItem?.verified_facts ? `中立事实核查：${fcItem.verified_facts}` : "",
+                        fcItem?.unverified_gaps ? `信息缺口：${fcItem.unverified_gaps}` : "",
                       ]
                         .filter(Boolean)
                         .join("\n"),
                       tone: "judge",
-                    })
-                  )
+                    });
+                  })
                   .join("")}
               </div>`
             : ""
         }
+        ${fcData.overall_verification ? `<div class="muted small" style="margin-top:8px;"><strong>中立事实核查摘要：</strong>${esc(fcData.overall_verification)}</div>` : ""}
         <details class="arg-sub-details">
           <summary>展开裁判质证问题与第 2 轮追加查证 (${(j1.questions_for_bull || []).length + (j1.questions_for_bear || []).length} 问 · ${followupSources.length} 源) ▾</summary>
           <div class="two-col" style="margin-top:10px;">

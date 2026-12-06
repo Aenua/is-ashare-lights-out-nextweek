@@ -32,6 +32,19 @@ class MockDeepSeek(DeepSeekClient):
                 "summary": "现价跌破预设支撑位且出现减持公告，建议触发深度修正。",
                 "matched_events": ["跌破支撑位 1480.0", "大股东减持计划"],
             }
+        elif "中立争议事实核查员" in system_prompt:
+            payload = {
+                "overall_verification": "经交叉核验，贵州茅台近5日资金回流数据属实，但上方1550元套牢盘同样客观存在。",
+                "dispute_verifications": [
+                    {
+                        "topic": "量能与抛压",
+                        "verified_facts": "一手行情显示现价1513元，近5日温和放量但尚未突破1550压力区。",
+                        "bull_claim_status": "部分成立",
+                        "bear_claim_status": "支持",
+                        "unverified_gaps": "",
+                    }
+                ],
+            }
         else:
             payload = {
                 "stock_snapshot": "贵州茅台现价 1513 元，短期多头排列，获利盘 62%。",
@@ -49,8 +62,10 @@ class MockGemini(GeminiClient):
     def __init__(self) -> None:
         super().__init__(api_key="mock-gm", model="gemini-4-carbon")
         self.blind_prompts: list[tuple[str, str]] = []
+        self.google_search_flags: list[bool] = []
 
     async def generate(self, system_prompt: str, user_prompt: str, **kwargs: Any) -> LLMResponse:
+        self.google_search_flags.append(bool(kwargs.get("use_google_search", False)))
         if "个人仓位风控顾问" not in system_prompt and "复盘教练" not in system_prompt:
             self.blind_prompts.append((system_prompt[:40], user_prompt))
 
@@ -79,6 +94,7 @@ class MockGemini(GeminiClient):
                 "key_disputes": [{"topic": "量能与抛压", "bull_claim": "资金回流", "bear_claim": "解套盘压制", "why_it_matters": "决定突破成败"}],
                 "questions_for_bull": ["若缩量如何消化1550压力？"],
                 "questions_for_bear": ["若大盘放量普涨空方逻辑如何失效？"],
+                "followup_queries": ["贵州茅台 批价 动销", "贵州茅台 渠道 库存"],
                 "evidence_audit": "双方均引用了有效证据。",
             }
             sources = []
@@ -301,9 +317,11 @@ def test_deep_web_research_6_plus_2_and_dedupe(tmp_path: Path) -> None:
             self.queries.append(query)
             idx = len(self.queries)
             return [
+                # Unrelated-stock noise MUST be filtered out by relevance gate!
+                {"title": "大位科技主力资金净买入1.11亿元", "snippet": "与当前标的完全无关的杂讯文章", "url": f"https://noise.example.com/{idx}", "date": "2026-12-06", "site": "杂讯网"},
                 # Duplicate URL across calls to verify deduplication works
-                {"title": "重复转发文章标题测试", "snippet": "同一条新闻被多次转发", "url": "https://dup.example.com/same", "date": "2026-12-05", "site": "财经A"},
-                {"title": f"独特线索_{idx}_{query[:8]}", "snippet": f"第{idx}次搜索独有干货", "url": f"https://u.example.com/{idx}", "date": "2026-12-06", "site": "财经B"},
+                {"title": "贵州茅台重复转发文章标题测试", "snippet": "同一条贵州茅台新闻被多次转发", "url": "https://dup.example.com/same", "date": "2026-12-05", "site": "财经A"},
+                {"title": f"独特线索_{idx}_{query[:10]}", "snippet": f"贵州茅台第{idx}次搜索独有干货", "url": f"https://u.example.com/{idx}", "date": "2026-12-06", "site": "财经B"},
             ]
 
     app = create_app(db_path=tmp_path / "deep.db", enable_live_quotes=False)
@@ -327,19 +345,33 @@ def test_deep_web_research_6_plus_2_and_dedupe(tmp_path: Path) -> None:
         )
     )
 
-    # 6 Round-1 dimensions + 2 Round-2 dispute follow-ups = 8 searches total
-    assert len(mock_bocha.queries) == 8
-    assert pred["token_usage"]["search"]["calls"] == 8
+    # 4 Round-1 incremental dimensions + 2 Round-2 dispute follow-ups = 6 searches total
+    assert len(mock_bocha.queries) == 6
+    assert pred["token_usage"]["search"]["calls"] == 6
+    # Judge R1's concise followup_queries were used for Round-2 searches
+    assert mock_bocha.queries[4] == "贵州茅台 批价 动销"
+    assert mock_bocha.queries[5] == "贵州茅台 渠道 库存"
+    # When Bocha is enabled, Gemini does NOT run redundant unfiltered Google Search
+    assert all(flag is False for flag in mock_gm.google_search_flags)
 
-    # Neutral shared web items (4 dims) reached DeepSeek fact sheet cleaner
+    # Neutral shared web items (2 dims: 互动易回复 + 行业政策动态) reached DeepSeek fact sheet cleaner
     assert "独特线索_3_" in mock_ds.prompts[0]
     assert "独特线索_4_" in mock_ds.prompts[0]
+    # Unrelated-stock noise ("大位科技") was strictly filtered out!
+    assert "大位科技" not in mock_ds.prompts[0]
+    assert all("大位科技" not in (s.get("title") or "") for s in (pred["judge_r1"].get("followup_web_sources") or []))
     # Duplicate URL only appears once across all web extracts
     assert mock_ds.prompts[0].count("https://dup.example.com/same") <= 1
 
-    # Round-2 follow-up evidence persisted in judge_r1 and injected into Round-2 prompts & Judge R2
+    # Step 4.6 DeepSeek neutral dispute fact-checker ran and persisted into judge_r1
+    fc = pred["judge_r1"].get("dispute_fact_check") or {}
+    assert len(fc.get("dispute_verifications") or []) == 1
+    assert fc["dispute_verifications"][0]["bear_claim_status"] == "支持"
+
+    # Round-2 follow-up evidence + neutral fact-check injected into Round-2 prompts & Judge R2
     assert len(pred["judge_r1"].get("followup_web_sources") or []) == 2
     assert sum(1 for _, u in mock_gm.blind_prompts if "第2轮针对裁判争议焦点的追加查证资料" in u) == 2
+    assert sum(1 for _, u in mock_gm.blind_prompts if "中立争议事实核查结论" in u) == 3
     assert any("第2轮针对争议焦点的追加核查证据" in u for _, u in mock_gm.blind_prompts)
 
 
@@ -416,8 +448,56 @@ def test_debate_run_logs_persistence_and_api(tmp_path: Path) -> None:
     assert detail_res.status_code == 200
     assert "429 rate limit" in detail_res.json()["run"]["error_message"]
 
+    md_run = client.get(f"/api/debate/runs/{run_id}/export.md")
+    assert md_run.status_code == 200
+    assert "高德红外 (002414) 推演运行日志" in md_run.text
+    assert "429 rate limit" in md_run.text
+    assert "Traceback..." in md_run.text
+
     assert client.delete(f"/api/debate/runs/{run_id}").status_code == 200
     assert client.get("/api/debate/runs?symbol=002414").json()["items"] == []
+
+
+def test_export_full_prediction_markdown_includes_packet_to_logs(tmp_path: Path) -> None:
+    from src.debate.engine import append_debate_run_log, create_debate_run, finish_debate_run
+
+    app = create_app(db_path=tmp_path / "export.db", enable_live_quotes=False)
+    client = TestClient(app)
+    db: Database = app.state.db
+    client.post("/api/watchlist", json={"symbol": "600519", "name": "贵州茅台", "initial_shares": 100, "initial_cost": 1450.0})
+
+    run_id = create_debate_run(db, "600519", custom_focus="批价与量能")
+    append_debate_run_log(db, run_id, "fact_sheet", "DeepSeek 清洗完成")
+    pred = asyncio.run(
+        run_weekly_debate(
+            db=db,
+            symbol="600519",
+            custom_focus="批价与量能",
+            gemini_client=MockGemini(),
+            deepseek_client=MockDeepSeek(),
+            bocha_client=BochaSearchClient(""),
+            preloaded_packet=_mock_packet(),
+        )
+    )
+    finish_debate_run(db, run_id, status="COMPLETED", prediction_id=pred["id"])
+
+    resp = client.get(f"/api/predictions/{pred['id']}/export.md")
+    assert resp.status_code == 200
+    assert "text/markdown" in resp.headers["content-type"]
+    assert resp.headers.get("x-export-filename")
+    md = resp.text
+    assert "# 贵州茅台 (600519) 周度行情推演全过程报告" in md
+    assert "## 一、终审裁决与持仓应对预案" in md
+    assert "## 二、原始资料包与事实清洗" in md
+    assert "DeepSeek 清洗后《中立事实资料包》" in md
+    assert "源编号一手证据" in md
+    assert "## 三、第 1 轮：多空独立调研" in md
+    assert "## 四、裁判一审质证与第 2 轮定向查证" in md
+    assert "## 五、第 2 轮：交叉反驳与结辩" in md
+    assert "## 七、完整运行日志与 Token 消耗明细" in md
+    assert "DeepSeek 清洗完成" in md
+    assert "模型调用 Token 明细" in md
+
 
 
 

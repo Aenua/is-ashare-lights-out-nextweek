@@ -16,6 +16,7 @@ from src.debate.prompts import (
     FACT_SHEET_SYSTEM,
     build_bear_r1_prompts,
     build_bull_r1_prompts,
+    build_dispute_fact_check_prompts,
     build_judge_r1_prompts,
     build_judge_r2_verdict_prompts,
     build_position_advice_prompts,
@@ -38,16 +39,17 @@ ProgressCallback = Callable[[str, str, dict[str, Any] | None], Awaitable[None]]
 
 DEBATE_STEP_META: dict[str, tuple[int, str]] = {
     "run_started": (4, "启动推演"),
-    "data_fetch": (12, "采集17源数据"),
-    "bocha_search": (20, "6维深度检索"),
+    "data_fetch": (12, "采集45源数据"),
+    "bocha_search": (20, "4维增量补盲"),
     "bocha_r1_done": (28, "首轮检索完成"),
     "data_ready": (33, "原始数据就绪"),
     "fact_sheet": (42, "事实清洗压缩"),
     "round1_research": (54, "首轮多空调研"),
     "round1_done": (64, "首轮举证完成"),
-    "judge_r1": (72, "裁判一审质证"),
-    "bocha_followup": (78, "争议焦点追证"),
-    "judge_r1_done": (82, "进入二轮交锋"),
+    "judge_r1": (70, "裁判一审质证"),
+    "bocha_followup": (76, "争议焦点追证"),
+    "fact_check": (80, "争议事实核查"),
+    "judge_r1_done": (83, "进入二轮交锋"),
     "round2_debate": (88, "二轮交叉反击"),
     "round2_done": (92, "交锋结束"),
     "judge_r2": (95, "裁判终审裁决"),
@@ -268,19 +270,53 @@ def _normalize_title_key(title: str) -> str:
     return cleaned[:24]
 
 
+def _is_web_item_relevant(
+    title: str,
+    snippet: str,
+    stock_name: str,
+    code: str,
+    industry: str = "",
+    allow_industry: bool = False,
+) -> bool:
+    """Filter out unrelated-stock noise from web search results."""
+    haystack = f"{title} {snippet}".lower()
+    clean_name = re.sub(r"^(\*?st|s\*st)", "", (stock_name or "").strip(), flags=re.IGNORECASE).strip().lower()
+    code_l = (code or "").strip().lower()
+
+    if clean_name and clean_name in haystack:
+        return True
+    if code_l and code_l in haystack:
+        return True
+    if allow_industry and industry:
+        ind_clean = industry.strip().lower()
+        if ind_clean and len(ind_clean) >= 2 and ind_clean in haystack:
+            return True
+    return False
+
+
 def _dedupe_web_items(
     items: list[dict[str, str]],
     seen_urls: set[str],
     seen_titles: set[str],
     dim_label: str = "",
+    stock_name: str = "",
+    code: str = "",
+    industry: str = "",
+    allow_industry: bool = False,
 ) -> list[dict[str, str]]:
     out: list[dict[str, str]] = []
+    check_rel = bool(stock_name or code)
     for raw in items or []:
         if not isinstance(raw, dict):
             continue
         title = str(raw.get("title") or "").strip()
+        snippet = str(raw.get("snippet") or "").strip()
         url = str(raw.get("url") or "").strip()
         if not title and not url:
+            continue
+        if check_rel and not _is_web_item_relevant(
+            title, snippet, stock_name, code, industry=industry, allow_industry=allow_industry
+        ):
             continue
         t_key = _normalize_title_key(title)
         if (url and url in seen_urls) or (t_key and t_key in seen_titles):
@@ -303,21 +339,22 @@ async def _run_round1_web_research(
     industry: str,
     custom_focus: str,
 ) -> tuple[list[dict[str, str]], list[dict[str, str]], list[dict[str, str]], set[str], set[str], int]:
-    """Run 6-dimension parallel Chinese web research and deduplicate across all dimensions."""
+    """Run 4-dimension pure incremental Chinese web research (blind-spot complement to 45 official sources)."""
     focus_tail = f" {custom_focus.strip()[:24]}" if custom_focus and custom_focus.strip() else ""
     ind_str = industry.strip() if industry and industry.strip() else "行业"
 
+    # Official 45-source packet already covers broker reports, EPS revisions, fund flow, LHB desks,
+    # lockups, insider/major-holder plans, balance sheet & survey transcripts.
+    # Round-1 web search now ONLY targets high-signal blind spots not yet in official tables:
     specs = [
-        ("利好催化", "bull", f"{stock_name} {code} 订单 合同 业绩 超预期 涨价 放量 利好{focus_tail}"),
-        ("风险排雷", "bear", f"{stock_name} {code} 减持 解禁 问询函 诉讼 风险 利空 业绩下滑 质疑"),
-        ("研报预期", "shared", f"{stock_name} {code} 券商 研报 评级 目标价 盈利预测 业绩点评"),
-        ("互动易调研", "shared", f"{stock_name} {code} 机构调研 互动易 董秘 产能 在手订单 客户"),
-        ("行业政策", "shared", f"{stock_name} {ind_str} 政策 产业链 景气度 龙头 竞争{focus_tail}"),
-        ("资金舆情", "shared", f"{stock_name} {code} 龙虎榜 机构席位 游资 主力资金 题材 情绪"),
+        ("突发催化订单", "bull", False, f"{stock_name} {code} 中标 合同 订单 涨价 定点 新品 利好{focus_tail}"),
+        ("反共识与负面", "bear", False, f"{stock_name} {code} 质疑 降价 产能过剩 砍单 竞争 风险 利空 诉讼"),
+        ("互动易回复", "shared", False, f"{stock_name} {code} 互动易 e互动 董秘 回复 订单 产能 客户"),
+        ("行业政策动态", "shared", True, f"{stock_name} {ind_str} 政策 产业链 景气度 价格 龙头 突发{focus_tail}"),
     ]
 
     raw_lists = await asyncio.gather(
-        *(search_client.search(q, count=5) for _, _, q in specs),
+        *(search_client.search(q, count=5) for _, _, _, q in specs),
         return_exceptions=True,
     )
 
@@ -327,10 +364,19 @@ async def _run_round1_web_research(
     bull_web: list[dict[str, str]] = []
     bear_web: list[dict[str, str]] = []
 
-    for (dim_label, bucket, _), res in zip(specs, raw_lists):
+    for (dim_label, bucket, allow_ind, _), res in zip(specs, raw_lists):
         if isinstance(res, Exception) or not isinstance(res, list):
             continue
-        cleaned = _dedupe_web_items(res, seen_urls, seen_titles, dim_label=dim_label)
+        cleaned = _dedupe_web_items(
+            res,
+            seen_urls,
+            seen_titles,
+            dim_label=dim_label,
+            stock_name=stock_name,
+            code=code,
+            industry=industry,
+            allow_industry=allow_ind,
+        )
         if bucket == "bull":
             bull_web.extend(cleaned)
         elif bucket == "bear":
@@ -342,24 +388,56 @@ async def _run_round1_web_research(
 
 
 def _extract_dispute_queries(stock_name: str, code: str, judge_r1: dict[str, Any]) -> list[tuple[str, str]]:
-    """Build up to 2 targeted verification queries from Judge Round-1 key disputes."""
+    """Build up to 2 concise verification queries, prioritizing Judge R1's explicit `followup_queries`."""
     queries: list[tuple[str, str]] = []
-    disputes = judge_r1.get("key_disputes") or []
-    for d in disputes[:2]:
-        if isinstance(d, dict):
-            topic = str(d.get("topic") or "").strip()
-            if topic:
-                short_topic = topic[:28]
-                queries.append((f"争议核查:{short_topic[:10]}", f"{stock_name} {code} {short_topic} 最新进展 数据"))
+    seen_q: set[str] = set()
+    clean_stock = (stock_name or code).strip()
+
+    def _add_query(label: str, raw_q: str) -> None:
+        q = re.sub(r"[，。！？；：、“”‘’\"'（）()【】\[\]]+", " ", str(raw_q or "")).strip()
+        q = re.sub(r"\s+", " ", q)
+        if not q:
+            return
+        if clean_stock and clean_stock not in q and code not in q:
+            q = f"{clean_stock} {q}"
+        # Keep concise (at most 4 short tokens / 34 chars) so search engines stay focused on this stock
+        tokens = q.split(" ")[:4]
+        q_final = " ".join(tokens)[:34].strip()
+        if q_final and q_final.lower() not in seen_q:
+            seen_q.add(q_final.lower())
+            queries.append((label, q_final))
+
+    # 1. Preferred: structured concise queries authored directly by Judge R1
+    raw_fq = judge_r1.get("followup_queries")
+    if isinstance(raw_fq, list):
+        for q_item in raw_fq:
+            if len(queries) >= 2:
+                break
+            q_str = str(q_item or "").strip()
+            if q_str:
+                short_lbl = q_str.replace(clean_stock, "").strip()[:10] or "争议核查"
+                _add_query(f"争议核查:{short_lbl}", q_str)
+
+    # 2. Fallback: compact keyword extraction from key_disputes
+    if len(queries) < 2:
+        disputes = judge_r1.get("key_disputes") or []
+        for d in disputes:
+            if len(queries) >= 2:
+                break
+            if isinstance(d, dict):
+                topic = str(d.get("topic") or "").strip()
+                if topic:
+                    short_topic = re.sub(r"[，。：:与和及的vsVS]+", " ", topic).strip()[:16]
+                    _add_query(f"争议核查:{short_topic[:10]}", f"{clean_stock} {short_topic}")
 
     if len(queries) < 2:
         fallback_qs = list(judge_r1.get("questions_for_bull") or []) + list(judge_r1.get("questions_for_bear") or [])
         for q in fallback_qs:
             if len(queries) >= 2:
                 break
-            q_txt = str(q or "").strip()[:28]
+            q_txt = str(q or "").strip()[:16]
             if q_txt:
-                queries.append(("争议核查", f"{stock_name} {code} {q_txt}"))
+                _add_query("争议核查", f"{clean_stock} {q_txt}")
 
     return queries[:2]
 
@@ -372,7 +450,7 @@ async def _run_round2_dispute_research(
     seen_urls: set[str],
     seen_titles: set[str],
 ) -> tuple[list[dict[str, str]], int]:
-    """Run up to 2 targeted verification searches driven by Round-1 Judge disputes."""
+    """Run up to 2 targeted, relevance-filtered verification searches driven by Round-1 Judge disputes."""
     q_specs = _extract_dispute_queries(stock_name, code, judge_r1)
     if not q_specs:
         return [], 0
@@ -385,7 +463,17 @@ async def _run_round2_dispute_research(
     for (dim_label, _), res in zip(q_specs, raw_lists):
         if isinstance(res, Exception) or not isinstance(res, list):
             continue
-        followup.extend(_dedupe_web_items(res, seen_urls, seen_titles, dim_label=dim_label))
+        followup.extend(
+            _dedupe_web_items(
+                res,
+                seen_urls,
+                seen_titles,
+                dim_label=dim_label,
+                stock_name=stock_name,
+                code=code,
+                allow_industry=False,
+            )
+        )
     return followup, len(q_specs)
 
 
@@ -447,8 +535,8 @@ async def run_weekly_debate(
 
     tracker = TokenTracker()
 
-    # Step 1: Deterministic A-share 17-source packet + optional Bocha parallel search
-    await emit("data_fetch", f"正在并发拉取 {stock_name}({code}) 17 项 A 股行情、资金、筹码、情绪与公告数据...", None)
+    # Step 1: Deterministic A-share 45-source packet + optional Bocha parallel search
+    await emit("data_fetch", f"正在并发拉取 {stock_name}({code}) 45 项一手宏观、风格基差、估值分位、调研问答、财报风控与筹码数据...", None)
     if preloaded_packet is not None:
         packet = preloaded_packet
     else:
@@ -460,10 +548,14 @@ async def run_weekly_debate(
     seen_urls: set[str] = set()
     seen_titles: set[str] = set()
     search_provider_name = db.get_all_settings().get("search_provider", "bocha") if db else "bocha"
-    stock_industry = str(stock_row["industry"] or "") if "industry" in stock_row.keys() else ""
+    stock_industry = (
+        (str(stock_row["industry"] or "").strip() if "industry" in stock_row.keys() else "")
+        or str((packet.get("profile") or {}).get("industry") or "").strip()
+        or str((packet.get("consensus") or {}).get("industry_board") or "").strip()
+    )
 
     if bocha_client.enabled:
-        await emit("bocha_search", "正在并行开展 6 维度中文深度检索（利好/排雷/研报/互动易/行业/资金）...", None)
+        await emit("bocha_search", "正在并行开展 4 维度增量补盲检索（突发订单/反共识负面/互动易回复/行业政策）...", None)
         bocha_shared, bocha_bull, bocha_bear, seen_urls, seen_titles, r1_calls = await _run_round1_web_research(
             bocha_client, packet["name"], code, stock_industry, custom_focus
         )
@@ -471,7 +563,7 @@ async def run_weekly_debate(
         total_r1_web = len(bocha_shared) + len(bocha_bull) + len(bocha_bear)
         await emit(
             "bocha_r1_done",
-            f"第 1 轮 6 维度检索完成：共去重收录 {total_r1_web} 篇最新中文资料（中性共享 {len(bocha_shared)} / 多方 {len(bocha_bull)} / 空方 {len(bocha_bear)}）",
+            f"第 1 轮 4 维度增量检索完成：去重并过滤杂讯后收录 {total_r1_web} 篇增量资料（中性 {len(bocha_shared)} / 多方 {len(bocha_bull)} / 空方 {len(bocha_bear)}）",
             None,
         )
 
@@ -481,8 +573,8 @@ async def run_weekly_debate(
         {"ok_source_count": packet["ok_source_count"], "total_source_count": packet["total_source_count"]},
     )
 
-    # Step 2: DeepSeek cleans & compresses raw evidence + 4 neutral web research dimensions into neutral Fact Sheet
-    await emit("fact_sheet", "DeepSeek 正在清洗压缩 17 源一手数据与研报/互动易/行业/资金资料，生成中立《事实资料包》...", None)
+    # Step 2: DeepSeek cleans & compresses raw evidence + incremental web clues into neutral Fact Sheet
+    await emit("fact_sheet", f"DeepSeek 正在清洗压缩 {packet['total_source_count']} 源官方一手数据与增量检索线索，生成中立《事实资料包》...", None)
     raw_ev_text = format_evidence_text(packet, extra_web_items=bocha_shared)
     fact_sheet = await _call_json_deepseek(
         deepseek_client,
@@ -493,13 +585,29 @@ async def run_weekly_debate(
     )
 
     # Step 3: Round 1 Bull & Bear parallel independent research (strictly blind to user position & each other!)
-    await emit("round1_research", "第 1 轮：驱动多方 & 空方独立调研（信息隔离 + 反共识检索）...", None)
-    bull_sys, bull_usr = build_bull_r1_prompts(packet, fact_sheet, target_week, custom_focus, bocha_bull)
-    bear_sys, bear_usr = build_bear_r1_prompts(packet, fact_sheet, target_week, custom_focus, bocha_bear)
+    # Avoid redundant unfiltered Google Search when Bocha/Tavily already ran controlled 4-dim incremental search.
+    use_gemini_google = not bocha_client.enabled
+    await emit(
+        "round1_research",
+        "第 1 轮：驱动多方 & 空方基于 45 源一手证据独立举证（信息隔离 + 反共识推演）..."
+        if not use_gemini_google
+        else "第 1 轮：驱动多方 & 空方独立调研（信息隔离 + 兜底联网搜索）...",
+        None,
+    )
+    bull_sys, bull_usr = build_bull_r1_prompts(
+        packet, fact_sheet, target_week, custom_focus, bocha_bull, allow_google_search=use_gemini_google
+    )
+    bear_sys, bear_usr = build_bear_r1_prompts(
+        packet, fact_sheet, target_week, custom_focus, bocha_bear, allow_google_search=use_gemini_google
+    )
 
     (bull_r1, bull_sources), (bear_r1, bear_sources) = await asyncio.gather(
-        _call_json_gemini(gemini_client, "bull_r1", bull_sys, bull_usr, tracker, use_google_search=True, temperature=0.35),
-        _call_json_gemini(gemini_client, "bear_r1", bear_sys, bear_usr, tracker, use_google_search=True, temperature=0.35),
+        _call_json_gemini(
+            gemini_client, "bull_r1", bull_sys, bull_usr, tracker, use_google_search=use_gemini_google, temperature=0.35
+        ),
+        _call_json_gemini(
+            gemini_client, "bear_r1", bear_sys, bear_usr, tracker, use_google_search=use_gemini_google, temperature=0.35
+        ),
     )
     bull_r1["web_sources"] = bull_sources + [
         {"title": x["title"], "url": x["url"]} for x in (bocha_bull + bocha_shared) if x.get("url")
@@ -515,10 +623,10 @@ async def run_weekly_debate(
     j1_sys, j1_usr = build_judge_r1_prompts(packet, fact_sheet, bull_r1, bear_r1, target_week)
     judge_r1, _ = await _call_json_gemini(gemini_client, "judge_r1", j1_sys, j1_usr, tracker, use_google_search=False, temperature=0.25)
 
-    # Step 4.5: Round 2 targeted verification searches driven by Judge's core disputes (up to 2 queries)
+    # Step 4.5: Round 2 targeted verification searches driven by Judge's concise queries (up to 2 queries, relevance-filtered)
     followup_web: list[dict[str, str]] = []
     if bocha_client.enabled:
-        await emit("bocha_followup", "第 2 轮定向查证：根据裁判《争议焦点》追加 2 次精准联网核查...", None)
+        await emit("bocha_followup", "第 2 轮定向查证：按裁判精准检索词追加 2 次联网核查并过滤杂讯...", None)
         followup_web, r2_calls = await _run_round2_dispute_research(
             bocha_client, packet["name"], code, judge_r1, seen_urls, seen_titles
         )
@@ -531,16 +639,48 @@ async def run_weekly_debate(
                 if x.get("url")
             ]
 
+    # Step 4.6: Low-cost DeepSeek neutral dispute fact-checker before Round 2
+    dispute_fact_check: dict[str, Any] = {}
+    if judge_r1.get("key_disputes"):
+        await emit("fact_check", "DeepSeek 正在对核心争议焦点与追加资料进行中立事实核查...", None)
+        try:
+            fc_sys, fc_usr = build_dispute_fact_check_prompts(packet, fact_sheet, judge_r1, followup_web)
+            dispute_fact_check = await _call_json_deepseek(
+                deepseek_client,
+                stage="dispute_fact_check",
+                system_prompt=fc_sys,
+                user_prompt=fc_usr,
+                tracker=tracker,
+                temperature=0.1,
+            )
+            if dispute_fact_check:
+                judge_r1["dispute_fact_check"] = dispute_fact_check
+        except Exception as exc:
+            logger.warning("Dispute fact-check skipped due to error: %s", exc)
+            dispute_fact_check = {}
+
+    verified_cnt = len(dispute_fact_check.get("dispute_verifications") or [])
+    extra_parts = []
+    if followup_web:
+        extra_parts.append(f"补充 {len(followup_web)} 篇高相关核查资料")
+    if verified_cnt:
+        extra_parts.append(f"完成 {verified_cnt} 项争议中立事实核验")
+    extra_note = f"（{'，'.join(extra_parts)}）" if extra_parts else ""
+
     await emit(
         "judge_r1_done",
-        f"裁判一审质证清单已下发{f'（已补充 {len(followup_web)} 篇争议焦点核查资料）' if followup_web else ''}，进入第 2 轮交叉辩论...",
+        f"裁判一审质证清单已下发{extra_note}，进入第 2 轮交叉辩论...",
         {"judge_r1": judge_r1},
     )
 
-    # Step 5: Round 2 Bull & Bear parallel rebuttal (with Round-2 dispute verification evidence)
-    await emit("round2_debate", "第 2 轮：多方 & 空方针对争议焦点、裁判质证与追加核查资料展开交叉反击...", None)
-    b2_sys, b2_usr = build_round2_rebuttal_prompts("bull", packet, fact_sheet, bull_r1, bear_r1, judge_r1, target_week, followup_web)
-    r2_sys, r2_usr = build_round2_rebuttal_prompts("bear", packet, fact_sheet, bear_r1, bull_r1, judge_r1, target_week, followup_web)
+    # Step 5: Round 2 Bull & Bear parallel rebuttal (with Round-2 verification evidence & neutral fact-check)
+    await emit("round2_debate", "第 2 轮：多方 & 空方针对争议焦点、中立事实核查与裁判质证展开交叉反击...", None)
+    b2_sys, b2_usr = build_round2_rebuttal_prompts(
+        "bull", packet, fact_sheet, bull_r1, bear_r1, judge_r1, target_week, followup_web, dispute_fact_check
+    )
+    r2_sys, r2_usr = build_round2_rebuttal_prompts(
+        "bear", packet, fact_sheet, bear_r1, bull_r1, judge_r1, target_week, followup_web, dispute_fact_check
+    )
 
     (bull_r2, _), (bear_r2, _) = await asyncio.gather(
         _call_json_gemini(gemini_client, "bull_r2", b2_sys, b2_usr, tracker, use_google_search=False, temperature=0.3),
@@ -551,7 +691,7 @@ async def run_weekly_debate(
     # Step 6: Round 2 Judge final blind market verdict
     await emit("judge_r2", "裁判终审落槌：计算关灯评级、预期区间、支撑/压力位与证伪线...", None)
     j2_sys, j2_usr = build_judge_r2_verdict_prompts(
-        packet, fact_sheet, bull_r1, bear_r1, judge_r1, bull_r2, bear_r2, target_week, followup_web
+        packet, fact_sheet, bull_r1, bear_r1, judge_r1, bull_r2, bear_r2, target_week, followup_web, dispute_fact_check
     )
     judge_r2, _ = await _call_json_gemini(gemini_client, "judge_r2", j2_sys, j2_usr, tracker, use_google_search=False, temperature=0.2)
 

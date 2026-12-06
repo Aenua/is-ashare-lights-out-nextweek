@@ -37,6 +37,34 @@ class DesktopWindowApi:
         if self._window is not None:
             self._window.destroy()
 
+    def save_markdown(self, filename: str, content: str) -> dict[str, object]:
+        if self._window is None:
+            return {"status": "error", "error": "窗口未就绪"}
+        import os
+        from pathlib import Path
+        import webview
+
+        default_dir = str(Path.home() / "Desktop")
+        if not os.path.isdir(default_dir):
+            default_dir = str(Path.home())
+
+        dialog_type = getattr(getattr(webview, "FileDialog", None), "SAVE", getattr(webview, "SAVE_DIALOG", 30))
+        result = self._window.create_file_dialog(
+            dialog_type,
+            directory=default_dir,
+            save_filename=filename or "prediction_report.md",
+            file_types=("Markdown 文件 (*.md)", "所有文件 (*.*)"),
+        )
+        if not result:
+            return {"status": "cancelled"}
+        target = result[0] if isinstance(result, (list, tuple)) else str(result)
+        if not target:
+            return {"status": "cancelled"}
+        if not target.lower().endswith(".md"):
+            target += ".md"
+        Path(target).write_text(content or "", encoding="utf-8")
+        return {"status": "ok", "path": target}
+
 
 def _find_free_port(host: str = "127.0.0.1") -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:

@@ -1,0 +1,453 @@
+"""Full-process Markdown exporter for debate predictions and run logs."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from src.llm.pricing import summarize_token_usage_record
+
+
+def _safe_filename(name: str) -> str:
+    cleaned = re.sub(r'[\\/:*?"<>|\r\n]+', "_", (name or "").strip())
+    return cleaned.strip("._ ") or "prediction_report"
+
+
+def _fmt_num(val: Any, suffix: str = "", digits: int = 2, signed: bool = False) -> str:
+    if val is None or val == "":
+        return "--"
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return str(val)
+    sign = "+" if signed and num > 0 else ""
+    return f"{sign}{num:.{digits}f}{suffix}"
+
+
+def _esc_cell(text: Any) -> str:
+    return ("" if text is None else str(text)).replace("\n", " ").replace("|", "\\|").strip()
+
+
+def _render_side_r1(title: str, data: dict[str, Any]) -> list[str]:
+    lines = [f"### {title}"]
+    if not data:
+        lines.append("\n_无记录_\n")
+        return lines
+    lines.append(f"- **立场力度**：{data.get('stance_strength', '--')}/10")
+    if data.get("core_thesis"):
+        lines.append(f"- **核心主线**：{data['core_thesis']}")
+    if data.get("weak_link"):
+        lines.append(f"- **自省短板**：{data['weak_link']}")
+    lines.append("")
+
+    points = data.get("points") or []
+    if points:
+        lines.append("#### 论点与论据")
+        for idx, pt in enumerate(points, start=1):
+            conf = pt.get("confidence")
+            conf_str = f"（置信度 {conf}%）" if conf is not None else ""
+            lines.append(f"{idx}. **{pt.get('title') or '核心论点'}**{conf_str}")
+            if pt.get("reasoning"):
+                lines.append(f"   - **论据**：{pt['reasoning']}")
+            refs = pt.get("evidence_refs") or []
+            if refs:
+                lines.append(f"   - **引用证据**：{', '.join(f'`{r}`' for r in refs)}")
+        lines.append("")
+
+    highlights = data.get("search_highlights") or []
+    if highlights:
+        lines.append("#### 联网检索亮点")
+        for h in highlights:
+            lines.append(f"- {h}")
+        lines.append("")
+
+    sources = data.get("web_sources") or []
+    if sources:
+        lines.append("#### 引用网页来源")
+        for s in sources:
+            u = str(s.get("url") or "").strip()
+            t = str(s.get("title") or u).strip()
+            if u:
+                lines.append(f"- [{t}]({u})")
+            elif t:
+                lines.append(f"- {t}")
+        lines.append("")
+    return lines
+
+
+def _render_side_r2(title: str, data: dict[str, Any]) -> list[str]:
+    lines = [f"### {title}"]
+    if not data:
+        lines.append("\n_无记录_\n")
+        return lines
+    lines.append(f"- **二轮信心**：{data.get('updated_confidence', '--')}%")
+    if data.get("closing_statement"):
+        lines.append(f"- **结辩陈述**：{data['closing_statement']}")
+    lines.append("")
+
+    rebuttals = data.get("rebuttals") or []
+    if rebuttals:
+        lines.append("#### 反驳对方论点")
+        for idx, r in enumerate(rebuttals, start=1):
+            lines.append(f"{idx}. **针对论点**：{r.get('target_opponent_point') or '--'}")
+            lines.append(f"   - **反驳论据**：{r.get('counter_argument') or '--'}")
+            refs = r.get("evidence_refs") or []
+            if refs:
+                lines.append(f"   - **引用证据**：{', '.join(f'`{x}`' for x in refs)}")
+        lines.append("")
+
+    answers = data.get("answers_to_judge") or []
+    if answers:
+        lines.append("#### 回应裁判质证")
+        for idx, a in enumerate(answers, start=1):
+            lines.append(f"{idx}. **裁判问题**：{a.get('question') or '--'}")
+            lines.append(f"   - **举证回应**：{a.get('answer') or '--'}")
+        lines.append("")
+
+    concessions = data.get("concessions") or []
+    if concessions:
+        lines.append("#### 坦承让步")
+        for c in concessions:
+            lines.append(f"- {c}")
+        lines.append("")
+    return lines
+
+
+def render_prediction_markdown(prediction: dict[str, Any]) -> tuple[str, str]:
+    """Render a complete prediction record (from data packet to run logs) into Markdown."""
+    symbol = str(prediction.get("symbol") or "").strip()
+    stock_name = str(prediction.get("stock_name") or symbol).strip()
+    week_label = str(prediction.get("week_label") or "").strip()
+    week_short = week_label.split(" ")[0] if week_label else "report"
+    version = prediction.get("version") or 1
+    created_at = str(prediction.get("created_at") or "").replace("T", " ")
+
+    j1 = prediction.get("judge_r1") or {}
+    j2 = prediction.get("judge_r2") or {}
+    pa = prediction.get("position_advice") or {}
+    dp = prediction.get("data_packet") or {}
+    fs = dp.get("fact_sheet") or {}
+    mcfg = prediction.get("model_config") or {}
+    triggers = prediction.get("invalidation_triggers") or []
+    checks = prediction.get("midweek_checks") or []
+    rev = prediction.get("weekly_review")
+    run_logs = prediction.get("run_logs") or []
+    token_usage = prediction.get("token_usage") or {}
+    usage_cost = summarize_token_usage_record(token_usage)
+
+    range_str = (
+        f"{_fmt_num(prediction.get('expected_low_pct'), '%', signed=True)} ~ "
+        f"{_fmt_num(prediction.get('expected_high_pct'), '%', signed=True)}"
+    )
+
+    lines: list[str] = [
+        f"# {stock_name} ({symbol}) 周度行情推演全过程报告",
+        "",
+        "| 项目 | 内容 |",
+        "| --- | --- |",
+        f"| 标的 | {_esc_cell(stock_name)} (`{_esc_cell(symbol)}`) |",
+        f"| 推演周期 / 版本 | {_esc_cell(week_label or '--')} · `v{version}` |",
+        f"| 生成时间 | {_esc_cell(created_at or '--')} |",
+        f"| 推演结果（盲测） | **{_esc_cell(prediction.get('lights_rating') or '--')}**（方向：`{_esc_cell(prediction.get('expected_direction') or '--')}`） |",
+        f"| 置信度 | {_esc_cell(prediction.get('confidence'))}% |",
+        f"| 预估涨跌幅区间 | {range_str} |",
+        f"| 支撑位 / 压力位 | ¥{_fmt_num(prediction.get('support_price'))} / ¥{_fmt_num(prediction.get('resistance_price'))} |",
+        f"| 关注焦点 | {_esc_cell(mcfg.get('custom_focus') or '无特别指定')} |",
+        f"| 模型配置 | 推理：`{_esc_cell(mcfg.get('gemini_model') or '--')}` · 清洗：`{_esc_cell(mcfg.get('deepseek_model') or '--')}` · 搜索调用：{usage_cost['search']['calls']} 次 |",
+        f"| 预估 Token 与费用 | 总计 {usage_cost['total_tokens']:,} tokens · 约 ¥{usage_cost['total_cost_cny']:.4f} |",
+        "",
+    ]
+
+    # 1. Final Verdict & Position Advice
+    lines.append("## 一、终审裁决与持仓应对预案")
+    lines.append("")
+    summary = j2.get("verdict_summary") or j2.get("revision_reason") or "--"
+    lines.append(f"> **核心结论**：{summary}")
+    lines.append("")
+    if j2.get("bull_score_r2") is not None or j2.get("bear_score_r2") is not None:
+        lines.append(
+            f"- **二轮辩论评分**：多方 {j2.get('bull_score_r2', '--')} 分 vs 空方 {j2.get('bear_score_r2', '--')} 分"
+            f"（胜出方：`{j2.get('winning_side') or '--'}`）"
+        )
+    watch_dates = j2.get("key_watch_dates") or []
+    if watch_dates:
+        lines.append(f"- **关键观察节点**：{'；'.join(str(x) for x in watch_dates)}")
+    lines.append("")
+
+    if triggers:
+        lines.append("### 核心证伪红线")
+        for idx, t in enumerate(triggers, start=1):
+            lines.append(f"{idx}. {t}")
+        lines.append("")
+
+    if j2.get("detailed_rationale"):
+        lines.append("### 裁判终审裁决书（严格盲测）")
+        lines.append("")
+        lines.append(str(j2["detailed_rationale"]).strip())
+        lines.append("")
+
+    if pa:
+        lines.append("### 个性化持仓应对预案（解耦生成）")
+        snap = pa.get("position_snapshot") or {}
+        if snap:
+            lines.append(
+                f"- **推演时持仓快照**：持仓 {snap.get('shares', 0)} 股 · 均价 ¥{_fmt_num(snap.get('avg_cost'), digits=3)} · "
+                f"现价 ¥{_fmt_num(snap.get('market_price'))} · 浮动盈亏 ¥{_fmt_num(snap.get('unrealized_pnl'), signed=True)}"
+            )
+        if pa.get("position_status"):
+            lines.append(f"- **持仓状态评估**：{pa['position_status']}")
+        if pa.get("action_summary"):
+            lines.append(f"- **核心操作思路**：**{pa['action_summary']}**")
+        if pa.get("if_breakout_resistance"):
+            lines.append(f"- **若突破压力位**：{pa['if_breakout_resistance']}")
+        if pa.get("if_break_support"):
+            lines.append(f"- **若跌破支撑 / 证伪线**：{pa['if_break_support']}")
+        if pa.get("if_sideways"):
+            lines.append(f"- **若缩量震荡**：{pa['if_sideways']}")
+        if pa.get("risk_control_line"):
+            lines.append(f"- **风控纪律线**：{pa['risk_control_line']}")
+        lines.append("")
+
+    # 2. Data Packet & Cleaned Fact Sheet
+    lines.append("## 二、原始资料包与事实清洗")
+    lines.append("")
+    lines.append(
+        f"- **采集时点**：{dp.get('as_of') or '--'} · **数据源健康度**："
+        f"{dp.get('ok_source_count', '--')}/{dp.get('total_source_count', '--')}"
+    )
+    src_status = dp.get("sources_status") or {}
+    if src_status:
+        ok_list = [k for k, v in src_status.items() if v == "ok"]
+        fail_list = [f"{k}({v})" for k, v in src_status.items() if v != "ok"]
+        lines.append(f"- **正常数据源 ({len(ok_list)})**：{', '.join(f'`{k}`' for k in ok_list) or '--'}")
+        if fail_list:
+            lines.append(f"- **异常/缺失数据源 ({len(fail_list)})**：{', '.join(f'`{k}`' for k in fail_list)}")
+
+    quote = dp.get("quote") or {}
+    if quote:
+        lines.append(
+            f"- **行情快照**：现价 ¥{_fmt_num(quote.get('price'))} · 涨跌幅 {_fmt_num(quote.get('change_pct'), '%', signed=True)} · "
+            f"换手率 {_fmt_num(quote.get('turnover_pct'), '%')}"
+        )
+    chips = dp.get("chips") or {}
+    if chips.get("status") == "ok":
+        lines.append(
+            f"- **筹码分布（CYQ）**：获利盘 {_fmt_num(chips.get('profit_ratio_pct'), '%')} · "
+            f"平均成本 ¥{_fmt_num(chips.get('avg_cost'))} · 90%集中度 {_fmt_num(chips.get('concentration_90_pct'), '%')}"
+        )
+    lines.append("")
+
+    if fs:
+        lines.append("### DeepSeek 清洗后《中立事实资料包》")
+        if fs.get("stock_snapshot"):
+            lines.append(f"- **个股快照**：{fs['stock_snapshot']}")
+        if fs.get("market_mood"):
+            lines.append(f"- **大盘情绪**：{fs['market_mood']}")
+        red_flags = fs.get("risk_red_flags") or []
+        if red_flags:
+            lines.append(f"- **硬风险提示**：{'；'.join(str(x) for x in red_flags)}")
+        missing_notes = fs.get("missing_data_notes") or []
+        if missing_notes:
+            lines.append(f"- **数据缺失说明**：{'；'.join(str(x) for x in missing_notes)}")
+        lines.append("")
+
+        hard_facts = fs.get("hard_facts") or []
+        if hard_facts:
+            lines.append("| 编号 | 维度 | 日期 | 事实摘要 | 原证据 |")
+            lines.append("| --- | --- | --- | --- | --- |")
+            for hf in hard_facts:
+                lines.append(
+                    f"| `{_esc_cell(hf.get('id'))}` | {_esc_cell(hf.get('tag'))} | "
+                    f"{_esc_cell(hf.get('date'))} | {_esc_cell(hf.get('summary'))} | "
+                    f"`{_esc_cell(hf.get('source_ref'))}` |"
+                )
+            lines.append("")
+
+    ev_items = dp.get("evidence_items") or []
+    if ev_items:
+        src_cnt = dp.get("total_source_count") or 45
+        lines.append(f"### {src_cnt} 源编号一手证据（共 {len(ev_items)} 条）")
+        lines.append("")
+        for ev in ev_items:
+            dt = f" ({ev['date']})" if ev.get("date") else ""
+            lines.append(f"- **`[{ev.get('id')}]` [{ev.get('category')}]**{dt} {ev.get('text')} _(来源: {ev.get('source')})_")
+        lines.append("")
+
+    # 3. Round 1 Bull & Bear
+    lines.append("## 三、第 1 轮：多空独立调研（信息隔离）")
+    lines.append("")
+    lines.extend(_render_side_r1("多方第 1 轮（看多催化）", prediction.get("bull_r1") or {}))
+    lines.extend(_render_side_r1("空方第 1 轮（反共识风控）", prediction.get("bear_r1") or {}))
+
+    # 4. Round 1 Judge Cross-Examination + Round 2 Follow-up Search
+    lines.append("## 四、裁判一审质证与第 2 轮定向查证")
+    lines.append("")
+    if j1.get("preliminary_observation"):
+        lines.append(f"- **庭审摘要**：{j1['preliminary_observation']}")
+    if j1.get("evidence_audit"):
+        lines.append(f"- **证据核查**：{j1['evidence_audit']}")
+    consensus = j1.get("consensus_facts") or []
+    if consensus:
+        lines.append(f"- **双方共识事实**：{'；'.join(str(x) for x in consensus)}")
+    lines.append("")
+
+    disputes = j1.get("key_disputes") or []
+    if disputes:
+        lines.append("### 核心争议焦点")
+        for idx, d in enumerate(disputes, start=1):
+            lines.append(f"{idx}. **{d.get('topic') or '争议焦点'}**")
+            if d.get("bull_claim"):
+                lines.append(f"   - 多方主张：{d['bull_claim']}")
+            if d.get("bear_claim"):
+                lines.append(f"   - 空方主张：{d['bear_claim']}")
+            if d.get("why_it_matters"):
+                lines.append(f"   - 关键影响：{d['why_it_matters']}")
+        lines.append("")
+
+    q_bull = j1.get("questions_for_bull") or []
+    q_bear = j1.get("questions_for_bear") or []
+    if q_bull or q_bear:
+        lines.append("### 裁判质证清单")
+        if q_bull:
+            lines.append("- **质证多方**：")
+            for idx, q in enumerate(q_bull, start=1):
+                lines.append(f"  {idx}. {q}")
+        if q_bear:
+            lines.append("- **质证空方**：")
+            for idx, q in enumerate(q_bear, start=1):
+                lines.append(f"  {idx}. {q}")
+        lines.append("")
+
+    followup = j1.get("followup_web_sources") or []
+    if followup:
+        lines.append("### 第 2 轮争议焦点追加查证资料")
+        for s in followup:
+            dim = f"[{s['dim_label']}] " if s.get("dim_label") else ""
+            u = str(s.get("url") or "").strip()
+            t = str(s.get("title") or u).strip()
+            lines.append(f"- {dim}[{t}]({u})" if u else f"- {dim}{t}")
+        lines.append("")
+
+    fc = j1.get("dispute_fact_check") or {}
+    if fc:
+        lines.append("### 中立争议事实核查（DeepSeek 核验）")
+        if fc.get("overall_verification"):
+            lines.append(f"- **核查总览**：{fc['overall_verification']}")
+        verifs = fc.get("dispute_verifications") or []
+        for idx, v in enumerate(verifs, start=1):
+            lines.append(
+                f"{idx}. **{v.get('topic') or '争议核验'}**（多方：`{v.get('bull_claim_status') or '--'}` · 空方：`{v.get('bear_claim_status') or '--'}`）"
+            )
+            if v.get("verified_facts"):
+                lines.append(f"   - **核实事实**：{v['verified_facts']}")
+            if v.get("unverified_gaps"):
+                lines.append(f"   - **信息缺口**：{v['unverified_gaps']}")
+        lines.append("")
+
+    # 5. Round 2 Rebuttals
+    lines.append("## 五、第 2 轮：交叉反驳与结辩")
+    lines.append("")
+    lines.extend(_render_side_r2("多方第 2 轮反击", prediction.get("bull_r2") or {}))
+    lines.extend(_render_side_r2("空方第 2 轮反击", prediction.get("bear_r2") or {}))
+
+    # 6. Mid-week Checks & Weekend Review
+    if checks or rev:
+        lines.append("## 六、周中追踪与周末复盘")
+        lines.append("")
+        if checks:
+            lines.append("### 周中检查记录")
+            for idx, c in enumerate(checks, start=1):
+                lines.append(
+                    f"{idx}. **[{c.get('severity')}]** {c.get('check_time')} · 现价 ¥{_fmt_num(c.get('current_price'))} "
+                    f"({_fmt_num(c.get('pct_since_pred'), '%', signed=True)}) — {c.get('summary')}"
+                )
+            lines.append("")
+        if rev:
+            lines.append("### 周末客观复盘")
+            lines.append(
+                f"- **实盘涨跌幅**：{_fmt_num(rev.get('actual_pct'), '%', signed=True)} · "
+                f"方向命中：{'是' if rev.get('direction_hit') else '否'} · "
+                f"区间命中：{'是' if rev.get('range_hit') else '否'}"
+            )
+            lines.append(
+                f"- **角色评分**：多方 {rev.get('bull_score', '--')} / 空方 {rev.get('bear_score', '--')} / 裁判 {rev.get('judge_score', '--')}"
+            )
+            lines.append("")
+            if rev.get("review_markdown"):
+                lines.append(str(rev["review_markdown"]).strip())
+                lines.append("")
+            lessons = rev.get("lessons") or []
+            if lessons:
+                lines.append("#### 沉淀经验记忆")
+                for ls in lessons:
+                    lines.append(f"- [{ls.get('scope', 'STOCK')} / {ls.get('category', 'GENERAL')}] {ls.get('lesson')}")
+                lines.append("")
+
+    # 7. Process Logs & Token Usage Calls
+    lines.append("## 七、完整运行日志与 Token 消耗明细")
+    lines.append("")
+    if run_logs:
+        lines.append("### 推演执行日志")
+        lines.append("")
+        lines.append("| 时间 | 进度 | 步骤 | 日志内容 |")
+        lines.append("| --- | --- | --- | --- |")
+        for lg in run_logs:
+            ts = str(lg.get("ts") or "").replace("T", " ")
+            pct = f"{lg.get('pct')}%" if lg.get("pct") is not None else "--"
+            lines.append(
+                f"| {_esc_cell(ts)} | {pct} | {_esc_cell(lg.get('label') or lg.get('step'))} | {_esc_cell(lg.get('message'))} |"
+            )
+        lines.append("")
+    else:
+        lines.append("_该条记录未关联分步执行日志（可能为日志持久化启用前的历史推演）。_")
+        lines.append("")
+
+    calls = token_usage.get("calls") or []
+    if calls:
+        lines.append("### 模型调用 Token 明细")
+        lines.append("")
+        lines.append("| 阶段 | 提供商 | 模型 | 输入 Token | 输出 Token | 总计 Token |")
+        lines.append("| --- | --- | --- | ---: | ---: | ---: |")
+        for c in calls:
+            lines.append(
+                f"| `{_esc_cell(c.get('stage'))}` | {_esc_cell(c.get('provider'))} | `{_esc_cell(c.get('model'))}` | "
+                f"{int(c.get('prompt_tokens') or 0):,} | {int(c.get('completion_tokens') or 0):,} | {int(c.get('total_tokens') or 0):,} |"
+            )
+        lines.append("")
+
+    filename = _safe_filename(f"{stock_name}_{symbol}_{week_short}_v{version}") + ".md"
+    return filename, "\n".join(lines).strip() + "\n"
+
+
+def render_run_log_markdown(run: dict[str, Any]) -> tuple[str, str]:
+    """Render a standalone debate_runs record (e.g. failed/in-progress run) into Markdown."""
+    symbol = str(run.get("symbol") or "").strip()
+    stock_name = str(run.get("stock_name") or symbol).strip()
+    run_id = run.get("id") or 0
+    lines = [
+        f"# {stock_name} ({symbol}) 推演运行日志 #{run_id}",
+        "",
+        f"- **状态**：`{run.get('status') or '--'}`",
+        f"- **进度**：{run.get('progress_pct', 0)}% ({run.get('step_label') or run.get('current_step') or '--'})",
+        f"- **启动时间**：{str(run.get('started_at') or '').replace('T', ' ')}",
+        f"- **结束时间**：{str(run.get('finished_at') or '--').replace('T', ' ')}",
+        f"- **关注焦点**：{run.get('custom_focus') or '无'}",
+        "",
+        "## 执行日志",
+        "",
+        "| 时间 | 进度 | 步骤 | 日志内容 |",
+        "| --- | --- | --- | --- |",
+    ]
+    for lg in run.get("logs") or []:
+        ts = str(lg.get("ts") or "").replace("T", " ")
+        pct = f"{lg.get('pct')}%" if lg.get("pct") is not None else "--"
+        lines.append(
+            f"| {_esc_cell(ts)} | {pct} | {_esc_cell(lg.get('label') or lg.get('step'))} | {_esc_cell(lg.get('message'))} |"
+        )
+    if run.get("error_message"):
+        lines.extend(["", "## 报错信息", "", f"> {run['error_message']}", ""])
+    if run.get("error_traceback"):
+        lines.extend(["### 异常堆栈", "", "```text", str(run["error_traceback"]).strip(), "```", ""])
+
+    filename = _safe_filename(f"{stock_name}_{symbol}_run_{run_id}_log") + ".md"
+    return filename, "\n".join(lines).strip() + "\n"

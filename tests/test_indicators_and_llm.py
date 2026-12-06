@@ -1,8 +1,10 @@
 """Tests for technical indicators, CYQ chip distribution, and JSON extraction."""
 
+from datetime import date, timedelta
+
 import pytest
 
-from src.data.indicators import compute_chip_distribution, compute_technical_indicators
+from src.data.indicators import compute_chip_distribution, compute_technical_indicators, compute_weekly_structure
 from src.llm.clients import extract_json_object
 from src.tracking.review import evaluate_objective_hit
 
@@ -40,6 +42,32 @@ def test_technical_indicators_and_chips() -> None:
     assert 0 <= chips["profit_ratio_pct"] <= 100
     assert chips["cost_90_high"] >= chips["cost_90_low"]
     assert chips["avg_cost"] > 0
+
+
+def test_weekly_structure_resampling_and_quantiles() -> None:
+    d0 = date(2025, 1, 6)
+    bars = []
+    price = 10.0
+    for i in range(120):
+        cur = d0 + timedelta(days=i + (i // 5) * 2)  # Mon-Fri trading calendar
+        price = round(price * (1.0 + (0.01 if i % 4 != 0 else -0.008)), 3)
+        bars.append(
+            {
+                "date": cur.isoformat(),
+                "open": round(price * 0.99, 3),
+                "high": round(price * 1.02, 3),
+                "low": round(price * 0.98, 3),
+                "close": price,
+                "volume": 100000 + i * 2000,
+            }
+        )
+    ws = compute_weekly_structure(bars)
+    assert ws["status"] == "ok"
+    assert ws["sample_weeks"] >= 20
+    assert ws["w_ma5"] is not None and ws["w_ma20"] is not None
+    assert ws["week_ret_p10_pct"] <= ws["week_ret_p50_pct"] <= ws["week_ret_p90_pct"]
+    assert ws["atr14_pct"] is not None and ws["weekly_atr_est_pct"] > ws["atr14_pct"]
+    assert ws["vol_5d_pct_rank"] is not None and 0 <= ws["vol_5d_pct_rank"] <= 100
 
 
 def test_extract_json_object_variants() -> None:

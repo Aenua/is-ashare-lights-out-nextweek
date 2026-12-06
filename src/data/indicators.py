@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from datetime import datetime
 from typing import Any
 
 
@@ -258,4 +259,133 @@ def compute_chip_distribution(
         "concentration_90_pct": round(concentration_90, 2),
         "price_vs_avg_cost_pct": round(((last_close - avg_cost) / avg_cost) * 100.0, 2) if avg_cost > 0 else 0.0,
         "chip_signal": chip_signal,
+    }
+
+
+def compute_weekly_structure(bars: list[dict[str, Any]]) -> dict[str, Any]:
+    """Resample daily bars into ISO weekly bars and compute weekly trend, 52w return quantiles, ATR%, and volume percentile."""
+    if not bars or len(bars) < 25:
+        return {"status": "failed", "error": "K 线不足以计算周线结构"}
+
+    # Resample daily bars into chronological ISO-week bars
+    weekly: list[dict[str, Any]] = []
+    cur_key: tuple[int, int] | None = None
+    for b in bars:
+        date_str = str(b.get("date") or "")[:10]
+        try:
+            dt = datetime.strptime(date_str, "%Y-%m-%d")
+            wk_key = (dt.isocalendar()[0], dt.isocalendar()[1])
+        except Exception:
+            continue
+        o = float(b["open"])
+        h = float(b["high"])
+        l = float(b["low"])
+        c = float(b["close"])
+        v = float(b.get("volume") or 0.0)
+        if wk_key != cur_key:
+            weekly.append({"date": date_str, "open": o, "high": h, "low": l, "close": c, "volume": v})
+            cur_key = wk_key
+        else:
+            w = weekly[-1]
+            w["date"] = date_str
+            w["high"] = max(w["high"], h)
+            w["low"] = min(w["low"], l)
+            w["close"] = c
+            w["volume"] += v
+
+    if len(weekly) < 6:
+        return {"status": "failed", "error": "周线样本不足"}
+
+    w_closes = [w["close"] for w in weekly]
+    last_w_close = w_closes[-1]
+    w_ma5 = _sma(w_closes, 5)
+    w_ma10 = _sma(w_closes, 10)
+    w_ma20 = _sma(w_closes, 20)
+
+    w_ema12 = _ema_series(w_closes, 12)
+    w_ema26 = _ema_series(w_closes, 26)
+    w_dif = [a - b for a, b in zip(w_ema12, w_ema26)]
+    w_dea = _ema_series(w_dif, 9)
+    dif_last, dea_last = w_dif[-1], w_dea[-1]
+    w_macd_hist = (dif_last - dea_last) * 2.0
+    w_macd_signal = (
+        "周MACD金叉多头" if (dif_last > dea_last and w_macd_hist > 0)
+        else ("周MACD死叉空头" if dif_last < dea_last else "周MACD黏合")
+    )
+
+    w_alignment = "周线震荡交织"
+    if w_ma5 and w_ma10 and w_ma20:
+        if last_w_close > w_ma5 > w_ma10 > w_ma20:
+            w_alignment = "周线多头排列"
+        elif last_w_close < w_ma5 < w_ma10 < w_ma20:
+            w_alignment = "周线空头排列"
+        elif last_w_close > w_ma20:
+            w_alignment = "站上周20线偏强"
+        else:
+            w_alignment = "位于周20线下方偏弱"
+    elif w_ma5 and w_ma10:
+        w_alignment = "周线偏强" if last_w_close > w_ma5 > w_ma10 else "周线偏弱"
+
+    # Weekly return distribution over up to last 52 weeks
+    w_rets: list[float] = []
+    for i in range(1, len(w_closes)):
+        if w_closes[i - 1] > 0:
+            w_rets.append(((w_closes[i] - w_closes[i - 1]) / w_closes[i - 1]) * 100.0)
+    w_rets = w_rets[-52:]
+    sorted_rets = sorted(w_rets)
+
+    def _q(arr: list[float], p: float) -> float | None:
+        if not arr:
+            return None
+        idx = min(len(arr) - 1, max(0, int(round((len(arr) - 1) * p))))
+        return round(arr[idx], 2)
+
+    win_rate = round((sum(1 for r in w_rets if r > 0) / len(w_rets)) * 100.0, 1) if w_rets else None
+    latest_wk_ret = round(w_rets[-1], 2) if w_rets else None
+
+    # Daily ATR(14) % & 5-day volume percentile vs last ~250 trading days
+    d_closes = [float(b["close"]) for b in bars]
+    d_highs = [float(b["high"]) for b in bars]
+    d_lows = [float(b["low"]) for b in bars]
+    d_vols = [float(b.get("volume") or 0.0) for b in bars]
+    atr14_pct = None
+    weekly_atr_est_pct = None
+    if len(bars) >= 15 and d_closes[-1] > 0:
+        trs = [
+            max(d_highs[i] - d_lows[i], abs(d_highs[i] - d_closes[i - 1]), abs(d_lows[i] - d_closes[i - 1]))
+            for i in range(len(bars) - 14, len(bars))
+        ]
+        atr14 = sum(trs) / 14.0
+        atr14_pct = round((atr14 / d_closes[-1]) * 100.0, 2)
+        weekly_atr_est_pct = round(atr14_pct * math.sqrt(5.0), 2)
+
+    vol_5d_pct_rank = None
+    vol_regime = "量能温和"
+    if len(d_vols) >= 20:
+        rolling_5 = [sum(d_vols[i - 5 : i]) / 5.0 for i in range(5, len(d_vols) + 1)]
+        cur_v5 = rolling_5[-1]
+        vol_5d_pct_rank = round((sum(1 for v in rolling_5 if v <= cur_v5) / len(rolling_5)) * 100.0, 1)
+        if vol_5d_pct_rank <= 15.0:
+            vol_regime = "近一年极度地量"
+        elif vol_5d_pct_rank >= 85.0:
+            vol_regime = "近一年显著放量"
+
+    return {
+        "status": "ok",
+        "as_of_date": weekly[-1]["date"],
+        "sample_weeks": len(w_rets),
+        "w_ma5": round(w_ma5, 3) if w_ma5 is not None else None,
+        "w_ma10": round(w_ma10, 3) if w_ma10 is not None else None,
+        "w_ma20": round(w_ma20, 3) if w_ma20 is not None else None,
+        "w_alignment": w_alignment,
+        "w_macd_signal": w_macd_signal,
+        "latest_week_ret_pct": latest_wk_ret,
+        "week_ret_p10_pct": _q(sorted_rets, 0.10),
+        "week_ret_p50_pct": _q(sorted_rets, 0.50),
+        "week_ret_p90_pct": _q(sorted_rets, 0.90),
+        "week_win_rate_pct": win_rate,
+        "atr14_pct": atr14_pct,
+        "weekly_atr_est_pct": weekly_atr_est_pct,
+        "vol_5d_pct_rank": vol_5d_pct_rank,
+        "vol_regime": vol_regime,
     }
