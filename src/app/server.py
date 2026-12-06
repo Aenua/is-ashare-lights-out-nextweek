@@ -65,6 +65,10 @@ class WatchlistUpdateRequest(BaseModel):
     note: str | None = None
 
 
+class WatchlistReorderRequest(BaseModel):
+    symbols: list[str] = Field(default_factory=list, description="按新顺序排列的 A 股代码列表")
+
+
 class TradeCreateRequest(BaseModel):
     symbol: str
     trade_type: str = Field(..., pattern="^(INIT|BUY|SELL|DIVIDEND|BONUS)$")
@@ -415,7 +419,7 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
     def list_watchlist(refresh_quotes: bool = True) -> dict[str, Any]:
         with db.connect() as conn:
             stocks = conn.execute(
-                "SELECT * FROM watchlist ORDER BY updated_at DESC, id DESC"
+                "SELECT * FROM watchlist ORDER BY sort_order ASC, id ASC"
             ).fetchall()
             all_trades = conn.execute(
                 "SELECT * FROM trades ORDER BY trade_date ASC, id ASC"
@@ -482,6 +486,7 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
                     "market": row["market"],
                     "industry": row["industry"],
                     "note": row["note"],
+                    "sort_order": row["sort_order"],
                     "created_at": row["created_at"],
                     "updated_at": row["updated_at"],
                     "quote": quote,
@@ -530,12 +535,14 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             if existing:
                 raise HTTPException(status_code=409, detail=f"自选股 {norm.code} 已存在")
 
+            max_row = conn.execute("SELECT COALESCE(MAX(sort_order), 0) AS mx FROM watchlist").fetchone()
+            next_order = int(max_row["mx"] if max_row else 0) + 1
             conn.execute(
                 """
-                INSERT INTO watchlist (symbol, name, market, industry, note, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO watchlist (symbol, name, market, industry, note, sort_order, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (norm.code, stock_name or norm.code, norm.market, payload.industry.strip(), payload.note.strip(), ts, ts),
+                (norm.code, stock_name or norm.code, norm.market, payload.industry.strip(), payload.note.strip(), next_order, ts, ts),
             )
 
             if payload.initial_shares > 0:
@@ -550,6 +557,29 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
                 )
 
         return {"status": "ok", "symbol": norm.code, "name": stock_name or norm.code, "market": norm.market}
+
+    @app.put("/api/watchlist/reorder")
+    def reorder_watchlist(payload: WatchlistReorderRequest) -> dict[str, Any]:
+        ordered_codes: list[str] = []
+        seen: set[str] = set()
+        for raw in payload.symbols:
+            try:
+                c = normalize_a_share_symbol(raw).code
+            except ValueError:
+                continue
+            if c not in seen:
+                seen.add(c)
+                ordered_codes.append(c)
+        with db.connect() as conn:
+            existing = [
+                r["symbol"]
+                for r in conn.execute("SELECT symbol FROM watchlist ORDER BY sort_order ASC, id ASC").fetchall()
+            ]
+            # Append any remaining symbols not in payload so nothing loses deterministic ordering
+            final_order = [c for c in ordered_codes if c in set(existing)] + [c for c in existing if c not in seen]
+            for idx, code in enumerate(final_order, start=1):
+                conn.execute("UPDATE watchlist SET sort_order = ? WHERE symbol = ?", (idx, code))
+        return {"status": "ok", "order": final_order}
 
     @app.patch("/api/watchlist/{symbol}")
     def update_watchlist_stock(symbol: str, payload: WatchlistUpdateRequest) -> dict[str, Any]:

@@ -440,6 +440,30 @@ def test_remove_watchlist_selective_data_deletion(tmp_path: Path) -> None:
         assert conn.execute("SELECT COUNT(*) FROM stock_memories WHERE symbol IS NULL").fetchone()[0] == 1
 
 
+def test_watchlist_reorder_persistence(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    for sym, name in (("601975", "招商南油"), ("002414", "高德红外"), ("688522", "纳睿雷达")):
+        assert client.post("/api/watchlist", json={"symbol": sym, "name": name}).status_code == 201
+
+    # Initial order follows insertion sort_order
+    wl0 = [x["symbol"] for x in client.get("/api/watchlist?refresh_quotes=false").json()["items"]]
+    assert wl0 == ["601975", "002414", "688522"]
+
+    # Reorder via PUT /api/watchlist/reorder
+    r = client.put("/api/watchlist/reorder", json={"symbols": ["688522", "601975", "002414"]})
+    assert r.status_code == 200
+    assert r.json()["order"] == ["688522", "601975", "002414"]
+
+    wl1 = [x["symbol"] for x in client.get("/api/watchlist?refresh_quotes=false").json()["items"]]
+    assert wl1 == ["688522", "601975", "002414"]
+
+    # Newly added stock appends cleanly at the end without disrupting custom order
+    assert client.post("/api/watchlist", json={"symbol": "600519", "name": "贵州茅台"}).status_code == 201
+    wl2 = [x["symbol"] for x in client.get("/api/watchlist?refresh_quotes=false").json()["items"]]
+    assert wl2 == ["688522", "601975", "002414", "600519"]
+
+
+
 
 
 

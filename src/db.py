@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS watchlist (
     market TEXT NOT NULL,
     industry TEXT NOT NULL DEFAULT '',
     note TEXT NOT NULL DEFAULT '',
+    sort_order INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -188,6 +189,19 @@ class Database:
                 (ts,),
             )
         self._migrate_decouple_watchlist_fk()
+        self._migrate_watchlist_sort_order()
+
+    def _migrate_watchlist_sort_order(self) -> None:
+        """Add persistent sort_order column to existing watchlist tables, preserving current display order."""
+        with self.connect() as conn:
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(watchlist)").fetchall()}
+            if "sort_order" not in cols:
+                conn.execute("ALTER TABLE watchlist ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0")
+                rows = conn.execute(
+                    "SELECT id FROM watchlist ORDER BY updated_at DESC, id DESC"
+                ).fetchall()
+                for idx, row in enumerate(rows, start=1):
+                    conn.execute("UPDATE watchlist SET sort_order = ? WHERE id = ?", (idx, row["id"]))
 
     def _migrate_decouple_watchlist_fk(self) -> None:
         """Preserve local trades & prediction history when removing a stock from watchlist."""

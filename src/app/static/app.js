@@ -434,6 +434,13 @@ function renderMiniSummary(s) {
     `<span class="${dCls}">${fmtMoney(s.total_day_pnl, true)}</span> / <span class="${uCls}">${fmtMoney(s.total_unrealized_pnl, true)}</span>`;
 }
 
+let _suppressStockClickUntil = 0;
+
+function handleStockCardClick(symbol) {
+  if (Date.now() < _suppressStockClickUntil) return;
+  selectStock(symbol);
+}
+
 function renderWatchlistCards() {
   const container = document.getElementById("watchlist-cards");
   const cardsHtml = state.watchlist
@@ -442,10 +449,10 @@ function renderWatchlistCards() {
       const price = item.quote?.price;
       const pct = item.quote?.change_pct;
       const pillCls = colorClass(pct);
-      const tip = `${item.name} (${item.symbol})${item.position.shares > 0 ? ` · 持仓 ${item.position.shares} 股` : ""}`;
+      const tip = `${item.name} (${item.symbol})${item.position.shares > 0 ? ` · 持仓 ${item.position.shares} 股` : ""} · 长按可拖动排序`;
 
       return `
-        <div class="stock-card ${active}" title="${esc(tip)}" onclick="selectStock('${item.symbol}')">
+        <div class="stock-card ${active}" data-symbol="${esc(item.symbol)}" title="${esc(tip)}" onclick="handleStockCardClick('${item.symbol}')">
           <div class="sc-left">
             <div class="sc-name">${esc(item.name)}</div>
           </div>
@@ -467,6 +474,180 @@ function renderWatchlistCards() {
 
   container.innerHTML = cardsHtml + addBtnHtml;
 }
+
+// Long-press pointer drag-to-reorder on the watchlist rail
+(function initWatchlistLongPressDrag() {
+  const LONG_PRESS_MS = 180;
+  const MOVE_CANCEL_PX = 8;
+
+  let pressTimer = null;
+  let dragState = null;
+
+  function clearPressTimer() {
+    if (pressTimer) {
+      clearTimeout(pressTimer);
+      pressTimer = null;
+    }
+  }
+
+  function finishDrag(commit) {
+    clearPressTimer();
+    if (!dragState) return;
+    const st = dragState;
+    dragState = null;
+
+    window.removeEventListener("pointermove", onPointerMove);
+    window.removeEventListener("pointerup", onPointerUp);
+    window.removeEventListener("pointercancel", onPointerCancel);
+    document.body.classList.remove("watchlist-dragging");
+
+    let newOrder = null;
+    if (st.active) {
+      _suppressStockClickUntil = Date.now() + 260;
+      if (commit) {
+        const container = st.container;
+        const ordered = [];
+        for (const child of Array.from(container.children)) {
+          if (child === st.placeholder) {
+            ordered.push(st.symbol);
+          } else if (child.classList.contains("stock-card") && child !== st.card && child.dataset.symbol) {
+            ordered.push(child.dataset.symbol);
+          }
+        }
+        const oldOrder = state.watchlist.map((x) => x.symbol);
+        if (ordered.length === oldOrder.length && ordered.some((s, i) => s !== oldOrder[i])) {
+          newOrder = ordered;
+        }
+      }
+      if (st.ghost && st.ghost.parentNode) st.ghost.parentNode.removeChild(st.ghost);
+      if (st.placeholder && st.placeholder.parentNode) st.placeholder.parentNode.removeChild(st.placeholder);
+      st.card.style.display = "";
+    }
+
+    if (newOrder) {
+      const bySym = new Map(state.watchlist.map((item) => [item.symbol, item]));
+      state.watchlist = newOrder.map((sym) => bySym.get(sym)).filter(Boolean);
+      renderWatchlistCards();
+      api("/api/watchlist/reorder", {
+        method: "PUT",
+        body: JSON.stringify({ symbols: newOrder }),
+      }).catch((err) => {
+        showToast("保存排序失败：" + err.message);
+        loadWatchlist(true);
+      });
+    } else if (st.active) {
+      renderWatchlistCards();
+    }
+  }
+
+  function activateDrag() {
+    if (!dragState || dragState.active) return;
+    const st = dragState;
+    const rect = st.card.getBoundingClientRect();
+
+    const placeholder = document.createElement("div");
+    placeholder.className = "stock-card-placeholder";
+    placeholder.style.height = `${rect.height}px`;
+
+    const ghost = st.card.cloneNode(true);
+    ghost.removeAttribute("onclick");
+    ghost.classList.add("stock-card-drag-ghost");
+    ghost.style.left = `${rect.left}px`;
+    ghost.style.top = `${rect.top}px`;
+    ghost.style.width = `${rect.width}px`;
+    ghost.style.height = `${rect.height}px`;
+    document.body.appendChild(ghost);
+
+    st.card.parentNode.insertBefore(placeholder, st.card);
+    st.card.style.display = "none";
+    document.body.classList.add("watchlist-dragging");
+
+    st.active = true;
+    st.startRect = rect;
+    st.placeholder = placeholder;
+    st.ghost = ghost;
+  }
+
+  function updatePlaceholderPosition(clientY) {
+    const st = dragState;
+    if (!st || !st.active) return;
+    const container = st.container;
+
+    // Gentle edge auto-scroll when dragging near top/bottom of watchlist rail
+    const cRect = container.getBoundingClientRect();
+    if (clientY < cRect.top + 36) {
+      container.scrollTop -= 10;
+    } else if (clientY > cRect.bottom - 36) {
+      container.scrollTop += 10;
+    }
+
+    const siblings = Array.from(container.children).filter(
+      (el) => el.classList.contains("stock-card") && el !== st.card
+    );
+    const addBtn = container.querySelector(".add-stock-card");
+
+    let targetBefore = addBtn || null;
+    for (const sib of siblings) {
+      const r = sib.getBoundingClientRect();
+      if (clientY < r.top + r.height / 2) {
+        targetBefore = sib;
+        break;
+      }
+    }
+    if (targetBefore !== st.placeholder.nextSibling) {
+      container.insertBefore(st.placeholder, targetBefore);
+    }
+  }
+
+  function onPointerMove(e) {
+    if (!dragState) return;
+    const dx = e.clientX - dragState.startX;
+    const dy = e.clientY - dragState.startY;
+    if (!dragState.active) {
+      if (Math.hypot(dx, dy) > MOVE_CANCEL_PX) {
+        finishDrag(false);
+      }
+      return;
+    }
+    e.preventDefault();
+    const clampedDx = Math.max(-12, Math.min(12, dx));
+    dragState.ghost.style.left = `${dragState.startRect.left + clampedDx}px`;
+    dragState.ghost.style.top = `${dragState.startRect.top + dy}px`;
+    updatePlaceholderPosition(e.clientY);
+  }
+
+  function onPointerUp() {
+    finishDrag(true);
+  }
+
+  function onPointerCancel() {
+    finishDrag(false);
+  }
+
+  const container = document.getElementById("watchlist-cards");
+  if (!container) return;
+  container.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || state.watchlist.length < 2) return;
+    const card = e.target.closest(".stock-card[data-symbol]");
+    if (!card || !container.contains(card)) return;
+    finishDrag(false);
+    dragState = {
+      container,
+      card,
+      symbol: card.dataset.symbol,
+      startX: e.clientX,
+      startY: e.clientY,
+      active: false,
+      startRect: null,
+      placeholder: null,
+      ghost: null,
+    };
+    window.addEventListener("pointermove", onPointerMove, { passive: false });
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerCancel);
+    pressTimer = setTimeout(activateDrag, LONG_PRESS_MS);
+  });
+})();
 
 // =====================================================================
 // Right Detail Pane: Hero + Chart + Key Stats + Position + Debate + Per-Stock Scoreboard + News
