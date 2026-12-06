@@ -62,6 +62,12 @@ def parse_tencent_quote_line(line: str) -> dict[str, Any] | None:
     high = _to_float(parts[33])
     low = _to_float(parts[34])
     amount_wan = _to_float(parts[37])  # 万元
+    # Tencent reports volume in SHARES (instead of LOTS) for STAR Market (688xxx) & some ETFs;
+    # self-calibrate against amount_wan / price so volume_lots is always in LOTS (手).
+    if volume_lots and volume_lots > 0 and amount_wan and amount_wan > 0 and price and price > 0:
+        implied_if_shares = (amount_wan * 10000.0) / volume_lots
+        if abs(implied_if_shares - price) < abs((implied_if_shares / 100.0) - price):
+            volume_lots = round(volume_lots / 100.0, 2)
     turnover_pct = _to_float(parts[38])
     pe_ttm = _to_float(parts[39])
     circ_mv_yi = _to_float(parts[44])  # 亿元

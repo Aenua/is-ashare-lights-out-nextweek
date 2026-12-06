@@ -205,6 +205,27 @@ def test_intraday_endpoint_and_parsers(tmp_path: Path) -> None:
     assert tx_pts[2]["volume"] == 150.0
     assert tx_pts[2]["prev_close"] == 11.18
 
+    # STAR Market (688xxx): Tencent reports cum_vol in SHARES rather than LOTS;
+    # parser must auto-calibrate VWAP avg_price and normalize volume to LOTS, and skip >15:00 fixed-price ticks.
+    star_pts = parse_tx_intraday_days(
+        [
+            {
+                "date": "20261204",
+                "prec": "16.76",
+                "data": [
+                    "0930 15.85 30034 476039.00",
+                    "0931 15.73 131657 2080928.00",
+                    "1505 16.09 150000 2376000.00",
+                ],
+            }
+        ]
+    )
+    assert len(star_pts) == 2
+    assert 15.8 <= star_pts[0]["avg_price"] <= 15.9
+    assert 15.7 <= star_pts[1]["avg_price"] <= 15.9
+    assert star_pts[0]["volume"] == 300.34
+    assert star_pts[1]["volume"] == 1016.23
+
     em5 = parse_em_5m_rows(
         [
             "2026-12-03 15:00,11.15,11.18,11.19,11.14,2000,2236000.00",

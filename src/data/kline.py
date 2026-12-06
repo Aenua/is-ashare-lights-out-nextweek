@@ -380,6 +380,7 @@ def parse_tx_intraday_days(raw_days: list[dict[str, Any]]) -> list[dict[str, Any
 
         prev_cum_vol = 0.0
         prev_cum_amt = 0.0
+        vol_divisor: float | None = None  # 100.0 if Tencent reports LOTS, 1.0 if SHARES (e.g. STAR 688xxx)
         for row in day_obj.get("data") or []:
             if not isinstance(row, str):
                 continue
@@ -388,8 +389,8 @@ def parse_tx_intraday_days(raw_days: list[dict[str, Any]]) -> list[dict[str, Any
                 continue
             hhmm = parts[0].strip()
             if len(hhmm) == 4 and hhmm.isdigit():
-                # Keep standard trading minutes 09:30~15:00
-                if hhmm < "0930":
+                # Keep standard continuous-auction trading minutes 09:30~15:00
+                if hhmm < "0930" or hhmm > "1500":
                     continue
                 time_str = f"{hhmm[:2]}:{hhmm[2:]}"
             else:
@@ -402,11 +403,17 @@ def parse_tx_intraday_days(raw_days: list[dict[str, Any]]) -> list[dict[str, Any
                 continue
             if price <= 0:
                 continue
+            if vol_divisor is None and cum_vol > 0 and cum_amt > 0:
+                raw_ratio = cum_amt / cum_vol
+                vol_divisor = 1.0 if abs(raw_ratio - price) < abs((raw_ratio / 100.0) - price) else 100.0
             bar_vol = max(0.0, cum_vol - prev_cum_vol)
             bar_amt = max(0.0, cum_amt - prev_cum_amt)
             prev_cum_vol = cum_vol
             prev_cum_amt = cum_amt
-            avg_price = (cum_amt / (cum_vol * 100.0)) if cum_vol > 0 and cum_amt > 0 else price
+            div = vol_divisor if vol_divisor is not None else 100.0
+            avg_price = (cum_amt / (cum_vol * div)) if cum_vol > 0 and cum_amt > 0 else price
+            # Normalize bar volume to LOTS (手) so 1m and 5m bars share one consistent unit
+            bar_vol_lots = (bar_vol / 100.0) if div == 1.0 else bar_vol
             points.append(
                 {
                     "datetime": f"{date_str} {time_str}",
@@ -414,7 +421,7 @@ def parse_tx_intraday_days(raw_days: list[dict[str, Any]]) -> list[dict[str, Any
                     "time": time_str,
                     "price": price,
                     "avg_price": round(avg_price, 3),
-                    "volume": round(bar_vol, 2),
+                    "volume": round(bar_vol_lots, 2),
                     "amount": round(bar_amt, 2),
                     "prev_close": round(prec if prec > 0 else price, 3),
                 }
@@ -450,7 +457,9 @@ def _attach_daily_vwap_and_prev_close(
         cum_amt_by_date[d] += amt
         if pt.get("avg_price") is None:
             if cum_vol_by_date[d] > 0 and cum_amt_by_date[d] > 0:
-                pt["avg_price"] = round(cum_amt_by_date[d] / (cum_vol_by_date[d] * 100.0), 3)
+                raw_vwap = cum_amt_by_date[d] / cum_vol_by_date[d]
+                div = 1.0 if abs(raw_vwap - price) < abs((raw_vwap / 100.0) - price) else 100.0
+                pt["avg_price"] = round(raw_vwap / div, 3)
             else:
                 pt["avg_price"] = round(price, 3)
         pt["amount"] = round(amt, 2)
