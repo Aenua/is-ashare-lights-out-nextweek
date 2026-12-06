@@ -34,8 +34,7 @@ CREATE TABLE IF NOT EXISTS trades (
     amount REAL NOT NULL DEFAULT 0,
     fee REAL NOT NULL DEFAULT 0,
     note TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL,
-    FOREIGN KEY (symbol) REFERENCES watchlist(symbol) ON DELETE CASCADE
+    created_at TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_trades_symbol_date ON trades(symbol, trade_date, id);
@@ -65,8 +64,7 @@ CREATE TABLE IF NOT EXISTS predictions (
     resistance_price REAL,
     invalidation_triggers_json TEXT NOT NULL DEFAULT '[]',
     token_usage_json TEXT NOT NULL DEFAULT '{}',
-    created_at TEXT NOT NULL,
-    FOREIGN KEY (symbol) REFERENCES watchlist(symbol) ON DELETE CASCADE
+    created_at TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_predictions_symbol_week ON predictions(symbol, week_label, version);
@@ -129,6 +127,24 @@ CREATE TABLE IF NOT EXISTS data_cache (
     fetched_at TEXT NOT NULL,
     expires_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS debate_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    symbol TEXT NOT NULL,
+    stock_name TEXT NOT NULL DEFAULT '',
+    custom_focus TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'RUNNING',
+    current_step TEXT NOT NULL DEFAULT '',
+    progress_pct INTEGER NOT NULL DEFAULT 0,
+    prediction_id INTEGER,
+    error_message TEXT NOT NULL DEFAULT '',
+    error_traceback TEXT NOT NULL DEFAULT '',
+    logs_json TEXT NOT NULL DEFAULT '[]',
+    started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_debate_runs_symbol_id ON debate_runs(symbol, id DESC);
 """
 
 
@@ -166,6 +182,100 @@ class Database:
                     "INSERT OR IGNORE INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)",
                     (key, default_val, ts),
                 )
+            # Upgrade retired default model ID to gemini-4-carbon automatically
+            conn.execute(
+                "UPDATE app_settings SET value = 'gemini-4-carbon', updated_at = ? WHERE key = 'gemini_model' AND value = 'gemini-2.5-pro'",
+                (ts,),
+            )
+        self._migrate_decouple_watchlist_fk()
+
+    def _migrate_decouple_watchlist_fk(self) -> None:
+        """Preserve local trades & prediction history when removing a stock from watchlist."""
+        conn = sqlite3.connect(str(self.db_path), isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        try:
+            trades_row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='trades'"
+            ).fetchone()
+            preds_row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='predictions'"
+            ).fetchone()
+            need_trades = "REFERENCES watchlist" in str(trades_row["sql"] if trades_row else "")
+            need_preds = "REFERENCES watchlist" in str(preds_row["sql"] if preds_row else "")
+            if not need_trades and not need_preds:
+                return
+
+            conn.execute("PRAGMA foreign_keys = OFF;")
+            conn.execute("BEGIN IMMEDIATE;")
+            if need_trades:
+                conn.execute(
+                    """
+                    CREATE TABLE trades_new (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        symbol TEXT NOT NULL,
+                        trade_type TEXT NOT NULL CHECK (trade_type IN ('INIT', 'BUY', 'SELL', 'DIVIDEND', 'BONUS')),
+                        trade_date TEXT NOT NULL,
+                        shares REAL NOT NULL DEFAULT 0,
+                        price REAL NOT NULL DEFAULT 0,
+                        amount REAL NOT NULL DEFAULT 0,
+                        fee REAL NOT NULL DEFAULT 0,
+                        note TEXT NOT NULL DEFAULT '',
+                        created_at TEXT NOT NULL
+                    )
+                    """
+                )
+                conn.execute("INSERT INTO trades_new SELECT * FROM trades")
+                conn.execute("DROP TABLE trades")
+                conn.execute("ALTER TABLE trades_new RENAME TO trades")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_trades_symbol_date ON trades(symbol, trade_date, id)")
+
+            if need_preds:
+                conn.execute(
+                    """
+                    CREATE TABLE predictions_new (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        symbol TEXT NOT NULL,
+                        week_label TEXT NOT NULL,
+                        version INTEGER NOT NULL DEFAULT 1,
+                        parent_id INTEGER,
+                        status TEXT NOT NULL DEFAULT 'COMPLETED',
+                        model_config_json TEXT NOT NULL DEFAULT '{}',
+                        data_packet_json TEXT NOT NULL DEFAULT '{}',
+                        bull_r1_json TEXT NOT NULL DEFAULT '{}',
+                        bear_r1_json TEXT NOT NULL DEFAULT '{}',
+                        judge_r1_json TEXT NOT NULL DEFAULT '{}',
+                        bull_r2_json TEXT NOT NULL DEFAULT '{}',
+                        bear_r2_json TEXT NOT NULL DEFAULT '{}',
+                        judge_r2_json TEXT NOT NULL DEFAULT '{}',
+                        position_advice_json TEXT NOT NULL DEFAULT '{}',
+                        lights_rating TEXT NOT NULL DEFAULT '',
+                        expected_direction TEXT NOT NULL DEFAULT '',
+                        expected_low_pct REAL,
+                        expected_high_pct REAL,
+                        confidence INTEGER,
+                        support_price REAL,
+                        resistance_price REAL,
+                        invalidation_triggers_json TEXT NOT NULL DEFAULT '[]',
+                        token_usage_json TEXT NOT NULL DEFAULT '{}',
+                        created_at TEXT NOT NULL
+                    )
+                    """
+                )
+                conn.execute("INSERT INTO predictions_new SELECT * FROM predictions")
+                conn.execute("DROP TABLE predictions")
+                conn.execute("ALTER TABLE predictions_new RENAME TO predictions")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_predictions_symbol_week ON predictions(symbol, week_label, version)")
+
+            conn.execute("COMMIT;")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK;")
+            except Exception:
+                pass
+            raise
+        finally:
+            conn.execute("PRAGMA foreign_keys = ON;")
+            conn.close()
 
     def get_all_settings(self) -> dict[str, str]:
         with self.connect() as conn:

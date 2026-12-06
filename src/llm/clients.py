@@ -6,6 +6,7 @@ direct domestic A-share / DeepSeek / Bocha HTTP calls.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -15,6 +16,59 @@ from typing import Any
 import httpx
 
 logger = logging.getLogger(__name__)
+
+_RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504}
+
+
+def _format_exc(exc: Exception) -> str:
+    msg = str(exc).strip()
+    return f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
+
+
+async def _post_with_retry(
+    url: str,
+    *,
+    client_kwargs: dict[str, Any],
+    headers: dict[str, str] | None = None,
+    params: dict[str, Any] | None = None,
+    json_body: dict[str, Any],
+    provider_label: str,
+    max_attempts: int = 3,
+) -> httpx.Response:
+    last_err: Exception | None = None
+    for attempt in range(1, max_attempts + 1):
+        try:
+            async with httpx.AsyncClient(**client_kwargs) as client:
+                resp = await client.post(url, headers=headers, params=params, json=json_body)
+            if resp.status_code in _RETRYABLE_STATUS_CODES and attempt < max_attempts:
+                wait_s = (5.0 * attempt) if resp.status_code == 429 else (2.0 * attempt)
+                logger.warning(
+                    "%s returned HTTP %s (attempt %d/%d), retrying in %.1fs...",
+                    provider_label,
+                    resp.status_code,
+                    attempt,
+                    max_attempts,
+                    wait_s,
+                )
+                await asyncio.sleep(wait_s)
+                continue
+            return resp
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            last_err = exc
+            if attempt < max_attempts:
+                wait_s = 2.5 * attempt
+                logger.warning(
+                    "%s transport error %s (attempt %d/%d), retrying in %.1fs...",
+                    provider_label,
+                    _format_exc(exc),
+                    attempt,
+                    max_attempts,
+                    wait_s,
+                )
+                await asyncio.sleep(wait_s)
+                continue
+            raise RuntimeError(f"{provider_label} 网络/超时错误（已重试 {max_attempts} 次）: {_format_exc(exc)}") from exc
+    raise RuntimeError(f"{provider_label} 请求失败: {_format_exc(last_err) if last_err else 'unknown'}")
 
 
 @dataclass
@@ -29,39 +83,57 @@ class LLMResponse:
 
 
 def extract_json_object(text: str) -> dict[str, Any]:
-    """Robustly extract a JSON object from LLM text (handles markdown code fences)."""
+    """Robustly extract a JSON object from LLM text (handles fences, <think>, and <ds_safety>)."""
     raw = (text or "").strip()
     if not raw:
         raise ValueError("模型返回为空，无法解析 JSON")
 
-    # 1. Direct parse
-    try:
-        parsed = json.loads(raw)
-        if isinstance(parsed, dict):
-            return parsed
-    except json.JSONDecodeError:
-        pass
+    # Strip DeepSeek safety annotations and reasoning <think> blocks if present
+    raw = re.sub(r"<ds_safety>[\s\S]*$", "", raw, flags=re.IGNORECASE).strip()
+    raw = re.sub(r"<think>[\s\S]*?</think>", "", raw, flags=re.IGNORECASE).strip()
+    if not raw:
+        raise ValueError("模型返回仅包含安全/思考标签，无法解析 JSON")
 
-    # 2. Markdown ```json ... ``` block
-    fenced = re.findall(r"```(?:json)?\s*([\s\S]*?)```", raw, flags=re.IGNORECASE)
-    for block in fenced:
+    def _try_loads(candidate: str) -> dict[str, Any] | None:
+        s = candidate.strip()
+        if not s:
+            return None
         try:
-            parsed = json.loads(block.strip())
+            parsed = json.loads(s)
             if isinstance(parsed, dict):
                 return parsed
         except json.JSONDecodeError:
-            continue
+            pass
+        # Fallback: remove trailing commas before } or ]
+        cleaned = re.sub(r",\s*([}\]])", r"\1", s)
+        if cleaned != s:
+            try:
+                parsed = json.loads(cleaned)
+                if isinstance(parsed, dict):
+                    return parsed
+            except json.JSONDecodeError:
+                pass
+        return None
+
+    # 1. Direct parse
+    direct = _try_loads(raw)
+    if direct is not None:
+        return direct
+
+    # 2. Markdown ```json ... ``` block (prefer last fenced block if multiple)
+    fenced = re.findall(r"```(?:json)?\s*([\s\S]*?)```", raw, flags=re.IGNORECASE)
+    for block in reversed(fenced):
+        res = _try_loads(block)
+        if res is not None:
+            return res
 
     # 3. Outer-most { ... }
     first = raw.find("{")
     last = raw.rfind("}")
     if first != -1 and last > first:
-        try:
-            parsed = json.loads(raw[first : last + 1])
-            if isinstance(parsed, dict):
-                return parsed
-        except json.JSONDecodeError:
-            pass
+        res = _try_loads(raw[first : last + 1])
+        if res is not None:
+            return res
 
     raise ValueError(f"无法从模型输出中提取有效 JSON 对象：{raw[:240]}")
 
@@ -101,11 +173,17 @@ class DeepSeekClient:
         if json_mode:
             body["response_format"] = {"type": "json_object"}
 
-        async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
-            resp = await client.post(url, headers=headers, json=body)
-            if resp.status_code >= 400:
-                raise RuntimeError(f"DeepSeek API 错误 ({resp.status_code}): {resp.text[:300]}")
-            data = resp.json()
+        resp = await _post_with_retry(
+            url,
+            client_kwargs={"timeout": timeout, "trust_env": False},
+            headers=headers,
+            json_body=body,
+            provider_label="DeepSeek API",
+            max_attempts=3,
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"DeepSeek API 错误 ({resp.status_code}): {resp.text[:300]}")
+        data = resp.json()
 
         choices = data.get("choices") or []
         text = ((choices[0].get("message") or {}).get("content") or "") if choices else ""
@@ -128,12 +206,12 @@ class GeminiClient:
     def __init__(
         self,
         api_key: str,
-        model: str = "gemini-2.5-pro",
+        model: str = "gemini-4-carbon",
         proxy: str = "",
         enable_search: bool = True,
     ) -> None:
         self.api_key = (api_key or "").strip()
-        self.model = (model or "gemini-2.5-pro").strip()
+        self.model = (model or "gemini-4-carbon").strip()
         self.proxy = (proxy or "").strip()
         self.enable_search = enable_search
 
@@ -168,11 +246,17 @@ class GeminiClient:
         elif json_mode:
             body["generationConfig"]["responseMimeType"] = "application/json"
 
-        async with httpx.AsyncClient(**self._client_kwargs(timeout)) as client:
-            resp = await client.post(url, params={"key": self.api_key}, json=body)
-            if resp.status_code >= 400:
-                raise RuntimeError(f"Gemini API 错误 ({resp.status_code}): {resp.text[:360]}")
-            data = resp.json()
+        resp = await _post_with_retry(
+            url,
+            client_kwargs=self._client_kwargs(timeout),
+            params={"key": self.api_key},
+            json_body=body,
+            provider_label="Gemini API",
+            max_attempts=3,
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Gemini API 错误 ({resp.status_code}): {resp.text[:360]}")
+        data = resp.json()
 
         candidates = data.get("candidates") or []
         if not candidates:
@@ -180,7 +264,11 @@ class GeminiClient:
 
         cand = candidates[0]
         parts = ((cand.get("content") or {}).get("parts")) or []
-        text = "\n".join(str(p.get("text") or "") for p in parts if "text" in p).strip()
+        # Filter out Gemini thinking-model internal `thought: true` parts so JSON parsing stays clean
+        answer_parts = [p for p in parts if "text" in p and not p.get("thought")]
+        if not answer_parts:
+            answer_parts = [p for p in parts if "text" in p]
+        text = "\n".join(str(p.get("text") or "") for p in answer_parts).strip()
 
         # Extract real web grounding citations if Google Search was used
         grounding_sources: list[dict[str, str]] = []
@@ -210,8 +298,74 @@ class GeminiClient:
         )
 
 
+class OpenAICompatReasoningClient:
+    """Async OpenAI-compatible reasoning client (GPT / Claude proxy / DeepSeek-R1 / Qwen / etc.)."""
+
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str = "https://api.openai.com/v1",
+        model: str = "gpt-4o",
+    ) -> None:
+        self.api_key = (api_key or "").strip()
+        self.base_url = (base_url or "https://api.openai.com/v1").rstrip("/")
+        self.model = (model or "gpt-4o").strip()
+
+    async def generate(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.35,
+        use_google_search: bool = False,
+        json_mode: bool = False,
+        timeout: float = 150.0,
+    ) -> LLMResponse:
+        if not self.api_key:
+            raise ValueError("尚未配置推理模型 API Key，请前往「模型和费用」填写。")
+
+        url = f"{self.base_url}/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        body: dict[str, Any] = {
+            "model": self.model,
+            "temperature": temperature,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+        if json_mode:
+            body["response_format"] = {"type": "json_object"}
+
+        resp = await _post_with_retry(
+            url,
+            client_kwargs={"timeout": timeout, "trust_env": True},
+            headers=headers,
+            json_body=body,
+            provider_label="推理模型 API",
+            max_attempts=3,
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"推理模型 API 错误 ({resp.status_code}): {resp.text[:360]}")
+        data = resp.json()
+
+        choices = data.get("choices") or []
+        text = ((choices[0].get("message") or {}).get("content") or "") if choices else ""
+        usage = data.get("usage") or {}
+        return LLMResponse(
+            text=str(text).strip(),
+            provider="openai_compat",
+            model=self.model,
+            prompt_tokens=int(usage.get("prompt_tokens") or 0),
+            completion_tokens=int(usage.get("completion_tokens") or 0),
+            total_tokens=int(usage.get("total_tokens") or 0),
+        )
+
+
 class BochaSearchClient:
-    """Optional Chinese web search booster via Bocha AI (open.bochaai.com)."""
+    """Chinese web search via Bocha AI (open.bochaai.com)."""
 
     API_URL = "https://api.bochaai.com/v1/web-search"
 
@@ -256,17 +410,121 @@ class BochaSearchClient:
             return []
 
 
-def build_clients_from_settings(settings: dict[str, str]) -> tuple[GeminiClient, DeepSeekClient, BochaSearchClient]:
-    gemini = GeminiClient(
-        api_key=settings.get("gemini_api_key", ""),
-        model=settings.get("gemini_model", "gemini-2.5-pro"),
-        proxy=settings.get("gemini_proxy", ""),
-        enable_search=str(settings.get("gemini_enable_search", "true")).lower() == "true",
-    )
-    deepseek = DeepSeekClient(
+class TavilySearchClient:
+    """Web search client for Tavily AI Search (api.tavily.com)."""
+
+    API_URL = "https://api.tavily.com/search"
+
+    def __init__(self, api_key: str = "") -> None:
+        self.api_key = (api_key or "").strip()
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.api_key)
+
+    async def search(self, query: str, count: int = 6, freshness: str = "oneWeek", timeout: float = 12.0) -> list[dict[str, str]]:
+        if not self.enabled:
+            return []
+        body = {
+            "api_key": self.api_key,
+            "query": query,
+            "max_results": count,
+            "search_depth": "basic",
+        }
+        try:
+            async with httpx.AsyncClient(timeout=timeout, trust_env=True) as client:
+                resp = await client.post(self.API_URL, json=body)
+                resp.raise_for_status()
+                data = resp.json()
+            rows = data.get("results") or []
+            return [
+                {
+                    "title": str(r.get("title") or "").strip(),
+                    "snippet": str(r.get("content") or "").strip()[:260],
+                    "url": str(r.get("url") or "").strip(),
+                    "date": str(r.get("published_date") or "")[:10],
+                    "site": "",
+                }
+                for r in rows[:count]
+            ]
+        except Exception as exc:
+            logger.warning("Tavily search failed for %r: %s", query, exc)
+            return []
+
+
+class SerperSearchClient:
+    """Web search client for Serper Google Search API (google.serper.dev)."""
+
+    API_URL = "https://google.serper.dev/search"
+
+    def __init__(self, api_key: str = "") -> None:
+        self.api_key = (api_key or "").strip()
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.api_key)
+
+    async def search(self, query: str, count: int = 6, freshness: str = "oneWeek", timeout: float = 12.0) -> list[dict[str, str]]:
+        if not self.enabled:
+            return []
+        headers = {
+            "X-API-KEY": self.api_key,
+            "Content-Type": "application/json",
+        }
+        body = {"q": query, "num": count, "hl": "zh-cn"}
+        try:
+            async with httpx.AsyncClient(timeout=timeout, trust_env=True) as client:
+                resp = await client.post(self.API_URL, headers=headers, json=body)
+                resp.raise_for_status()
+                data = resp.json()
+            rows = data.get("organic") or []
+            return [
+                {
+                    "title": str(r.get("title") or "").strip(),
+                    "snippet": str(r.get("snippet") or "").strip()[:260],
+                    "url": str(r.get("link") or "").strip(),
+                    "date": str(r.get("date") or "")[:10],
+                    "site": "",
+                }
+                for r in rows[:count]
+            ]
+        except Exception as exc:
+            logger.warning("Serper search failed for %r: %s", query, exc)
+            return []
+
+
+def build_clients_from_settings(
+    settings: dict[str, str],
+) -> tuple[GeminiClient | OpenAICompatReasoningClient, DeepSeekClient, BochaSearchClient | TavilySearchClient | SerperSearchClient]:
+    reasoning_provider = (settings.get("reasoning_provider") or "gemini").strip().lower()
+    if reasoning_provider == "openai_compat":
+        reasoning_client: GeminiClient | OpenAICompatReasoningClient = OpenAICompatReasoningClient(
+            api_key=settings.get("reasoning_api_key", ""),
+            base_url=settings.get("reasoning_base_url", "https://api.openai.com/v1"),
+            model=settings.get("reasoning_model", "gpt-4o"),
+        )
+    else:
+        reasoning_client = GeminiClient(
+            api_key=settings.get("gemini_api_key", ""),
+            model=settings.get("gemini_model", "gemini-4-carbon"),
+            proxy=settings.get("gemini_proxy", ""),
+            enable_search=str(settings.get("gemini_enable_search", "true")).lower() == "true",
+        )
+
+    cleaning_client = DeepSeekClient(
         api_key=settings.get("deepseek_api_key", ""),
         base_url=settings.get("deepseek_base_url", "https://api.deepseek.com/v1"),
         model=settings.get("deepseek_model", "deepseek-chat"),
     )
-    bocha = BochaSearchClient(api_key=settings.get("bocha_api_key", ""))
-    return gemini, deepseek, bocha
+
+    search_provider = (settings.get("search_provider") or "bocha").strip().lower()
+    if search_provider == "tavily":
+        search_client: BochaSearchClient | TavilySearchClient | SerperSearchClient = TavilySearchClient(
+            api_key=settings.get("search_api_key", "")
+        )
+    elif search_provider == "serper":
+        search_client = SerperSearchClient(api_key=settings.get("search_api_key", ""))
+    else:
+        search_client = BochaSearchClient(api_key=settings.get("bocha_api_key", ""))
+
+    return reasoning_client, cleaning_client, search_client

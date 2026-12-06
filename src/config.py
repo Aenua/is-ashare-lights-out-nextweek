@@ -17,19 +17,28 @@ load_dotenv(PROJECT_ROOT / ".env", override=False)
 
 SECRET_SETTING_KEYS = {
     "gemini_api_key",
+    "reasoning_api_key",
     "deepseek_api_key",
     "bocha_api_key",
+    "search_api_key",
 }
 
 DEFAULT_SETTINGS: dict[str, str] = {
+    "reasoning_provider": os.getenv("REASONING_PROVIDER", "gemini"),
     "gemini_api_key": os.getenv("GEMINI_API_KEY", ""),
-    "gemini_model": os.getenv("GEMINI_MODEL", "gemini-2.5-pro"),
+    "gemini_model": os.getenv("GEMINI_MODEL", "gemini-4-carbon"),
     "gemini_proxy": os.getenv("GEMINI_PROXY", ""),
     "gemini_enable_search": os.getenv("GEMINI_ENABLE_SEARCH", "true"),
+    "reasoning_api_key": os.getenv("REASONING_API_KEY", ""),
+    "reasoning_base_url": os.getenv("REASONING_BASE_URL", "https://api.openai.com/v1"),
+    "reasoning_model": os.getenv("REASONING_MODEL", "gpt-4o"),
+    "cleaning_provider": os.getenv("CLEANING_PROVIDER", "deepseek"),
     "deepseek_api_key": os.getenv("DEEPSEEK_API_KEY", ""),
     "deepseek_base_url": os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"),
     "deepseek_model": os.getenv("DEEPSEEK_MODEL", "deepseek-chat"),
+    "search_provider": os.getenv("SEARCH_PROVIDER", "bocha"),
     "bocha_api_key": os.getenv("BOCHA_API_KEY", ""),
+    "search_api_key": os.getenv("SEARCH_API_KEY", ""),
     "default_commission_rate": os.getenv("DEFAULT_COMMISSION_RATE", "0.00025"),
     "min_commission": os.getenv("MIN_COMMISSION", "5.0"),
     "stamp_duty_rate": os.getenv("STAMP_DUTY_RATE", "0.0005"),

@@ -26,10 +26,11 @@ def format_evidence_text(packet: dict[str, Any], extra_web_items: list[dict[str,
         lines.append(f"[{ev['id']}] [{ev['category']}]{dt} {ev['text']} (来源:{ev['source']})")
 
     if extra_web_items:
-        lines.append("\n【补充中文联网检索摘录】")
+        lines.append("\n【补充中文联网检索摘录（已去重）】")
         for idx, item in enumerate(extra_web_items, start=1):
+            dim = f"[{item['dim_label']}] " if item.get("dim_label") else ""
             lines.append(
-                f"[WEB{idx}] ({item.get('date','')}) {item.get('title','')} — {item.get('snippet','')} "
+                f"[WEB{idx}] {dim}({item.get('date','')}) {item.get('title','')} — {item.get('snippet','')} "
                 f"(来源:{item.get('site','')}, URL:{item.get('url','')})"
             )
     return "\n".join(lines)
@@ -182,6 +183,7 @@ def build_round2_rebuttal_prompts(
     opp_r1: dict[str, Any],
     judge_r1: dict[str, Any],
     week_label: str,
+    followup_web_items: list[dict[str, str]] | None = None,
 ) -> tuple[str, str]:
     is_bull = role == "bull"
     role_cn = "多方研究员（Bull）" if is_bull else "空方风控官（Bear）"
@@ -192,7 +194,7 @@ def build_round2_rebuttal_prompts(
 你已看到{opp_cn}的第1轮材料和裁判的《争议焦点与质证清单》。
 要求：
 1. 逐条正面回应裁判给你的质证问题，不得回避。
-2. 精准反驳{opp_cn}最有杀伤力的 2~3 个论点（指出其时间错配、已被股价计价、或数据瑕疵）。
+2. 精准反驳{opp_cn}最有杀伤力的 2~3 个论点（指出其时间错配、已被股价计价、或数据瑕疵），充分利用第2轮新追搜到的核查资料。
 3. 保持专业诚实：如果{opp_cn}某个论点确实有硬证据支撑，可以承认其风险/支撑并在修正后的论点中说明为什么己方主线仍占优（或诚实下调己方信心分）。
 {SAFETY_RULE}
 严格输出 JSON 对象：
@@ -208,12 +210,19 @@ def build_round2_rebuttal_prompts(
   "closing_statement": "终局总结陈述（80字内，聚焦未来5个交易日）"
 }}"""
 
+    followup_txt = ""
+    if followup_web_items:
+        followup_txt = "\n\n【第2轮针对裁判争议焦点的追加查证资料】\n" + "\n".join(
+            f"- [追证{i}] [{x.get('dim_label','争议核查')}] ({x.get('date','')}) {x.get('title','')}: {x.get('snippet','')} [{x.get('url','')}]"
+            for i, x in enumerate(followup_web_items, start=1)
+        )
+
     user = (
         f"【事实资料包】\n{json.dumps(fact_sheet, ensure_ascii=False)}\n\n"
         f"【己方第1轮材料】\n{json.dumps(own_r1, ensure_ascii=False)}\n\n"
         f"【{opp_cn}第1轮材料】\n{json.dumps(opp_r1, ensure_ascii=False)}\n\n"
         f"【裁判第1轮争议焦点】\n{json.dumps(judge_r1.get('key_disputes', []), ensure_ascii=False)}\n"
-        f"【裁判向你提出的必答题】\n{json.dumps(my_questions, ensure_ascii=False)}"
+        f"【裁判向你提出的必答题】\n{json.dumps(my_questions, ensure_ascii=False)}{followup_txt}"
     )
     return system, user
 
@@ -227,6 +236,7 @@ def build_judge_r2_verdict_prompts(
     bull_r2: dict[str, Any],
     bear_r2: dict[str, Any],
     week_label: str,
+    followup_web_items: list[dict[str, str]] | None = None,
 ) -> tuple[str, str]:
     last_price = (packet.get("quote") or {}).get("price") or (packet.get("technicals") or {}).get("last_close")
     system = f"""你是【独立投研裁判（Judge）】，现在对 {packet['name']}({packet['symbol']}) 未来一周（{week_label}，5个交易日）下达【最终盲测裁决】。
@@ -254,11 +264,18 @@ def build_judge_r2_verdict_prompts(
   "key_watch_dates": ["下周需要重点盯盘的时间节点或事件，没有则写空数组"]
 }}"""
 
+    followup_txt = ""
+    if followup_web_items:
+        followup_txt = "\n\n【第2轮针对争议焦点的追加核查证据】\n" + "\n".join(
+            f"- [追证{i}] [{x.get('dim_label','争议核查')}] ({x.get('date','')}) {x.get('title','')}: {x.get('snippet','')} [{x.get('url','')}]"
+            for i, x in enumerate(followup_web_items, start=1)
+        )
+
     user = (
         f"【事实资料包】\n{json.dumps(fact_sheet, ensure_ascii=False)}\n\n"
         f"【第1轮：多方】\n{json.dumps(bull_r1, ensure_ascii=False)}\n\n"
         f"【第1轮：空方】\n{json.dumps(bear_r1, ensure_ascii=False)}\n\n"
-        f"【第1轮：裁判质证】\n{json.dumps(judge_r1, ensure_ascii=False)}\n\n"
+        f"【第1轮：裁判质证】\n{json.dumps(judge_r1, ensure_ascii=False)}{followup_txt}\n\n"
         f"【第2轮：多方反击】\n{json.dumps(bull_r2, ensure_ascii=False)}\n\n"
         f"【第2轮：空方反击】\n{json.dumps(bear_r2, ensure_ascii=False)}"
     )

@@ -85,11 +85,21 @@ def test_watchlist_and_trades_lifecycle(tmp_path: Path) -> None:
     assert hist.status_code == 200
     assert len(hist.json()["trades"]) == 3
 
-    # Delete stock cascades trades
+    # Removing stock from watchlist MUST preserve local trades & prediction history
     del_res = client.delete("/api/watchlist/600519")
     assert del_res.status_code == 200
     wl = client.get("/api/watchlist?refresh_quotes=false").json()
     assert wl["summary"]["stock_count"] == 0
+
+    preserved = client.get("/api/trades/600519")
+    assert preserved.status_code == 200
+    assert len(preserved.json()["trades"]) == 3
+
+    # Re-adding stock restores full existing position automatically
+    readd = client.post("/api/watchlist", json={"symbol": "600519", "name": "贵州茅台"})
+    assert readd.status_code == 201
+    wl2 = client.get("/api/watchlist?refresh_quotes=false").json()
+    assert wl2["items"][0]["position"]["shares"] == 100.0
 
 
 def test_settings_masking_and_preservation(tmp_path: Path) -> None:
@@ -125,3 +135,226 @@ def test_settings_masking_and_preservation(tmp_path: Path) -> None:
     raw = client.app.state.db.get_all_settings()
     assert raw["gemini_api_key"] == "AIzaSySecretKey1234567890"
     assert raw["gemini_model"] == "gemini-4-carbon"
+
+
+def test_kline_endpoint_validation(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+
+    for period in ("day", "week", "month"):
+        for adjust in ("qfq", "hfq", "none"):
+            r = client.get(f"/api/stocks/002414/kline?period={period}&adjust={adjust}&count=1200")
+            assert r.status_code == 200
+            body = r.json()
+            assert body["symbol"] == "002414"
+            assert body["period"] == period
+            assert body["adjust"] == adjust
+            assert isinstance(body["bars"], list)
+
+    assert client.get("/api/stocks/002414/kline?period=invalid").status_code == 400
+    assert client.get("/api/stocks/002414/kline?adjust=bad").status_code == 400
+
+
+def test_kline_turnover_parsing_and_enrichment() -> None:
+    from src.data.kline import enrich_bars_turnover, parse_em_kline_rows
+
+    rows = ["2026-12-04,11.07,10.73,11.15,10.71,727500,790000000.0,3.93,-4.03,-0.45,1.72"]
+    parsed = parse_em_kline_rows(rows)
+    assert len(parsed) == 1
+    assert parsed[0]["turnover_pct"] == 1.72
+    assert parsed[0]["change_pct"] == -4.03
+
+    fallback_bars = [{"date": "2026-12-04", "open": 10.0, "close": 10.0, "high": 10.5, "low": 9.8, "volume": 100000.0}]
+    enrich_bars_turnover(fallback_bars, circ_mv_yi=100.0, ref_price=10.0)
+    # 100,000 lots = 10,000,000 shares; circ_shares = 100e8 / 10 = 1e9 => 1.00%
+    assert fallback_bars[0]["turnover_pct"] == 1.0
+
+
+def test_intraday_endpoint_and_parsers(tmp_path: Path) -> None:
+    from src.data.kline import parse_em_5m_rows, parse_em_trends_rows, parse_sina_5m_rows, parse_tx_intraday_days
+
+    client = _make_client(tmp_path)
+    r = client.get("/api/stocks/002414/intraday?days=20")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["symbol"] == "002414"
+    assert isinstance(body["points_1m"], list)
+    assert isinstance(body["points_5m"], list)
+    assert client.get("/api/stocks/002414/intraday?days=35").status_code == 422
+
+    em_pts = parse_em_trends_rows(
+        [
+            "2026-12-03 15:00,11.15,11.18,11.19,11.14,2000,2236000.00,11.050",
+            "2026-12-04 09:30,0.00,11.07,11.07,11.07,7775,8606925.00,11.070",
+            "2026-12-04 15:00,10.74,10.73,10.74,10.73,5300,5686900.00,10.906",
+        ],
+        latest_pre_close=11.18,
+    )
+    assert len(em_pts) == 3
+    assert em_pts[1]["prev_close"] == 11.18
+    assert em_pts[2]["avg_price"] == 10.906
+
+    tx_pts = parse_tx_intraday_days(
+        [
+            {"date": "20261204", "prec": "11.18", "data": ["0930 11.07 100 110700.00", "0931 11.10 250 277200.00"]},
+            {"date": "20261203", "prec": "10.70", "data": ["0930 10.80 50 54000.00"]},
+        ]
+    )
+    assert len(tx_pts) == 3
+    assert tx_pts[0]["date"] == "2026-12-03"
+    assert tx_pts[1]["date"] == "2026-12-04"
+    assert tx_pts[2]["volume"] == 150.0
+    assert tx_pts[2]["prev_close"] == 11.18
+
+    em5 = parse_em_5m_rows(
+        [
+            "2026-12-03 15:00,11.15,11.18,11.19,11.14,2000,2236000.00",
+            "2026-12-04 09:35,11.07,11.00,11.10,10.98,1000,1100000.00",
+            "2026-12-04 09:40,11.00,11.20,11.22,10.99,1000,1120000.00",
+        ],
+        max_days=20,
+    )
+    assert len(em5) == 3
+    assert em5[1]["prev_close"] == 11.18
+    assert em5[2]["avg_price"] == 11.1  # (1100000 + 1120000) / (2000 * 100)
+
+    sina5 = parse_sina_5m_rows(
+        [
+            {"day": "2026-12-03 15:00:00", "open": "11.15", "high": "11.19", "low": "11.14", "close": "11.18", "volume": "200000"},
+            {"day": "2026-12-04 09:35:00", "open": "11.07", "high": "11.10", "low": "10.98", "close": "11.00", "volume": "100000"},
+        ],
+        max_days=20,
+    )
+    assert len(sina5) == 2
+    assert sina5[1]["volume"] == 1000.0
+    assert sina5[1]["prev_close"] == 11.18
+
+
+def test_multi_provider_client_factory() -> None:
+    from src.llm.clients import (
+        BochaSearchClient,
+        GeminiClient,
+        OpenAICompatReasoningClient,
+        SerperSearchClient,
+        TavilySearchClient,
+        build_clients_from_settings,
+    )
+
+    r1, _, s1 = build_clients_from_settings({"reasoning_provider": "gemini", "gemini_model": "gemini-4-neon", "search_provider": "bocha"})
+    assert isinstance(r1, GeminiClient)
+    assert r1.model == "gemini-4-neon"
+    assert isinstance(s1, BochaSearchClient)
+
+    r2, _, s2 = build_clients_from_settings(
+        {
+            "reasoning_provider": "openai_compat",
+            "reasoning_api_key": "sk-test",
+            "reasoning_model": "gpt-4o",
+            "search_provider": "tavily",
+            "search_api_key": "tvly-test",
+        }
+    )
+    assert isinstance(r2, OpenAICompatReasoningClient)
+    assert r2.model == "gpt-4o"
+    assert isinstance(s2, TavilySearchClient)
+    assert s2.enabled is True
+
+    _, _, s3 = build_clients_from_settings({"search_provider": "serper", "search_api_key": "serper-key"})
+    assert isinstance(s3, SerperSearchClient)
+    assert s3.enabled is True
+
+
+def test_verify_and_save_blocks_on_failure_and_saves_on_success(tmp_path: Path, monkeypatch) -> None:
+    from src.llm.clients import LLMResponse
+
+    client = _make_client(tmp_path)
+
+    # 1. Missing API keys -> fails verification and must NOT persist invalid model change
+    r_fail = client.post(
+        "/api/settings/verify-and-save",
+        json={"values": {"gemini_model": "gemini-3.8-flash", "gemini_api_key": "", "deepseek_api_key": ""}},
+    )
+    assert r_fail.status_code == 200
+    body_fail = r_fail.json()
+    assert body_fail["ok"] is False
+    assert body_fail["saved"] is False
+    assert body_fail["results"]["gemini"]["ok"] is False
+    assert client.app.state.db.get_all_settings()["gemini_model"] == "gemini-4-carbon"
+
+    # 2. All mocked clients succeed -> persists settings and returns saved=True
+    class _FakeReasoning:
+        api_key = "fake-g"
+        model = "gemini-3.8-flash"
+
+        async def generate(self, **kwargs):
+            return LLMResponse(text="OK", provider="gemini", model=self.model)
+
+    class _FakeCleaning:
+        api_key = "fake-d"
+        model = "deepseek-chat"
+
+        async def chat(self, **kwargs):
+            return LLMResponse(text="OK", provider="deepseek", model=self.model)
+
+    class _FakeSearch:
+        enabled = False
+
+        async def search(self, *args, **kwargs):
+            return []
+
+    monkeypatch.setattr("src.app.server.build_clients_from_settings", lambda _s: (_FakeReasoning(), _FakeCleaning(), _FakeSearch()))
+    r_ok = client.post(
+        "/api/settings/verify-and-save",
+        json={"values": {"gemini_model": "gemini-3.8-flash", "gemini_api_key": "AIzaRealKey12345", "deepseek_api_key": "sk-real12345"}},
+    )
+    assert r_ok.status_code == 200
+    body_ok = r_ok.json()
+    assert body_ok["ok"] is True
+    assert body_ok["saved"] is True
+    assert client.app.state.db.get_all_settings()["gemini_model"] == "gemini-3.8-flash"
+
+
+def test_usage_summary_and_pricing_calculation(tmp_path: Path) -> None:
+    import json
+
+    client = _make_client(tmp_path)
+    r0 = client.get("/api/usage/summary")
+    assert r0.status_code == 200
+    assert r0.json()["run_count"] == 0
+    assert r0.json()["latest"]["total_cost_cny"] == 0.0
+
+    # Insert a sample prediction with Gemini, DeepSeek & Bocha usage
+    usage_payload = {
+        "total_tokens": 15000,
+        "search": {"calls": 2, "provider": "bocha"},
+        "calls": [
+            {"stage": "fact_sheet", "provider": "deepseek", "model": "deepseek-chat", "prompt_tokens": 4000, "completion_tokens": 1000, "total_tokens": 5000},
+            {"stage": "bull_r1", "provider": "gemini", "model": "gemini-3.8-flash", "prompt_tokens": 6000, "completion_tokens": 4000, "total_tokens": 10000},
+        ],
+    }
+    client.post("/api/watchlist", json={"symbol": "002414", "name": "高德红外"})
+    with client.app.state.db.connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO predictions (symbol, week_label, version, token_usage_json, created_at)
+            VALUES ('002414', '2026-W50', 1, ?, '2026-12-06T18:40:00')
+            """,
+            (json.dumps(usage_payload, ensure_ascii=False),),
+        )
+
+    r1 = client.get("/api/usage/summary")
+    assert r1.status_code == 200
+    body = r1.json()
+    assert body["run_count"] == 1
+    assert body["latest"]["gemini"]["total_tokens"] == 10000
+    assert body["latest"]["gemini"]["cost_cny"] > 0
+    assert body["latest"]["deepseek"]["total_tokens"] == 5000
+    assert body["latest"]["deepseek"]["cost_cny"] > 0
+    assert body["latest"]["search"]["calls"] == 2
+    assert body["latest"]["search"]["cost_cny"] == 0.072
+    assert body["latest"]["total_cost_cny"] > 0.072
+
+
+
+
+
+

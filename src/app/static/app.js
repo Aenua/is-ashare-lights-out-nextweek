@@ -2,10 +2,19 @@ const state = {
   watchlist: [],
   settings: {},
   selectedSymbol: null,
-  chartDays: 65,
+  chartPeriod: "intraday",
+  chartAdjust: "qfq",
   overviewCache: {},
+  klineCache: {},
+  intradayCache: {},
+  usageSummary: null,
+  costScope: "latest", // "latest" | "total"
   currentPrediction: null,
   stockPredictions: [],
+  stockFailedRuns: [],
+  activeDebate: null,
+  viewingLiveDebate: null,
+  detailScrollTop: 0,
   stockScoreboard: null,
   debateRunning: false,
   drawerSymbol: null,
@@ -95,9 +104,47 @@ window.closeModal = function (id) {
   document.getElementById(id).classList.remove("open");
 };
 
+let _confirmResolver = null;
+
+function resolveConfirmDialog(result) {
+  const modal = document.getElementById("modal-confirm");
+  if (modal) modal.classList.remove("open");
+  if (_confirmResolver) {
+    const fn = _confirmResolver;
+    _confirmResolver = null;
+    fn(!!result);
+  }
+}
+
+function showConfirmDialog({ title = "确认操作", message = "", confirmText = "确认", danger = true } = {}) {
+  return new Promise((resolve) => {
+    if (_confirmResolver) _confirmResolver(false);
+    _confirmResolver = resolve;
+    const titleEl = document.getElementById("confirm-modal-title");
+    const msgEl = document.getElementById("confirm-modal-msg");
+    const okBtn = document.getElementById("btn-confirm-ok");
+    if (titleEl) titleEl.textContent = title;
+    if (msgEl) msgEl.textContent = message;
+    if (okBtn) {
+      okBtn.textContent = confirmText;
+      okBtn.className = `pill-btn ${danger ? "danger" : "primary"}`;
+    }
+    openModal("modal-confirm");
+  });
+}
+
 // =====================================================================
 // Rightward-Expanding Indices Bar & 15s Market-Hours Auto Refresh
 // =====================================================================
+
+function isAShareMarketOpen() {
+  const now = new Date();
+  const utcMs = now.getTime() + now.getTimezoneOffset() * 60000;
+  const bj = new Date(utcMs + 8 * 3600000);
+  const day = bj.getDay();
+  const hm = bj.getHours() * 60 + bj.getMinutes();
+  return day >= 1 && day <= 5 && ((hm >= 565 && hm <= 692) || (hm >= 778 && hm <= 902));
+}
 
 function isAnyIndexMarketOpen() {
   const now = new Date();
@@ -112,6 +159,91 @@ function isAnyIndexMarketOpen() {
   const usEarlyMorning = day >= 2 && day <= 6 && hm <= 305;
 
   return cnOpen || hkOpen || usEvening || usEarlyMorning;
+}
+
+function fmtTokensShort(n) {
+  const v = Number(n || 0);
+  if (v <= 0) return "0 tok";
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M tok`;
+  if (v >= 1_000) return `${(v / 1_000).toFixed(1)}k tok`;
+  return `${Math.round(v)} tok`;
+}
+
+function fmtCostCny(v) {
+  const num = Number(v || 0);
+  if (!Number.isFinite(num) || num <= 0) return "¥0.00";
+  if (num < 0.01) return `¥${num.toFixed(4)}`;
+  return `¥${num.toFixed(2)}`;
+}
+
+function renderUsageStrip() {
+  const data = state.usageSummary;
+  const scope = state.costScope === "total" ? "total" : "latest";
+  const bucket = data ? data[scope] : null;
+  const prov = data?.active_providers || {};
+
+  const reasoningLabel = prov.reasoning === "openai_compat" ? "推理模型" : "Gemini";
+  const cleaningLabel = prov.cleaning === "openai_compat" ? "数据清理" : "DeepSeek";
+  const searchNameMap = { bocha: "博查", tavily: "Tavily", serper: "Serper" };
+  const activeSearchKey = bucket?.search?.provider || prov.search || "bocha";
+  const searchLabel = searchNameMap[activeSearchKey] || "博查";
+
+  const mainLabelEl = document.getElementById("cost-main-label");
+  const gMoneyEl = document.getElementById("cost-gemini-money");
+  const gTokEl = document.getElementById("cost-gemini-tokens");
+  const triggerEl = document.getElementById("cost-trigger");
+  const innerEl = document.getElementById("cost-expand-inner");
+  const scopeBtn = document.getElementById("btn-cost-scope");
+
+  const g = bucket?.gemini || { total_tokens: 0, prompt_tokens: 0, completion_tokens: 0, cost_cny: 0, calls: 0 };
+  const d = bucket?.deepseek || { total_tokens: 0, prompt_tokens: 0, completion_tokens: 0, cost_cny: 0, calls: 0 };
+  const s = bucket?.search || { calls: 0, cost_cny: 0 };
+  const runCount = data?.run_count || 0;
+
+  if (mainLabelEl) mainLabelEl.textContent = reasoningLabel;
+  if (gMoneyEl) gMoneyEl.textContent = fmtCostCny(g.cost_cny);
+  if (gTokEl) gTokEl.textContent = fmtTokensShort(g.total_tokens);
+  if (triggerEl) {
+    const scopeTxt = scope === "total"
+      ? `累计 ${runCount} 次推演`
+      : (bucket?.stock_name ? `最近一次：${bucket.stock_name} (${bucket.symbol})` : "暂无推演记录");
+    triggerEl.title = `${reasoningLabel}（${scopeTxt}）\n输入 ${g.prompt_tokens.toLocaleString()} / 输出 ${g.completion_tokens.toLocaleString()} tokens\n点击展开查看 ${cleaningLabel} 与 ${searchLabel} 费用`;
+  }
+
+  if (scopeBtn) {
+    scopeBtn.textContent = scope === "total" ? "累计" : "本次";
+    scopeBtn.classList.toggle("total-mode", scope === "total");
+  }
+
+  if (innerEl) {
+    const totalSub = scope === "total" ? `累计 ${runCount} 次` : (bucket?.stock_name ? bucket.stock_name : "本次合计");
+    innerEl.innerHTML = `
+      <div class="idx-vstack-card" title="${cleaningLabel}：输入 ${d.prompt_tokens.toLocaleString()} / 输出 ${d.completion_tokens.toLocaleString()} tokens">
+        <div class="idx-top-row"><span class="idx-name">${esc(cleaningLabel)}</span></div>
+        <div class="idx-price-big">${fmtCostCny(d.cost_cny)}</div>
+        <div class="idx-chg-row cost-sub">${fmtTokensShort(d.total_tokens)}</div>
+      </div>
+      <div class="idx-vstack-card" title="${searchLabel} 搜索调用 ${s.calls} 次">
+        <div class="idx-top-row"><span class="idx-name">${esc(searchLabel)}</span></div>
+        <div class="idx-price-big">${fmtCostCny(s.cost_cny)}</div>
+        <div class="idx-chg-row cost-sub">${s.calls} 次搜索</div>
+      </div>
+      <div class="idx-vstack-card" title="三项预估总开销">
+        <div class="idx-top-row"><span class="idx-name">总计</span></div>
+        <div class="idx-price-big">${fmtCostCny(bucket?.total_cost_cny || 0)}</div>
+        <div class="idx-chg-row cost-sub">${esc(totalSub)}</div>
+      </div>
+    `;
+  }
+}
+
+async function loadUsageSummary() {
+  try {
+    state.usageSummary = await api("/api/usage/summary");
+    renderUsageStrip();
+  } catch (_) {
+    renderUsageStrip();
+  }
 }
 
 async function loadIndices() {
@@ -173,6 +305,8 @@ async function loadWatchlist(keepSelection = true) {
       state.selectedSymbol = null;
       document.getElementById("stock-empty-welcome").style.display = "flex";
       document.getElementById("stock-detail-content").style.display = "none";
+      const reportView = document.getElementById("prediction-report-view");
+      if (reportView) reportView.style.display = "none";
       renderWatchlistCards();
       return;
     }
@@ -243,17 +377,28 @@ window.selectStock = async function (symbol) {
   if (!item) return;
 
   document.getElementById("stock-empty-welcome").style.display = "none";
+  document.getElementById("prediction-report-view").style.display = "none";
   document.getElementById("stock-detail-content").style.display = "block";
+  state.viewingLiveDebate = null;
+  state.detailScrollTop = 0;
   renderHeroAndPosition(item, null);
 
+  const isIntraday = state.chartPeriod === "intraday";
+  const chartDataPromise = isIntraday
+    ? loadStockIntraday(symbol)
+    : loadStockKline(symbol, state.chartPeriod, state.chartAdjust);
+
   try {
-    const [overview, predList, sb] = await Promise.all([
+    const [overview, predList, sb, runsRes] = await Promise.all([
       api(`/api/stocks/${symbol}/overview?count=260`),
-      api(`/api/predictions?symbol=${symbol}&limit=10`),
+      api(`/api/predictions?symbol=${symbol}&limit=30`),
       api(`/api/reviews/scoreboard?symbol=${symbol}`),
+      api(`/api/debate/runs?symbol=${symbol}&limit=10`).catch(() => ({ items: [] })),
     ]);
+    if (state.selectedSymbol !== symbol) return;
     state.overviewCache[symbol] = overview;
     state.stockPredictions = predList.items || [];
+    state.stockFailedRuns = (runsRes?.items || []).filter((r) => r.status === "FAILED");
     state.stockScoreboard = sb;
 
     renderHeroAndPosition(item, overview);
@@ -267,7 +412,31 @@ window.selectStock = async function (symbol) {
       state.currentPrediction = null;
     }
     renderStockPredictionsUI();
-    renderPriceChart(overview.bars || [], state.chartDays, state.currentPrediction);
+
+    const chartRes = await chartDataPromise;
+    if (state.selectedSymbol !== symbol) return;
+    syncChartToolbarMode(state.chartPeriod);
+    if (isIntraday) {
+      klineChart.setIntradayData({
+        points1m: chartRes?.points_1m || chartRes?.points || [],
+        points5m: chartRes?.points_5m || [],
+        dates: chartRes?.dates || [],
+        dates1m: chartRes?.dates_1m || [],
+        preClose: chartRes?.pre_close ?? overview?.quote?.prev_close,
+        asOf: chartRes?.as_of,
+        prediction: state.currentPrediction,
+      });
+    } else {
+      const barsToUse = (chartRes && chartRes.bars && chartRes.bars.length) ? chartRes.bars : (overview.bars || []);
+      klineChart.setData({
+        bars: barsToUse,
+        period: state.chartPeriod,
+        adjust: state.chartAdjust,
+        asOf: chartRes?.as_of || overview.as_of,
+        prediction: state.currentPrediction,
+        stockName: overview.name || item.name || symbol,
+      });
+    }
   } catch (err) {
     showToast("加载个股详情失败：" + err.message);
   }
@@ -279,7 +448,6 @@ function renderHeroAndPosition(item, overview) {
   const name = overview?.name || item.name || item.symbol;
   const exMap = { sh: "SSE · 上交所", sz: "SZSE · 深交所", bj: "BSE · 北交所" };
 
-  document.getElementById("hero-avatar").textContent = name.replace(/[*ST]/g, "").slice(0, 1) || "股";
   document.getElementById("hero-symbol").textContent = item.symbol;
   document.getElementById("hero-name").textContent = name;
   document.getElementById("hero-exchange").textContent = `${exMap[item.market] || item.market.toUpperCase()}${item.note ? " · " + item.note : ""}`;
@@ -297,35 +465,43 @@ function renderHeroAndPosition(item, overview) {
   pctEl.textContent = pct != null ? fmtPct(pct) : "--";
   pctEl.className = "pct-pill " + cls;
 
-  document.getElementById("stats-quote-time").textContent = q.quote_time ? `行情时点 ${q.quote_time}` : "";
+  const quoteTimeEl = document.getElementById("stats-quote-time");
+  if (quoteTimeEl) {
+    quoteTimeEl.title = q.quote_time ? `行情时点 ${q.quote_time}` : "";
+  }
 
-  const amtText = q.amount_wan != null ? (q.amount_wan >= 10000 ? `${(q.amount_wan / 10000).toFixed(2)} 亿` : `${q.amount_wan.toFixed(0)} 万`) : "--";
+  const amtText = q.amount_wan != null ? (q.amount_wan >= 10000 ? `${(q.amount_wan / 10000).toFixed(2)}亿` : `${q.amount_wan.toFixed(0)}万`) : "--";
+  const range52w = (overview?.low_52w != null && overview?.high_52w != null)
+    ? `${fmtPrice(overview.low_52w)}~${fmtPrice(overview.high_52w)}`
+    : "--";
+  const dayHiLo = (q.high != null && q.low != null)
+    ? `${fmtPrice(q.high)} / ${fmtPrice(q.low)}`
+    : "--";
 
   const keyStats = [
     ["今开", fmtPrice(q.open)],
-    ["52周低", fmtPrice(overview?.low_52w)],
+    ["高/低", dayHiLo],
+    ["52周", range52w],
     ["总市值", fmtYi(q.total_mv_yi)],
-    ["最低", fmtPrice(q.low)],
-    ["52周高", fmtPrice(overview?.high_52w)],
     ["流通市值", fmtYi(q.circ_mv_yi)],
-    ["最高", fmtPrice(q.high)],
-    ["市盈率 (TTM)", q.pe_ttm != null ? q.pe_ttm.toFixed(2) : "--"],
-    ["换手率 / 成交额", `${q.turnover_pct != null ? q.turnover_pct.toFixed(2) + "%" : "--"} · ${amtText}`],
+    ["PE(TTM)", q.pe_ttm != null ? q.pe_ttm.toFixed(2) : "--"],
+    ["换手", q.turnover_pct != null ? q.turnover_pct.toFixed(2) + "%" : "--"],
+    ["成交额", amtText],
   ];
   document.getElementById("key-stats-grid").innerHTML = keyStats
-    .map(([k, v]) => `<div class="ks-row"><span class="ks-label">${k}</span><span class="ks-val">${v}</span></div>`)
+    .map(([k, v]) => `<div class="strip-item"><span class="strip-k">${k}</span><span class="strip-v">${v}</span></div>`)
     .join("");
 
   const posStats = [
-    ["持仓股数", p.shares > 0 ? `${Number(p.shares).toLocaleString()} 股` : "空仓观察"],
-    ["持仓均价", p.shares > 0 ? `¥${fmtCost(p.avg_cost)}` : "--"],
-    ["浮动盈亏", p.shares > 0 ? `<span class="${colorClass(p.unrealized_pnl)}">${fmtMoney(p.unrealized_pnl, true)} (${fmtPct(p.unrealized_pnl_pct)})</span>` : "--"],
-    ["持仓市值", p.shares > 0 ? `¥${fmtMoney(p.market_value)}` : "--"],
+    ["持仓", p.shares > 0 ? `${Number(p.shares).toLocaleString()}股` : "空仓"],
+    ["均价", p.shares > 0 ? `¥${fmtCost(p.avg_cost)}` : "--"],
+    ["市值", p.shares > 0 ? `¥${fmtMoney(p.market_value)}` : "--"],
     ["摊薄成本", p.shares > 0 ? `¥${fmtCost(p.diluted_cost)}` : "--"],
-    ["累计已实现", `<span class="${colorClass(p.realized_pnl)}">${fmtMoney(p.realized_pnl, true)}</span>`],
+    ["浮盈", p.shares > 0 ? `<span class="${colorClass(p.unrealized_pnl)}">${fmtMoney(p.unrealized_pnl, true)} (${fmtPct(p.unrealized_pnl_pct)})</span>` : "--"],
+    ["已实现", `<span class="${colorClass(p.realized_pnl)}">${fmtMoney(p.realized_pnl, true)}</span>`],
   ];
   document.getElementById("position-stats-grid").innerHTML = posStats
-    .map(([k, v]) => `<div class="ks-row"><span class="ks-label">${k}</span><span class="ks-val">${v}</span></div>`)
+    .map(([k, v]) => `<div class="strip-item"><span class="strip-k">${k}</span><span class="strip-v">${v}</span></div>`)
     .join("");
 }
 
@@ -347,9 +523,11 @@ function renderStockScoreboard(sb) {
   const mems = sb?.memories || [];
   const memArea = document.getElementById("stock-memories-area");
   if (!mems.length) {
-    memArea.innerHTML = `<div class="muted small">该股暂无复盘经验记忆；完成任意一次周末复盘后将自动沉淀并注入下周推演。</div>`;
+    memArea.innerHTML = "";
+    memArea.style.display = "none";
     return;
   }
+  memArea.style.display = "block";
   memArea.innerHTML = mems
     .map(
       (m) => `
@@ -377,7 +555,13 @@ window.toggleMemory = async function (id, active) {
 };
 
 window.deleteMemory = async function (id) {
-  if (!confirm("确定删除该条复盘经验记忆吗？")) return;
+  const ok = await showConfirmDialog({
+    title: "删除经验记忆",
+    message: "确定删除该条复盘经验记忆吗？删除后将不再注入后续推演。",
+    confirmText: "确认删除",
+    danger: true,
+  });
+  if (!ok) return;
   await api(`/api/memories/${id}`, { method: "DELETE" });
   if (state.selectedSymbol) {
     const sb = await api(`/api/reviews/scoreboard?symbol=${state.selectedSymbol}`);
@@ -385,143 +569,1488 @@ window.deleteMemory = async function (id) {
   }
 };
 
-function renderPriceChart(allBars, days, prediction = null) {
-  const svg = document.getElementById("price-chart-svg");
-  const tooltip = document.getElementById("chart-tooltip");
-  tooltip.style.display = "none";
+const PERIOD_META = {
+  day: { label: "日线", count: 1200, defaultWindow: 120 },
+  week: { label: "周线", count: 500, defaultWindow: 100 },
+  month: { label: "月线", count: 240, defaultWindow: 80 },
+};
 
-  const bars = (allBars || []).slice(-days);
-  if (bars.length < 2) {
-    svg.innerHTML = `<text x="50%" y="50%" text-anchor="middle" fill="#6e6e73" font-size="13">暂无足够历史 K 线数据</text>`;
-    return;
+const ADJUST_META = {
+  qfq: { label: "前复权" },
+  hfq: { label: "后复权" },
+  none: { label: "不复权" },
+};
+
+const MA_SERIES_SPEC = [
+  { key: "ma5", period: 5, color: "#a1a1aa" },
+  { key: "ma10", period: 10, color: "#e5a93c" },
+  { key: "ma20", period: 20, color: "#b07df0" },
+  { key: "ma60", period: 60, color: "#4c8bf5" },
+];
+
+function fmtSharesVol(handsVal) {
+  const shares = Number(handsVal || 0) * 100;
+  if (!Number.isFinite(shares) || shares <= 0) return "--";
+  if (shares >= 1e8) return (shares / 1e8).toFixed(2) + "亿股";
+  if (shares >= 1e4) return (shares / 1e4).toFixed(0) + "万股";
+  return Math.round(shares) + "股";
+}
+
+function fmtVolAxisTick(shares) {
+  if (shares <= 0) return "0";
+  if (shares >= 1e8) return (shares / 1e8).toFixed(2) + "亿";
+  if (shares >= 1e4) return (shares / 1e4).toFixed(0) + "万";
+  return Math.round(shares).toString();
+}
+
+function computeSmaSeries(bars, period) {
+  const out = new Array(bars.length).fill(null);
+  let sum = 0;
+  for (let i = 0; i < bars.length; i++) {
+    sum += Number(bars[i].close);
+    if (i >= period) sum -= Number(bars[i - period].close);
+    if (i >= period - 1) out[i] = sum / period;
   }
+  return out;
+}
 
-  const W = 880, H = 240;
-  const padL = 50, padR = 16, padT = 16, padB = 26;
-  const plotW = W - padL - padR;
-  const plotH = H - padT - padB;
-
-  const closes = bars.map((b) => Number(b.close));
-  let minV = Math.min(...closes);
-  let maxV = Math.max(...closes);
-
-  const sup = prediction?.support_price;
-  const res = prediction?.resistance_price;
-  if (sup && sup >= minV * 0.85 && sup <= maxV * 1.15) minV = Math.min(minV, sup);
-  if (res && res >= minV * 0.85 && res <= maxV * 1.15) maxV = Math.max(maxV, res);
-
-  const range = maxV - minV || 1;
-  minV -= range * 0.08;
-  maxV += range * 0.08;
-
-  const xOf = (i) => padL + (i / (bars.length - 1)) * plotW;
-  const yOf = (v) => padT + ((maxV - v) / (maxV - minV)) * plotH;
-
-  const isUp = closes[closes.length - 1] >= closes[0];
-  const strokeColor = isUp ? "#e24c4b" : "#2eb86b";
-  const gradId = isUp ? "gradUp" : "gradDown";
-
-  const pts = bars.map((b, i) => `${xOf(i).toFixed(1)},${yOf(Number(b.close)).toFixed(1)}`).join(" ");
-  const areaPts = `${xOf(0).toFixed(1)},${(padT + plotH).toFixed(1)} ${pts} ${xOf(bars.length - 1).toFixed(1)},${(padT + plotH).toFixed(1)}`;
-
-  const ticks = [0, 0.33, 0.66, 1].map((t) => minV + (maxV - minV) * t);
-  const yLabels = ticks
-    .map((val) => {
-      const y = yOf(val);
-      return `
-        <line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="rgba(255,255,255,0.04)" stroke-width="1" />
-        <text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="#6e6e73" font-size="11">${val.toFixed(2)}</text>
-      `;
-    })
-    .join("");
-
-  let srLines = "";
-  if (sup && sup >= minV && sup <= maxV) {
-    const y = yOf(sup);
-    srLines += `
-      <line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="rgba(46,184,107,0.55)" stroke-dasharray="4 4" stroke-width="1" />
-      <text x="${W - padR - 4}" y="${(y - 4).toFixed(1)}" text-anchor="end" fill="#2eb86b" font-size="10">支撑 ¥${Number(sup).toFixed(2)}</text>
-    `;
+function formatAsOfTime(isoStr) {
+  if (!isoStr) {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   }
-  if (res && res >= minV && res <= maxV) {
-    const y = yOf(res);
-    srLines += `
-      <line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="rgba(226,76,75,0.55)" stroke-dasharray="4 4" stroke-width="1" />
-      <text x="${W - padR - 4}" y="${(y - 4).toFixed(1)}" text-anchor="end" fill="#e24c4b" font-size="10">压力 ¥${Number(res).toFixed(2)}</text>
-    `;
-  }
+  return String(isoStr).replace("T", " ").slice(0, 16);
+}
 
-  svg.innerHTML = `
-    <defs>
-      <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stop-color="${strokeColor}" stop-opacity="0.22" />
-        <stop offset="100%" stop-color="${strokeColor}" stop-opacity="0.0" />
-      </linearGradient>
-    </defs>
-    ${yLabels}
-    <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + plotH}" stroke="rgba(255,255,255,0.12)" stroke-width="1" />
-    <line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="rgba(255,255,255,0.12)" stroke-width="1" />
-    ${srLines}
-    <polygon points="${areaPts}" fill="url(#${gradId})" />
-    <polyline points="${pts}" fill="none" stroke="${strokeColor}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
-    <line id="chart-cross-x" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="rgba(255,255,255,0.28)" stroke-dasharray="3 3" style="display:none;" />
-    <circle id="chart-cross-dot" cx="0" cy="0" r="4" fill="${strokeColor}" stroke="#fff" stroke-width="1.5" style="display:none;" />
-  `;
+function fmtYuanAmount(yuanVal) {
+  const v = Number(yuanVal || 0);
+  if (!Number.isFinite(v) || v <= 0) return "--";
+  if (v >= 1e8) return (v / 1e8).toFixed(2) + "亿";
+  if (v >= 1e4) return (v / 1e4).toFixed(0) + "万";
+  return Math.round(v) + "元";
+}
 
-  svg.onmousemove = (evt) => {
-    const rect = svg.getBoundingClientRect();
-    const relX = ((evt.clientX - rect.left) / rect.width) * W;
-    const ratio = Math.max(0, Math.min(1, (relX - padL) / plotW));
-    const idx = Math.round(ratio * (bars.length - 1));
-    const b = bars[idx];
-    const cx = xOf(idx);
-    const cy = yOf(Number(b.close));
+function syncChartToolbarMode(period) {
+  const isIntraday = period === "intraday";
+  const adjEl = document.getElementById("kline-adjust-tabs");
+  const maEl = document.getElementById("kline-ma-legend");
+  const intraEl = document.getElementById("kline-intraday-legend");
+  if (adjEl) adjEl.style.display = isIntraday ? "none" : "inline-flex";
+  if (maEl) maEl.style.display = isIntraday ? "none" : "flex";
+  if (intraEl) intraEl.style.display = isIntraday ? "flex" : "none";
+}
 
-    const crossX = svg.querySelector("#chart-cross-x");
-    const dot = svg.querySelector("#chart-cross-dot");
-    if (crossX && dot) {
-      crossX.setAttribute("x1", cx.toFixed(1));
-      crossX.setAttribute("x2", cx.toFixed(1));
-      crossX.style.display = "block";
-      dot.setAttribute("cx", cx.toFixed(1));
-      dot.setAttribute("cy", cy.toFixed(1));
-      dot.style.display = "block";
+async function loadStockIntraday(symbol, forceFresh = false) {
+  if (!forceFresh && state.intradayCache[symbol]) return state.intradayCache[symbol];
+  const loadingEl = document.getElementById("kline-loading");
+  if (!forceFresh && loadingEl) loadingEl.style.display = "flex";
+  try {
+    const res = await api(`/api/stocks/${symbol}/intraday?days=30`);
+    if (res && ((res.points_5m && res.points_5m.length) || (res.points_1m && res.points_1m.length) || (res.points && res.points.length))) {
+      state.intradayCache[symbol] = res;
     }
-    tooltip.style.display = "block";
-    tooltip.innerHTML = `<strong>${b.date}</strong> · 收 ¥${fmtPrice(b.close)} · 开 ¥${fmtPrice(b.open)} · 高 ¥${fmtPrice(b.high)} · 低 ¥${fmtPrice(b.low)}`;
+    return res;
+  } catch (err) {
+    if (!forceFresh) showToast("加载分时走势失败：" + err.message);
+    return null;
+  } finally {
+    if (!forceFresh && loadingEl) loadingEl.style.display = "none";
+  }
+}
+
+async function loadStockKline(symbol, period = "day", adjust = "qfq") {
+  const cacheKey = `${symbol}_${period}_${adjust}`;
+  if (state.klineCache[cacheKey]) return state.klineCache[cacheKey];
+  const loadingEl = document.getElementById("kline-loading");
+  if (loadingEl) loadingEl.style.display = "flex";
+  try {
+    const count = (PERIOD_META[period] || PERIOD_META.day).count;
+    const res = await api(`/api/stocks/${symbol}/kline?period=${period}&adjust=${adjust}&count=${count}`);
+    if (res && res.bars && res.bars.length) {
+      state.klineCache[cacheKey] = res;
+    }
+    return res;
+  } catch (err) {
+    showToast("加载 K 线失败：" + err.message);
+    return null;
+  } finally {
+    if (loadingEl) loadingEl.style.display = "none";
+  }
+}
+
+const klineChart = (() => {
+  const ctxState = {
+    mode: "kline", // "kline" | "intraday"
+    bars: [],
+    intraday1m: [],
+    intradayDates: [],
+    intradayDates1m: [],
+    intradayBackboneRes: "1m", // "5m" when 20-day hybrid backbone is active
+    intradayPreClose: null,
+    ma: { ma5: [], ma10: [], ma20: [], ma60: [] },
+    maVisible: { ma5: true, ma10: true, ma20: true, ma60: true },
+    period: "day",
+    adjust: "qfq",
+    asOf: "",
+    stockName: "",
+    prediction: null,
+    startIdx: 0,
+    endIdx: 0,
+    hoverIdx: null,
+    hoverY: null,
+    layout: null,
+    panDrag: null,
+    sliderDrag: null,
+    bound: false,
   };
-  svg.onmouseleave = () => {
-    const crossX = svg.querySelector("#chart-cross-x");
-    const dot = svg.querySelector("#chart-cross-dot");
-    if (crossX) crossX.style.display = "none";
-    if (dot) dot.style.display = "none";
-    tooltip.style.display = "none";
+
+  function getMainCanvas() {
+    return document.getElementById("kline-main-canvas");
+  }
+  function getSliderCanvas() {
+    return document.getElementById("kline-slider-canvas");
+  }
+
+  function getMinWindowSize() {
+    const n = ctxState.bars.length;
+    if (ctxState.mode === "intraday") {
+      return Math.min(ctxState.intradayBackboneRes === "5m" ? 6 : 30, n);
+    }
+    return Math.min(20, n);
+  }
+
+  function defaultWindowRange() {
+    const n = ctxState.bars.length;
+    if (n <= 0) return [0, 0];
+    if (ctxState.mode === "intraday") {
+      // Default to latest 5 trading days (high-res 1-min); dragging slider left expands seamlessly up to 30 days
+      const dates = ctxState.intradayDates.length
+        ? ctxState.intradayDates
+        : Array.from(new Set(ctxState.bars.map((b) => b.date)));
+      const targetStartDate = dates[Math.max(0, dates.length - 5)];
+      let start = 0;
+      for (let i = 0; i < n; i++) {
+        if (ctxState.bars[i].date >= targetStartDate) {
+          start = i;
+          break;
+        }
+      }
+      return [start, n - 1];
+    }
+    const win = (PERIOD_META[ctxState.period] || PERIOD_META.day).defaultWindow;
+    const end = n - 1;
+    const start = Math.max(0, n - win);
+    return [start, end];
+  }
+
+  function clampWindow(s, e) {
+    const n = ctxState.bars.length;
+    if (n <= 1) return [0, Math.max(0, n - 1)];
+    const minWin = getMinWindowSize();
+    let start = Math.round(s);
+    let end = Math.round(e);
+    if (end - start + 1 < minWin) {
+      const mid = Math.round((start + end) / 2);
+      start = mid - Math.floor(minWin / 2);
+      end = start + minWin - 1;
+    }
+    if (start < 0) {
+      end = Math.min(n - 1, end - start);
+      start = 0;
+    }
+    if (end > n - 1) {
+      start = Math.max(0, start - (end - (n - 1)));
+      end = n - 1;
+    }
+    return [start, end];
+  }
+
+  /**
+   * Hybrid Resolution Selector (Option B):
+   * - If the selected slider window lies entirely within the recent 5 days covered by `intraday1m`,
+   *   automatically map onto the 1-minute high-precision series.
+   * - Once dragged earlier than the 5-day 1-minute window, seamlessly render the 20-day 5-minute series.
+   */
+  function getActiveIntradayView() {
+    const backbone = ctxState.bars;
+    const s = ctxState.startIdx;
+    const e = ctxState.endIdx;
+    if (!backbone.length) return { series: [], s: 0, e: -1, res: "1m" };
+
+    if (
+      ctxState.intradayBackboneRes === "5m" &&
+      ctxState.intraday1m.length >= 2 &&
+      ctxState.intradayDates1m.length > 0
+    ) {
+      const min1mDate = ctxState.intradayDates1m[0];
+      const max1mDate = ctxState.intradayDates1m[ctxState.intradayDates1m.length - 1];
+      const startBar = backbone[s];
+      const endBar = backbone[e];
+
+      if (startBar && endBar && startBar.date >= min1mDate && endBar.date <= max1mDate) {
+        const isDayStart = s === 0 || backbone[s - 1].date !== startBar.date;
+        const isDayEnd = e === backbone.length - 1 || backbone[e + 1].date !== endBar.date;
+        const startKey = isDayStart ? `${startBar.date} 09:30` : startBar.datetime;
+        const endKey = isDayEnd ? `${endBar.date} 15:05` : endBar.datetime;
+
+        const pts1m = ctxState.intraday1m;
+        let s1 = 0;
+        while (s1 < pts1m.length - 1 && pts1m[s1].datetime < startKey) s1++;
+        let e1 = pts1m.length - 1;
+        while (e1 > s1 && pts1m[e1].datetime > endKey) e1--;
+
+        if (e1 - s1 >= 2) {
+          return { series: pts1m, s: s1, e: e1, res: "1m" };
+        }
+      }
+      return { series: backbone, s, e, res: "5m" };
+    }
+    return { series: backbone, s, e, res: ctxState.intradayBackboneRes };
+  }
+
+  function updateIntradaySpanBadge(view) {
+    if (ctxState.mode !== "intraday" || !view || !view.series.length) return;
+    const { series, s, e, res } = view;
+    const visDates = [];
+    for (let i = s; i <= e; i++) {
+      const d = series[i].date;
+      if (!visDates.length || visDates[visDates.length - 1] !== d) visDates.push(d);
+    }
+    const firstBar = series[s];
+    const refPrev = firstBar?.prev_close ?? ctxState.intradayPreClose;
+    const preEl = document.getElementById("intraday-preclose-label");
+    if (preEl) preEl.textContent = refPrev != null ? `昨收 ${fmtPrice(refPrev)}` : "昨收 --";
+
+    const badgeEl = document.getElementById("intraday-span-badge");
+    if (badgeEl) {
+      const cnt = visDates.length;
+      const totalDays = ctxState.intradayDates.length || cnt;
+      const d0 = visDates[0]?.slice(5) || "";
+      const d1 = visDates[visDates.length - 1]?.slice(5) || "";
+      const rangeStr = cnt === 1 ? d0 : `${d0} ~ ${d1}`;
+      const resLabel = res === "1m" ? "1分钟" : "5分钟";
+      const hint = cnt < totalDays ? ` · 拖滑条可看至${totalDays}日` : "";
+      badgeEl.textContent = `${cnt}日分时 · ${resLabel} (${rangeStr})${hint}`;
+    }
+  }
+
+  function updateReadout(idx) {
+    const barEl = document.getElementById("kline-ohlcv-bar");
+    if (!barEl) return;
+
+    if (ctxState.mode === "intraday") {
+      const view = getActiveIntradayView();
+      if (!view.series.length) {
+        barEl.innerHTML = `<span class="ohlcv-date">--</span><span class="ohlcv-item">暂无分时数据</span>`;
+        return;
+      }
+      updateIntradaySpanBadge(view);
+      const i = Math.max(view.s, Math.min(view.e, idx ?? view.e));
+      const b = view.series[i];
+      const baseClose = Number(b.prev_close || ctxState.intradayPreClose || b.price);
+      const pct = baseClose > 0 ? ((Number(b.price) - baseClose) / baseClose) * 100 : 0;
+      const cls = colorClass(pct);
+      barEl.innerHTML = `
+        <span class="ohlcv-date">${esc(b.datetime || b.date)}</span>
+        <span class="ohlcv-item">现价 <strong class="ohlcv-close ${cls}">${fmtPrice(b.price)}</strong></span>
+        <span class="ohlcv-pct ${cls}">${fmtPct(pct)}</span>
+        <span class="ohlcv-item">均价 <strong>${fmtPrice(b.avg_price)}</strong></span>
+        <span class="ohlcv-item">量 <strong>${fmtSharesVol(b.volume)}</strong></span>
+        <span class="ohlcv-item">额 <strong>${fmtYuanAmount(b.amount)}</strong></span>
+      `;
+      return;
+    }
+
+    const n = ctxState.bars.length;
+    if (!n) {
+      barEl.innerHTML = `<span class="ohlcv-date">--</span><span class="ohlcv-item">暂无走势数据</span>`;
+      MA_SERIES_SPEC.forEach((m) => {
+        const el = document.getElementById(`ma-val-${m.key}`);
+        if (el) el.textContent = "--";
+      });
+      return;
+    }
+    const i = Math.max(0, Math.min(n - 1, idx ?? (n - 1)));
+    const b = ctxState.bars[i];
+
+    const prevClose = i > 0 ? Number(ctxState.bars[i - 1].close) : Number(b.open);
+    const pct = b.change_pct != null ? Number(b.change_pct) : (prevClose > 0 ? ((Number(b.close) - prevClose) / prevClose) * 100 : 0);
+    const cls = colorClass(pct);
+    const turnoverStr = b.turnover_pct != null ? `${Number(b.turnover_pct).toFixed(2)}%` : "--";
+
+    barEl.innerHTML = `
+      <span class="ohlcv-date">${esc(b.date)}</span>
+      <span class="ohlcv-item">收盘 <strong class="ohlcv-close ${cls}">${fmtPrice(b.close)}</strong></span>
+      <span class="ohlcv-pct ${cls}">${fmtPct(pct)}</span>
+      <span class="ohlcv-item">开 <strong>${fmtPrice(b.open)}</strong></span>
+      <span class="ohlcv-item">高 <strong>${fmtPrice(b.high)}</strong></span>
+      <span class="ohlcv-item">低 <strong>${fmtPrice(b.low)}</strong></span>
+      <span class="ohlcv-item">量 <strong>${fmtSharesVol(b.volume)}</strong></span>
+      <span class="ohlcv-item">换手 <strong>${turnoverStr}</strong></span>
+    `;
+
+    MA_SERIES_SPEC.forEach((m) => {
+      const el = document.getElementById(`ma-val-${m.key}`);
+      if (!el) return;
+      const val = ctxState.ma[m.key]?.[i];
+      el.textContent = val != null ? Number(val).toFixed(2) : "--";
+    });
+  }
+
+  function setupDprCanvas(canvas) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(200, Math.floor(rect.width));
+    const h = Math.max(24, Math.floor(rect.height));
+    if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+    }
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { ctx, w, h };
+  }
+
+  function niceStep(range, targetTicks) {
+    if (range <= 0 || !Number.isFinite(range)) return 1;
+    const rough = range / targetTicks;
+    const pow10 = Math.pow(10, Math.floor(Math.log10(rough)));
+    const norm = rough / pow10;
+    let step = 1;
+    if (norm <= 1.2) step = 1;
+    else if (norm <= 2.2) step = 2;
+    else if (norm <= 5.5) step = 5;
+    else step = 10;
+    return step * pow10;
+  }
+
+  function drawMainIntraday(ctx, w, h) {
+    const view = getActiveIntradayView();
+    const bars = view.series;
+    const s = view.s;
+    const e = view.e;
+    if (!bars.length || e - s < 1) {
+      ctxState.layout = null;
+      return;
+    }
+    const visibleCount = e - s + 1;
+
+    const padL = 54;
+    const padR = 46;
+    const padT = 10;
+    const padB = 22;
+    const gapPV = 14;
+    const plotW = Math.max(60, w - padL - padR);
+    const usableH = h - padT - padB - gapPV;
+    const priceH = Math.round(usableH * 0.74);
+    const volH = usableH - priceH;
+    const priceTop = padT;
+    const priceBot = priceTop + priceH;
+    const volTop = priceBot + gapPV;
+    const volBot = volTop + volH;
+
+    const refPrevClose = Number(bars[s]?.prev_close || ctxState.intradayPreClose || bars[s]?.price || 1);
+    let minP = refPrevClose;
+    let maxP = refPrevClose;
+    let maxVolShares = 0;
+
+    // Track day spans inside visible window
+    const daySpans = [];
+    for (let i = s; i <= e; i++) {
+      const b = bars[i];
+      if (b.price < minP) minP = b.price;
+      if (b.price > maxP) maxP = b.price;
+      if (b.avg_price != null) {
+        if (b.avg_price < minP) minP = b.avg_price;
+        if (b.avg_price > maxP) maxP = b.avg_price;
+      }
+      const sh = Number(b.volume || 0) * 100;
+      if (sh > maxVolShares) maxVolShares = sh;
+
+      if (!daySpans.length || daySpans[daySpans.length - 1].date !== b.date) {
+        daySpans.push({ date: b.date, start: i, end: i });
+      } else {
+        daySpans[daySpans.length - 1].end = i;
+      }
+    }
+
+    const sup = Number(ctxState.prediction?.support_price || 0);
+    const res = Number(ctxState.prediction?.resistance_price || 0);
+    if (sup > 0 && sup >= refPrevClose * 0.72 && sup <= refPrevClose * 1.28) {
+      minP = Math.min(minP, sup);
+      maxP = Math.max(maxP, sup);
+    }
+    if (res > 0 && res >= refPrevClose * 0.72 && res <= refPrevClose * 1.28) {
+      minP = Math.min(minP, res);
+      maxP = Math.max(maxP, res);
+    }
+
+    // Symmetric padding around prevClose when single-day view, otherwise tight bounds
+    let finalMinP, finalMaxP;
+    if (daySpans.length === 1) {
+      const halfSpan = Math.max(Math.abs(maxP - refPrevClose), Math.abs(refPrevClose - minP), refPrevClose * 0.008) * 1.12;
+      finalMinP = Math.max(0, refPrevClose - halfSpan);
+      finalMaxP = refPrevClose + halfSpan;
+    } else {
+      const rawSpan = maxP - minP || Math.max(refPrevClose * 0.02, 0.2);
+      finalMinP = Math.max(0, minP - rawSpan * 0.08);
+      finalMaxP = maxP + rawSpan * 0.08;
+    }
+
+    const vStep = niceStep(Math.max(maxVolShares, 100), 3);
+    const finalMaxV = Math.max(vStep, Math.ceil(maxVolShares / vStep) * vStep);
+
+    const slotW = plotW / Math.max(1, visibleCount);
+    const xCenterOf = (absIdx) => padL + (absIdx - s + 0.5) * slotW;
+    const yPriceOf = (p) => priceTop + ((finalMaxP - p) / (finalMaxP - finalMinP)) * priceH;
+    const yVolOf = (sh) => volBot - (sh / finalMaxV) * volH;
+
+    ctxState.layout = {
+      w, h, padL, padR, plotW, priceTop, priceBot, priceH, volTop, volBot, volH,
+      finalMinP, finalMaxP, finalMaxV, slotW, s, e,
+    };
+
+    // Horizontal price grid + left price labels + right % labels
+    const yTicks = 4;
+    ctx.font = "11px -apple-system, BlinkMacSystemFont, sans-serif";
+    ctx.textBaseline = "middle";
+    for (let t = 0; t <= yTicks; t++) {
+      const p = finalMinP + ((finalMaxP - finalMinP) * t) / yTicks;
+      const y = Math.round(yPriceOf(p)) + 0.5;
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.05)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(w - padR, y);
+      ctx.stroke();
+
+      const pct = refPrevClose > 0 ? ((p - refPrevClose) / refPrevClose) * 100 : 0;
+      const tickColor = Math.abs(pct) < 0.01 ? "#8e8e93" : (pct > 0 ? "#e25352" : "#2eb86b");
+
+      ctx.textAlign = "right";
+      ctx.fillStyle = tickColor;
+      ctx.fillText(p.toFixed(2), padL - 7, y);
+
+      ctx.textAlign = "left";
+      ctx.fillText(`${pct > 0 ? "+" : ""}${pct.toFixed(2)}%`, w - padR + 5, y);
+    }
+
+    // Baseline prevClose dashed line
+    if (refPrevClose >= finalMinP && refPrevClose <= finalMaxP) {
+      const yRef = Math.round(yPriceOf(refPrevClose)) + 0.5;
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(padL, yRef);
+      ctx.lineTo(w - padR, yRef);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Vertical day dividers & X-axis labels (auto-skip labels when 10~20 days are shown)
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    if (daySpans.length > 1) {
+      const labelStep = Math.max(1, Math.ceil(daySpans.length / Math.max(4, Math.floor(plotW / 66))));
+      for (let d = 0; d < daySpans.length; d++) {
+        const sp = daySpans[d];
+        if (d > 0) {
+          const xDiv = Math.round(xCenterOf(sp.start) - slotW * 0.5) + 0.5;
+          ctx.save();
+          ctx.setLineDash([3, 3]);
+          ctx.strokeStyle = daySpans.length > 10 ? "rgba(255, 255, 255, 0.08)" : "rgba(255, 255, 255, 0.14)";
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(xDiv, priceTop);
+          ctx.lineTo(xDiv, volBot);
+          ctx.stroke();
+          ctx.restore();
+        }
+        if (d % labelStep === 0 || d === daySpans.length - 1) {
+          const midX = xCenterOf((sp.start + sp.end) / 2);
+          ctx.fillStyle = "#8e8e93";
+          ctx.fillText(sp.date.slice(5), midX, volBot + 6);
+        }
+      }
+    } else {
+      const maxTicks = Math.max(4, Math.floor(plotW / 110));
+      const tickStep = Math.max(1, Math.floor((visibleCount - 1) / maxTicks));
+      for (let offset = 0; offset < visibleCount; offset += tickStep) {
+        const absIdx = s + offset;
+        const x = Math.round(xCenterOf(absIdx)) + 0.5;
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.035)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(x, priceTop);
+        ctx.lineTo(x, volBot);
+        ctx.stroke();
+        ctx.fillStyle = "#8e8e93";
+        ctx.fillText(bars[absIdx].time || bars[absIdx].date.slice(5), x, volBot + 6);
+      }
+    }
+
+    // Volume grid & left ticks
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    for (let v = 0; v <= finalMaxV + vStep * 0.001; v += vStep) {
+      const y = Math.round(yVolOf(v)) + 0.5;
+      if (y < volTop - 2 || y > volBot + 2) continue;
+      ctx.strokeStyle = v === 0 ? "rgba(255, 255, 255, 0.12)" : "rgba(255, 255, 255, 0.045)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(w - padR, y);
+      ctx.stroke();
+      ctx.fillStyle = "#8e8e93";
+      ctx.fillText(fmtVolAxisTick(v), padL - 7, y);
+    }
+
+    // Bottom separator of price area
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.1)";
+    ctx.beginPath();
+    ctx.moveTo(padL, priceBot + 0.5);
+    ctx.lineTo(w - padR, priceBot + 0.5);
+    ctx.stroke();
+
+    // Volume bars
+    const barW = Math.max(1, Math.min(6, slotW * 0.72));
+    for (let i = s; i <= e; i++) {
+      const b = bars[i];
+      const prevP = i > 0 ? bars[i - 1].price : (b.prev_close || b.price);
+      const isUp = b.price >= prevP;
+      const sh = Number(b.volume || 0) * 100;
+      const yV = yVolOf(sh);
+      const barH = Math.max(1, volBot - yV);
+      ctx.fillStyle = isUp ? "rgba(226, 83, 82, 0.62)" : "rgba(46, 184, 107, 0.62)";
+      ctx.fillRect(xCenterOf(i) - barW / 2, yV, barW, barH);
+    }
+
+    // Intraday price area gradient fill + crisp line
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(padL, priceTop, plotW, priceH);
+    ctx.clip();
+
+    const grad = ctx.createLinearGradient(0, priceTop, 0, priceBot);
+    grad.addColorStop(0, "rgba(96, 165, 250, 0.22)");
+    grad.addColorStop(1, "rgba(96, 165, 250, 0.0)");
+
+    ctx.beginPath();
+    ctx.moveTo(xCenterOf(s), priceBot);
+    for (let i = s; i <= e; i++) {
+      ctx.lineTo(xCenterOf(i), yPriceOf(bars[i].price));
+    }
+    ctx.lineTo(xCenterOf(e), priceBot);
+    ctx.closePath();
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    // Intraday price line
+    ctx.beginPath();
+    for (let i = s; i <= e; i++) {
+      const x = xCenterOf(i);
+      const y = yPriceOf(bars[i].price);
+      if (i === s) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = "#60a5fa";
+    ctx.lineWidth = 1.6;
+    ctx.lineJoin = "round";
+    ctx.stroke();
+
+    // Intraday VWAP average line (breaks cleanly between trading days)
+    ctx.beginPath();
+    let prevDate = null;
+    for (let i = s; i <= e; i++) {
+      const b = bars[i];
+      if (b.avg_price == null) {
+        prevDate = null;
+        continue;
+      }
+      const x = xCenterOf(i);
+      const y = yPriceOf(b.avg_price);
+      if (b.date !== prevDate) {
+        ctx.moveTo(x, y);
+        prevDate = b.date;
+      } else {
+        ctx.lineTo(x, y);
+      }
+    }
+    ctx.strokeStyle = "#e5a93c";
+    ctx.lineWidth = 1.25;
+    ctx.lineJoin = "round";
+    ctx.stroke();
+    ctx.restore();
+
+    // Prediction support & resistance lines WITH numeric badges on intraday view
+    const drawIntradaySR = (val, strokeColor, pillBg, textColor, label, preferBelow = false) => {
+      if (!val || val < finalMinP || val > finalMaxP) return;
+      const y = Math.round(yPriceOf(val)) + 0.5;
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = strokeColor;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(w - padR, y);
+      ctx.stroke();
+      ctx.restore();
+
+      const txt = `${label} ${Number(val).toFixed(2)}`;
+      ctx.save();
+      ctx.font = "600 10.5px -apple-system, BlinkMacSystemFont, sans-serif";
+      const tw = ctx.measureText(txt).width;
+      const pillW = tw + 10;
+      const pillH = 16;
+      const px = w - padR - pillW - 4;
+      let py = preferBelow ? (y + 3) : (y - pillH - 2);
+      if (py < priceTop + 2) py = y + 3;
+      if (py + pillH > priceBot - 2) py = y - pillH - 2;
+      ctx.fillStyle = pillBg;
+      ctx.beginPath();
+      if (typeof ctx.roundRect === "function") {
+        ctx.roundRect(px, py, pillW, pillH, 4);
+      } else {
+        ctx.rect(px, py, pillW, pillH);
+      }
+      ctx.fill();
+      ctx.fillStyle = textColor;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(txt, px + 5, py + pillH / 2 + 0.5);
+      ctx.restore();
+    };
+    drawIntradaySR(sup, "rgba(46, 184, 107, 0.8)", "rgba(20, 52, 36, 0.88)", "#6ee7b7", "推演支撑", true);
+    drawIntradaySR(res, "rgba(226, 83, 82, 0.8)", "rgba(62, 24, 26, 0.88)", "#fca5a5", "推演压力", false);
+
+    // Crosshair on hover
+    if (ctxState.hoverIdx != null && ctxState.hoverIdx >= s && ctxState.hoverIdx <= e) {
+      const b = bars[ctxState.hoverIdx];
+      const hx = Math.round(xCenterOf(ctxState.hoverIdx)) + 0.5;
+      const hyPrice = Math.round(yPriceOf(b.price)) + 0.5;
+      ctx.save();
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.34)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(hx, priceTop);
+      ctx.lineTo(hx, volBot);
+      ctx.stroke();
+
+      const hy = (ctxState.hoverY != null && ctxState.hoverY >= priceTop && ctxState.hoverY <= priceBot)
+        ? Math.round(ctxState.hoverY) + 0.5
+        : hyPrice;
+      ctx.beginPath();
+      ctx.moveTo(padL, hy);
+      ctx.lineTo(w - padR, hy);
+      ctx.stroke();
+      ctx.restore();
+
+      // Highlight dot on price line
+      ctx.fillStyle = "#60a5fa";
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(hx, hyPrice, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Left Y-axis hovered price badge
+      const hoverPrice = finalMaxP - ((hy - priceTop) / priceH) * (finalMaxP - finalMinP);
+      ctx.fillStyle = "#3a3a3e";
+      ctx.fillRect(2, hy - 9, padL - 4, 18);
+      ctx.fillStyle = "#f5f5f7";
+      ctx.font = "11px sans-serif";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      ctx.fillText(hoverPrice.toFixed(2), padL - 7, hy);
+
+      // Bottom X-axis hovered time badge
+      const labelStr = daySpans.length > 1 ? `${b.date.slice(5)} ${b.time}` : (b.time || b.date);
+      const tw = ctx.measureText(labelStr).width + 12;
+      const bx = Math.max(padL, Math.min(w - padR - tw, hx - tw / 2));
+      ctx.fillStyle = "#3a3a3e";
+      ctx.fillRect(bx, volBot + 2, tw, 18);
+      ctx.fillStyle = "#f5f5f7";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(labelStr, bx + tw / 2, volBot + 11);
+    }
+  }
+
+  function drawMain() {
+    const canvas = getMainCanvas();
+    if (!canvas) return;
+    const { ctx, w, h } = setupDprCanvas(canvas);
+    ctx.clearRect(0, 0, w, h);
+
+    const bars = ctxState.bars;
+    if (bars.length < 2) {
+      ctx.fillStyle = "#6e6e73";
+      ctx.font = "13px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(ctxState.mode === "intraday" ? "暂无分时走势数据" : "暂无足够历史 K 线数据", w / 2, h / 2);
+      ctxState.layout = null;
+      return;
+    }
+
+    if (ctxState.mode === "intraday") {
+      drawMainIntraday(ctx, w, h);
+      return;
+    }
+
+    const s = ctxState.startIdx;
+    const e = ctxState.endIdx;
+    const visibleCount = e - s + 1;
+
+    const padL = 54;
+    const padR = 14;
+    const padT = 10;
+    const padB = 22;
+    const gapPV = 14;
+    const plotW = Math.max(60, w - padL - padR);
+    const usableH = h - padT - padB - gapPV;
+    const priceH = Math.round(usableH * 0.74);
+    const volH = usableH - priceH;
+    const priceTop = padT;
+    const priceBot = priceTop + priceH;
+    const volTop = priceBot + gapPV;
+    const volBot = volTop + volH;
+
+    // Visible price & volume extents
+    let minP = Infinity;
+    let maxP = -Infinity;
+    let maxVolShares = 0;
+
+    for (let i = s; i <= e; i++) {
+      const b = bars[i];
+      if (b.low < minP) minP = b.low;
+      if (b.high > maxP) maxP = b.high;
+      const sh = Number(b.volume || 0) * 100;
+      if (sh > maxVolShares) maxVolShares = sh;
+
+      for (const m of MA_SERIES_SPEC) {
+        if (!ctxState.maVisible[m.key]) continue;
+        const mv = ctxState.ma[m.key][i];
+        if (mv != null) {
+          if (mv < minP) minP = mv;
+          if (mv > maxP) maxP = mv;
+        }
+      }
+    }
+
+    const sup = ctxState.prediction?.support_price;
+    const res = ctxState.prediction?.resistance_price;
+    if (sup && sup >= minP * 0.85 && sup <= maxP * 1.15) minP = Math.min(minP, sup);
+    if (res && res >= minP * 0.85 && res <= maxP * 1.15) maxP = Math.max(maxP, res);
+
+    if (!Number.isFinite(minP) || !Number.isFinite(maxP)) {
+      minP = 0;
+      maxP = 1;
+    }
+    const rawSpan = maxP - minP || Math.max(maxP * 0.05, 0.5);
+    minP = Math.max(0, minP - rawSpan * 0.06);
+    maxP = maxP + rawSpan * 0.06;
+
+    const pStep = niceStep(maxP - minP, 5);
+    const gridMinP = Math.floor(minP / pStep) * pStep;
+    const gridMaxP = Math.ceil(maxP / pStep) * pStep;
+    const finalMinP = Math.max(0, gridMinP);
+    const finalMaxP = gridMaxP > finalMinP ? gridMaxP : finalMinP + 1;
+
+    const vStep = niceStep(Math.max(maxVolShares, 100), 3);
+    const finalMaxV = Math.max(vStep, Math.ceil(maxVolShares / vStep) * vStep);
+
+    const slotW = plotW / visibleCount;
+    const xCenterOf = (absIdx) => padL + (absIdx - s + 0.5) * slotW;
+    const yPriceOf = (p) => priceTop + ((finalMaxP - p) / (finalMaxP - finalMinP)) * priceH;
+    const yVolOf = (sh) => volBot - (sh / finalMaxV) * volH;
+
+    ctxState.layout = {
+      w, h, padL, padR, plotW, priceTop, priceBot, priceH, volTop, volBot, volH,
+      finalMinP, finalMaxP, finalMaxV, slotW, s, e,
+    };
+
+    // Subtle background horizontal price grid & Y-axis labels
+    ctx.font = "11px -apple-system, BlinkMacSystemFont, sans-serif";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    for (let p = finalMinP; p <= finalMaxP + pStep * 0.001; p += pStep) {
+      const y = Math.round(yPriceOf(p)) + 0.5;
+      if (y < priceTop - 2 || y > priceBot + 2) continue;
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.05)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(w - padR, y);
+      ctx.stroke();
+
+      ctx.fillStyle = "#8e8e93";
+      const label = p >= 100 ? p.toFixed(1) : p.toFixed(2);
+      ctx.fillText(label, padL - 7, y);
+    }
+
+    // Subtle vertical date grid & X-axis labels
+    const maxTicks = Math.max(3, Math.floor(plotW / 92));
+    const tickInterval = Math.max(1, Math.ceil(visibleCount / maxTicks));
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    for (let offset = Math.floor(tickInterval / 2); offset < visibleCount; offset += tickInterval) {
+      const absIdx = s + offset;
+      const x = Math.round(xCenterOf(absIdx)) + 0.5;
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.035)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x, priceTop);
+      ctx.lineTo(x, volBot);
+      ctx.stroke();
+
+      ctx.fillStyle = "#8e8e93";
+      ctx.fillText(bars[absIdx].date, x, volBot + 6);
+    }
+
+    // Volume grid & Y-axis ticks
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    for (let v = 0; v <= finalMaxV + vStep * 0.001; v += vStep) {
+      const y = Math.round(yVolOf(v)) + 0.5;
+      if (y < volTop - 2 || y > volBot + 2) continue;
+      ctx.strokeStyle = v === 0 ? "rgba(255, 255, 255, 0.12)" : "rgba(255, 255, 255, 0.045)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(w - padR, y);
+      ctx.stroke();
+
+      ctx.fillStyle = "#8e8e93";
+      ctx.fillText(fmtVolAxisTick(v), padL - 7, y);
+    }
+
+    // Bottom border of price panel
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.1)";
+    ctx.beginPath();
+    ctx.moveTo(padL, priceBot + 0.5);
+    ctx.lineTo(w - padR, priceBot + 0.5);
+    ctx.stroke();
+
+    // Prediction support & resistance dashed lines ONLY (no text or numbers on K-line)
+    const drawSR = (val, color) => {
+      if (!val || val < finalMinP || val > finalMaxP) return;
+      const y = Math.round(yPriceOf(val)) + 0.5;
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(w - padR, y);
+      ctx.stroke();
+      ctx.restore();
+    };
+    drawSR(sup, "rgba(46, 184, 107, 0.75)");
+    drawSR(res, "rgba(226, 83, 82, 0.75)");
+
+    // Draw Candlesticks + Volume Bars
+    const candleW = Math.max(1.5, Math.min(11, slotW * 0.68));
+    for (let i = s; i <= e; i++) {
+      const b = bars[i];
+      const cx = xCenterOf(i);
+      const isUp = Number(b.close) >= Number(b.open);
+      const color = isUp ? "#e25352" : "#2eb86b";
+      const volColor = isUp ? "rgba(226, 83, 82, 0.68)" : "rgba(46, 184, 107, 0.68)";
+
+      // Wick
+      const yHigh = yPriceOf(b.high);
+      const yLow = yPriceOf(b.low);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(Math.round(cx) + 0.5, yHigh);
+      ctx.lineTo(Math.round(cx) + 0.5, yLow);
+      ctx.stroke();
+
+      // Body
+      const yOpen = yPriceOf(b.open);
+      const yClose = yPriceOf(b.close);
+      const bodyTop = Math.min(yOpen, yClose);
+      const bodyH = Math.max(1.2, Math.abs(yClose - yOpen));
+      ctx.fillStyle = color;
+      ctx.fillRect(cx - candleW / 2, bodyTop, candleW, bodyH);
+
+      // Volume bar
+      const sh = Number(b.volume || 0) * 100;
+      const yV = yVolOf(sh);
+      const barH = Math.max(1, volBot - yV);
+      ctx.fillStyle = volColor;
+      ctx.fillRect(cx - candleW / 2, yV, candleW, barH);
+    }
+
+    // Draw MA overlay lines (MA5, MA10, MA20, MA60)
+    for (const m of MA_SERIES_SPEC) {
+      if (!ctxState.maVisible[m.key]) continue;
+      const series = ctxState.ma[m.key];
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(padL, priceTop, plotW, priceH);
+      ctx.clip();
+      ctx.strokeStyle = m.color;
+      ctx.lineWidth = 1.35;
+      ctx.lineJoin = "round";
+      let started = false;
+      ctx.beginPath();
+      for (let i = s; i <= e; i++) {
+        const val = series[i];
+        if (val == null) {
+          started = false;
+          continue;
+        }
+        const x = xCenterOf(i);
+        const y = yPriceOf(val);
+        if (!started) {
+          ctx.moveTo(x, y);
+          started = true;
+        } else {
+          ctx.lineTo(x, y);
+        }
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Crosshair on hover
+    if (ctxState.hoverIdx != null && ctxState.hoverIdx >= s && ctxState.hoverIdx <= e) {
+      const hx = Math.round(xCenterOf(ctxState.hoverIdx)) + 0.5;
+      ctx.save();
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.34)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(hx, priceTop);
+      ctx.lineTo(hx, volBot);
+      ctx.stroke();
+
+      if (ctxState.hoverY != null && ctxState.hoverY >= priceTop && ctxState.hoverY <= priceBot) {
+        const hy = Math.round(ctxState.hoverY) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(padL, hy);
+        ctx.lineTo(w - padR, hy);
+        ctx.stroke();
+        ctx.restore();
+
+        // Left Y-axis hovered price badge
+        const hoverPrice = finalMaxP - ((ctxState.hoverY - priceTop) / priceH) * (finalMaxP - finalMinP);
+        const badgeW = padL - 4;
+        const badgeH = 18;
+        ctx.fillStyle = "#3a3a3e";
+        ctx.fillRect(2, hy - badgeH / 2, badgeW, badgeH);
+        ctx.fillStyle = "#f5f5f7";
+        ctx.font = "11px sans-serif";
+        ctx.textAlign = "right";
+        ctx.textBaseline = "middle";
+        ctx.fillText(hoverPrice.toFixed(2), padL - 7, hy);
+      } else {
+        ctx.restore();
+      }
+
+      // Bottom X-axis hovered date badge
+      const dateStr = bars[ctxState.hoverIdx].date;
+      ctx.font = "11px sans-serif";
+      const tw = ctx.measureText(dateStr).width + 12;
+      const bx = Math.max(padL, Math.min(w - padR - tw, hx - tw / 2));
+      ctx.fillStyle = "#3a3a3e";
+      ctx.fillRect(bx, volBot + 2, tw, 18);
+      ctx.fillStyle = "#f5f5f7";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(dateStr, bx + tw / 2, volBot + 11);
+    }
+  }
+
+  function drawSlider() {
+    const canvas = getSliderCanvas();
+    if (!canvas) return;
+    const { ctx, w, h } = setupDprCanvas(canvas);
+    ctx.clearRect(0, 0, w, h);
+
+    const bars = ctxState.bars;
+    const padL = 54;
+    const padR = ctxState.mode === "intraday" ? 46 : 14;
+    const trackW = Math.max(60, w - padL - padR);
+    const trackY = 3;
+    const trackH = h - 6;
+
+    // Rounded track background
+    ctx.fillStyle = "rgba(255, 255, 255, 0.035)";
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.1)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(padL, trackY, trackW, trackH, 5);
+    ctx.fill();
+    ctx.stroke();
+
+    if (bars.length < 2) return;
+
+    // Full history sparkline inside slider
+    let minC = Infinity;
+    let maxC = -Infinity;
+    for (const b of bars) {
+      const v = b.close;
+      if (v < minC) minC = v;
+      if (v > maxC) maxC = v;
+    }
+    const span = maxC - minC || 1;
+    const xAt = (idx) => padL + (idx / (bars.length - 1)) * trackW;
+    const yAt = (c) => trackY + trackH - 2 - ((c - minC) / span) * (trackH - 4);
+
+    // Day boundary ticks & spaced MM-DD labels inside slider when in intraday mode
+    if (ctxState.mode === "intraday") {
+      const spans = [];
+      for (let i = 0; i < bars.length; i++) {
+        const d = bars[i].date;
+        if (!spans.length || spans[spans.length - 1].date !== d) {
+          spans.push({ date: d, start: i, end: i });
+        } else {
+          spans[spans.length - 1].end = i;
+        }
+      }
+      const labelStep = Math.max(1, Math.ceil(spans.length / Math.max(4, Math.floor(trackW / 86))));
+      const min1mDate = ctxState.intradayDates1m[0];
+      ctx.font = "10px -apple-system, BlinkMacSystemFont, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      for (let k = 0; k < spans.length; k++) {
+        const sp = spans[k];
+        if (k > 0) {
+          const xDiv = Math.round(xAt(sp.start)) + 0.5;
+          const is1mBoundary = min1mDate && sp.date === min1mDate;
+          ctx.strokeStyle = is1mBoundary ? "rgba(96, 165, 250, 0.45)" : "rgba(255, 255, 255, 0.08)";
+          ctx.beginPath();
+          ctx.moveTo(xDiv, trackY);
+          ctx.lineTo(xDiv, trackY + trackH);
+          ctx.stroke();
+        }
+        if (k % labelStep === 0 || k === spans.length - 1) {
+          ctx.fillStyle = "rgba(161, 161, 170, 0.65)";
+          ctx.fillText(sp.date.slice(5), xAt((sp.start + sp.end) / 2), trackY + trackH / 2);
+        }
+      }
+    }
+
+    ctx.beginPath();
+    ctx.moveTo(xAt(0), trackY + trackH);
+    for (let i = 0; i < bars.length; i++) {
+      ctx.lineTo(xAt(i), yAt(bars[i].close));
+    }
+    ctx.lineTo(xAt(bars.length - 1), trackY + trackH);
+    ctx.closePath();
+    ctx.fillStyle = "rgba(148, 163, 184, 0.14)";
+    ctx.fill();
+
+    ctx.beginPath();
+    for (let i = 0; i < bars.length; i++) {
+      const x = xAt(i);
+      const y = yAt(bars[i].close);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = "rgba(161, 161, 170, 0.45)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Selection window
+    const selX1 = xAt(ctxState.startIdx);
+    const selX2 = Math.max(selX1 + 10, xAt(ctxState.endIdx));
+    ctx.fillStyle = "rgba(76, 139, 245, 0.22)";
+    ctx.fillRect(selX1, trackY, selX2 - selX1, trackH);
+    ctx.strokeStyle = "rgba(116, 169, 255, 0.72)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(selX1 + 0.5, trackY + 0.5, selX2 - selX1 - 1, trackH - 1);
+
+    // Left & right handles
+    const drawHandle = (hx) => {
+      ctx.fillStyle = "#d1d5db";
+      ctx.beginPath();
+      ctx.roundRect(hx - 3, trackY + 3, 6, trackH - 6, 3);
+      ctx.fill();
+    };
+    drawHandle(selX1);
+    drawHandle(selX2);
+  }
+
+  function redrawAll() {
+    drawMain();
+    drawSlider();
+    updateReadout(ctxState.hoverIdx != null ? ctxState.hoverIdx : null);
+  }
+
+  function bindEventsOnce() {
+    if (ctxState.bound) return;
+    ctxState.bound = true;
+
+    const mainCanvas = getMainCanvas();
+    const stageEl = document.getElementById("kline-stage");
+    const sliderCanvas = getSliderCanvas();
+
+    mainCanvas.addEventListener("mousedown", (evt) => {
+      if (!ctxState.layout || ctxState.bars.length < 2) return;
+      ctxState.panDrag = {
+        startX: evt.clientX,
+        origStart: ctxState.startIdx,
+        origEnd: ctxState.endIdx,
+      };
+      stageEl.classList.add("grabbing");
+    });
+
+    window.addEventListener("mousemove", (evt) => {
+      if (ctxState.panDrag && ctxState.layout) {
+        const dx = evt.clientX - ctxState.panDrag.startX;
+        const span = ctxState.panDrag.origEnd - ctxState.panDrag.origStart;
+        const backboneSlotW = ctxState.layout.plotW / Math.max(1, span + 1);
+        const barShift = Math.round(-dx / Math.max(backboneSlotW, 1.5));
+        const [ns, ne] = clampWindow(ctxState.panDrag.origStart + barShift, ctxState.panDrag.origStart + barShift + span);
+        if (ns !== ctxState.startIdx || ne !== ctxState.endIdx) {
+          ctxState.startIdx = ns;
+          ctxState.endIdx = ne;
+          ctxState.hoverIdx = null;
+          redrawAll();
+        }
+        return;
+      }
+
+      if (ctxState.sliderDrag && sliderCanvas && ctxState.bars.length >= 2) {
+        const rect = sliderCanvas.getBoundingClientRect();
+        const padL = 54;
+        const padR = ctxState.mode === "intraday" ? 46 : 14;
+        const trackW = Math.max(60, rect.width - padL - padR);
+        const n = ctxState.bars.length;
+        const dxRatio = (evt.clientX - ctxState.sliderDrag.startX) / trackW;
+        const deltaBars = Math.round(dxRatio * (n - 1));
+        const { mode, origStart, origEnd } = ctxState.sliderDrag;
+        const minGap = Math.max(1, getMinWindowSize() - 1);
+        let ns = origStart;
+        let ne = origEnd;
+        if (mode === "move") {
+          const span = origEnd - origStart;
+          ns = origStart + deltaBars;
+          ne = ns + span;
+          if (ns < 0) { ns = 0; ne = span; }
+          if (ne > n - 1) { ne = n - 1; ns = Math.max(0, ne - span); }
+        } else if (mode === "left") {
+          ns = Math.min(origEnd - minGap, origStart + deltaBars);
+        } else if (mode === "right") {
+          ne = Math.max(origStart + minGap, origEnd + deltaBars);
+        }
+        [ctxState.startIdx, ctxState.endIdx] = clampWindow(ns, ne);
+        ctxState.hoverIdx = null;
+        redrawAll();
+      }
+    });
+
+    window.addEventListener("mouseup", () => {
+      if (ctxState.panDrag) {
+        ctxState.panDrag = null;
+        stageEl.classList.remove("grabbing");
+      }
+      if (ctxState.sliderDrag) {
+        ctxState.sliderDrag = null;
+      }
+    });
+
+    mainCanvas.addEventListener("mousemove", (evt) => {
+      if (ctxState.panDrag || !ctxState.layout || !ctxState.bars.length) return;
+      const rect = mainCanvas.getBoundingClientRect();
+      const mx = evt.clientX - rect.left;
+      const my = evt.clientY - rect.top;
+      const { padL, slotW, s, e } = ctxState.layout;
+      const rel = Math.floor((mx - padL) / slotW);
+      const idx = Math.max(s, Math.min(e, s + rel));
+      ctxState.hoverIdx = idx;
+      ctxState.hoverY = my;
+      drawMain();
+      updateReadout(idx);
+    });
+
+    mainCanvas.addEventListener("mouseleave", () => {
+      ctxState.hoverIdx = null;
+      ctxState.hoverY = null;
+      drawMain();
+      updateReadout(null);
+    });
+
+    mainCanvas.addEventListener("dblclick", () => {
+      if (!ctxState.bars.length) return;
+      [ctxState.startIdx, ctxState.endIdx] = defaultWindowRange();
+      redrawAll();
+    });
+
+    mainCanvas.addEventListener(
+      "wheel",
+      (evt) => {
+        if (!(evt.ctrlKey || evt.metaKey) || !ctxState.layout || ctxState.bars.length < 5) return;
+        evt.preventDefault();
+        const rect = mainCanvas.getBoundingClientRect();
+        const { padL, plotW } = ctxState.layout;
+        const anchorRatio = Math.max(0, Math.min(1, (evt.clientX - rect.left - padL) / plotW));
+        const curSpan = ctxState.endIdx - ctxState.startIdx + 1;
+        const factor = evt.deltaY > 0 ? 1.18 : 0.84;
+        const nextSpan = Math.max(getMinWindowSize(), Math.min(ctxState.bars.length, Math.round(curSpan * factor)));
+        const anchorIdx = ctxState.startIdx + anchorRatio * (curSpan - 1);
+        const newStart = anchorIdx - anchorRatio * (nextSpan - 1);
+        const newEnd = newStart + nextSpan - 1;
+        [ctxState.startIdx, ctxState.endIdx] = clampWindow(newStart, newEnd);
+        ctxState.hoverIdx = null;
+        redrawAll();
+      },
+      { passive: false }
+    );
+
+    sliderCanvas.addEventListener("mousedown", (evt) => {
+      const n = ctxState.bars.length;
+      if (n < 2) return;
+      const rect = sliderCanvas.getBoundingClientRect();
+      const padL = 54;
+      const padR = ctxState.mode === "intraday" ? 46 : 14;
+      const trackW = Math.max(60, rect.width - padL - padR);
+      const mx = evt.clientX - rect.left;
+      const x1 = padL + (ctxState.startIdx / (n - 1)) * trackW;
+      const x2 = padL + (ctxState.endIdx / (n - 1)) * trackW;
+
+      let mode = "move";
+      if (Math.abs(mx - x1) <= 9) mode = "left";
+      else if (Math.abs(mx - x2) <= 9) mode = "right";
+      else if (mx < x1 || mx > x2) {
+        const clickRatio = Math.max(0, Math.min(1, (mx - padL) / trackW));
+        const span = ctxState.endIdx - ctxState.startIdx;
+        const center = Math.round(clickRatio * (n - 1));
+        [ctxState.startIdx, ctxState.endIdx] = clampWindow(center - Math.floor(span / 2), center + Math.ceil(span / 2));
+        redrawAll();
+        mode = "move";
+      }
+      ctxState.sliderDrag = {
+        mode,
+        startX: evt.clientX,
+        origStart: ctxState.startIdx,
+        origEnd: ctxState.endIdx,
+      };
+    });
+
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(() => {
+        if (ctxState.bars.length) redrawAll();
+      });
+      ro.observe(stageEl);
+    }
+  }
+
+  return {
+    setData({ bars, period, adjust, asOf, prediction, stockName }) {
+      bindEventsOnce();
+      ctxState.mode = "kline";
+      ctxState.bars = Array.isArray(bars) ? bars : [];
+      ctxState.period = period || ctxState.period;
+      ctxState.adjust = adjust || ctxState.adjust;
+      ctxState.asOf = asOf || "";
+      if (stockName !== undefined) ctxState.stockName = stockName;
+      if (prediction !== undefined) ctxState.prediction = prediction;
+
+      for (const m of MA_SERIES_SPEC) {
+        ctxState.ma[m.key] = computeSmaSeries(ctxState.bars, m.period);
+      }
+      [ctxState.startIdx, ctxState.endIdx] = defaultWindowRange();
+      ctxState.hoverIdx = null;
+      ctxState.hoverY = null;
+      redrawAll();
+    },
+    setIntradayData({ points1m, points5m, dates, dates1m, preClose, asOf, prediction = undefined }) {
+      bindEventsOnce();
+      ctxState.mode = "intraday";
+      if (prediction !== undefined) ctxState.prediction = prediction;
+      const normalizePts = (arr) =>
+        (Array.isArray(arr) ? arr : []).map((p) => ({
+          ...p,
+          close: Number(p.price),
+          open: Number(p.price),
+          high: Number(p.price),
+          low: Number(p.price),
+        }));
+      const norm1m = normalizePts(points1m);
+      const norm5m = normalizePts(points5m);
+      if (norm5m.length >= 2) {
+        ctxState.bars = norm5m;
+        ctxState.intraday1m = norm1m;
+        ctxState.intradayBackboneRes = "5m";
+      } else {
+        ctxState.bars = norm1m;
+        ctxState.intraday1m = norm1m;
+        ctxState.intradayBackboneRes = "1m";
+      }
+      ctxState.intradayDates = Array.isArray(dates) && dates.length ? dates : Array.from(new Set(ctxState.bars.map((b) => b.date)));
+      ctxState.intradayDates1m = Array.isArray(dates1m) && dates1m.length ? dates1m : Array.from(new Set(norm1m.map((b) => b.date)));
+      ctxState.intradayPreClose = preClose != null ? Number(preClose) : null;
+      ctxState.asOf = asOf || "";
+      [ctxState.startIdx, ctxState.endIdx] = defaultWindowRange();
+      ctxState.hoverIdx = null;
+      ctxState.hoverY = null;
+      redrawAll();
+    },
+    setPrediction(prediction) {
+      ctxState.prediction = prediction;
+      if (ctxState.bars.length) drawMain();
+    },
+    patchLivePrice(quote) {
+      if (!quote || quote.price == null || !ctxState.bars.length) return;
+      const price = Number(quote.price);
+      if (!Number.isFinite(price) || price <= 0) return;
+
+      const now = new Date();
+      const utcMs = now.getTime() + now.getTimezoneOffset() * 60000;
+      const bj = new Date(utcMs + 8 * 3600000);
+      const todayStr = `${bj.getFullYear()}-${String(bj.getMonth() + 1).padStart(2, "0")}-${String(bj.getDate()).padStart(2, "0")}`;
+      const hhmm = `${String(bj.getHours()).padStart(2, "0")}:${String(bj.getMinutes()).padStart(2, "0")}`;
+      const dtKey = `${todayStr} ${hhmm}`;
+      const preClose = quote.prev_close != null ? Number(quote.prev_close) : ctxState.intradayPreClose;
+
+      if (ctxState.mode === "intraday") {
+        const atRightEdge = ctxState.endIdx >= ctxState.bars.length - 1;
+        const patchSeries = (arr, isFiveMin) => {
+          if (!arr || !arr.length) return;
+          const last = arr[arr.length - 1];
+          const targetTime = isFiveMin
+            ? `${String(bj.getHours()).padStart(2, "0")}:${String(Math.floor(bj.getMinutes() / 5) * 5).padStart(2, "0")}`
+            : hhmm;
+          const targetDt = `${todayStr} ${targetTime}`;
+          if (last.date === todayStr && last.datetime === targetDt) {
+            last.price = price;
+            last.close = price;
+            last.high = Math.max(Number(last.high || price), price);
+            last.low = Math.min(Number(last.low || price), price);
+          } else if (targetDt > (last.datetime || "")) {
+            arr.push({
+              datetime: targetDt,
+              date: todayStr,
+              time: targetTime,
+              price,
+              open: price,
+              high: price,
+              low: price,
+              close: price,
+              avg_price: last.date === todayStr ? last.avg_price : price,
+              prev_close: preClose ?? last.prev_close ?? price,
+              volume: 0,
+            });
+          }
+        };
+
+        if (ctxState.intraday1m.length) {
+          patchSeries(ctxState.intraday1m, false);
+          if (!ctxState.intradayDates1m.includes(todayStr)) ctxState.intradayDates1m.push(todayStr);
+        }
+        const prevLen = ctxState.bars.length;
+        patchSeries(ctxState.bars, ctxState.intradayBackboneRes === "5m");
+        if (!ctxState.intradayDates.includes(todayStr)) ctxState.intradayDates.push(todayStr);
+        if (atRightEdge && ctxState.bars.length > prevLen) {
+          const added = ctxState.bars.length - prevLen;
+          ctxState.endIdx = ctxState.bars.length - 1;
+          ctxState.startIdx = Math.min(ctxState.startIdx + added, ctxState.endIdx);
+        }
+        ctxState.asOf = dtKey;
+        redrawAll();
+        return;
+      }
+
+      // Daily K-line live tail update
+      if (ctxState.period === "day") {
+        const last = ctxState.bars[ctxState.bars.length - 1];
+        if (last && last.date === todayStr) {
+          last.close = price;
+          if (quote.high != null) last.high = Math.max(Number(last.high || price), Number(quote.high));
+          if (quote.low != null) last.low = Math.min(Number(last.low || price), Number(quote.low));
+          last.high = Math.max(last.high, price);
+          last.low = Math.min(last.low, price);
+          if (quote.change_pct != null) last.change_pct = Number(quote.change_pct);
+          if (quote.turnover_pct != null) last.turnover_pct = Number(quote.turnover_pct);
+          for (const m of MA_SERIES_SPEC) {
+            ctxState.ma[m.key] = computeSmaSeries(ctxState.bars, m.period);
+          }
+          redrawAll();
+        }
+      }
+    },
+    mergeLive1m(points1m, dates1m, asOf) {
+      if (ctxState.mode !== "intraday" || !Array.isArray(points1m) || points1m.length < 2) return;
+      const norm1m = points1m.map((p) => ({
+        ...p,
+        close: Number(p.price),
+        open: Number(p.price),
+        high: Number(p.price),
+        low: Number(p.price),
+      }));
+      ctxState.intraday1m = norm1m;
+      ctxState.intradayDates1m = Array.isArray(dates1m) && dates1m.length
+        ? dates1m
+        : Array.from(new Set(norm1m.map((b) => b.date)));
+      if (ctxState.intradayBackboneRes === "1m") {
+        const atRightEdge = ctxState.endIdx >= ctxState.bars.length - 1;
+        const span = ctxState.endIdx - ctxState.startIdx;
+        ctxState.bars = norm1m;
+        ctxState.intradayDates = ctxState.intradayDates1m.slice();
+        if (atRightEdge) {
+          ctxState.endIdx = ctxState.bars.length - 1;
+          ctxState.startIdx = Math.max(0, ctxState.endIdx - span);
+        }
+      }
+      if (asOf) ctxState.asOf = asOf;
+      redrawAll();
+    },
+    toggleMa(maKey) {
+      if (!(maKey in ctxState.maVisible)) return;
+      ctxState.maVisible[maKey] = !ctxState.maVisible[maKey];
+      drawMain();
+      return ctxState.maVisible[maKey];
+    },
   };
+})();
+
+function renderPriceChart(allBars, _unusedDays, prediction = null) {
+  klineChart.setData({
+    bars: allBars || [],
+    period: state.chartPeriod,
+    adjust: state.chartAdjust,
+    prediction,
+  });
 }
 
 function renderStockNews(news, announcements) {
-  const grid = document.getElementById("stock-news-grid");
+  const listEl = document.getElementById("drawer-news-list");
   const merged = [
-    ...(announcements || []).slice(0, 2).map((a) => ({
-      meta: `交易所公告 · ${a.date}${a.is_risk_flag ? " · ⚠️风险关注" : ""}`,
+    ...(announcements || []).slice(0, 6).map((a) => ({
+      meta: `交易所公告 · ${a.date}${a.is_risk_flag ? " · 风险关注" : ""}`,
       title: a.title,
       snippet: a.category || "上市公司公告",
       url: "",
     })),
-    ...(news || []).slice(0, 6).map((n) => ({
+    ...(news || []).slice(0, 10).map((n) => ({
       meta: `${n.source || "东财资讯"} · ${n.date}`,
       title: n.title,
       snippet: n.snippet || "",
       url: n.url || "",
     })),
-  ].slice(0, 6);
+  ];
 
+  const newsBtn = document.getElementById("btn-hero-news");
+  if (newsBtn) {
+    newsBtn.title = merged.length ? `最新资讯与公告 (${merged.length})` : "最新资讯与公告";
+  }
+
+  if (!listEl) return;
   if (!merged.length) {
-    grid.innerHTML = `<div class="muted small">暂无最新资讯与公告</div>`;
+    listEl.innerHTML = `<div class="muted small">暂无最新资讯与公告</div>`;
     return;
   }
 
-  grid.innerHTML = merged
+  listEl.innerHTML = merged
     .map((card) => {
       const tag = card.url ? "a" : "div";
       const attrs = card.url ? `href="${esc(card.url)}" target="_blank"` : "";
@@ -536,30 +2065,607 @@ function renderStockNews(news, announcements) {
     .join("");
 }
 
+function openNewsDrawer() {
+  if (!state.selectedSymbol) return;
+  const ov = state.overviewCache[state.selectedSymbol];
+  const item = state.watchlist.find((x) => x.symbol === state.selectedSymbol);
+  const titleEl = document.getElementById("drawer-news-title");
+  if (titleEl) titleEl.textContent = `${ov?.name || item?.name || state.selectedSymbol} · 最新资讯与公告`;
+  renderStockNews(ov?.news || [], ov?.announcements || []);
+  openModal("drawer-news");
+}
+
 // =====================================================================
-// Inline Stock Predictions, Streaming Debate & Tracking
+// Stock Prediction Playing-Card Deck, Live Rising-Fill Card & Report View
 // =====================================================================
 
-function renderStockPredictionsUI() {
-  const pillsEl = document.getElementById("stock-version-pills");
-  const area = document.getElementById("stock-prediction-area");
+const DEBATE_STAGE_NEXT_CEILING = {
+  run_started: 11,
+  data_fetch: 19,
+  bocha_search: 27,
+  bocha_r1_done: 32,
+  data_ready: 40,
+  fact_sheet: 52,
+  round1_research: 63,
+  round1_done: 70,
+  judge_r1: 77,
+  bocha_followup: 81,
+  judge_r1_done: 87,
+  round2_debate: 91,
+  round2_done: 94,
+  judge_r2: 97,
+  position_advice: 99,
+  done: 100,
+};
 
-  if (!state.stockPredictions.length && !state.currentPrediction) {
-    pillsEl.innerHTML = "";
-    area.innerHTML = `<div class="muted small">当前标的还没有下周推演记录，点击上方「🚀 满血两轮推演」即可开启多空两轮对抗推演。</div>`;
+function fmtElapsedClock(startedAtMs) {
+  if (!startedAtMs) return "00:00";
+  const sec = Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000));
+  const mm = String(Math.floor(sec / 60)).padStart(2, "0");
+  const ss = String(sec % 60).padStart(2, "0");
+  return `${mm}:${ss}`;
+}
+
+function buildRunningCardHtml(run, isActiveObj) {
+  const isError = run.status === "FAILED";
+  const isDone = run.status === "COMPLETED";
+  const doneToneCls = isDone && run.doneTone ? `done-${run.doneTone}` : "";
+  const pct = Math.max(4, Math.min(100, Math.round(run.displayPct ?? run.progress_pct ?? run.pct ?? 4)));
+  const stageLabel = run.label || run.step_label || (isError ? "推演中断" : "推演中");
+  const subTxt = isError
+    ? (run.errorMessage || run.error_message || "点击查看详细报错日志")
+    : (isActiveObj ? `已用时 ${fmtElapsedClock(run.startedAtMs)}` : (run.started_at || "").replace("T", " ").slice(5, 16));
+  const clickAttr = isActiveObj ? "openActiveDebateView()" : `openSavedRunLogView(${run.id})`;
+  const dismissBtn = (isError && (run.runId || run.id))
+    ? `<button type="button" class="pred-run-dismiss" title="移除此异常记录" onclick="event.stopPropagation(); dismissDebateRun(${run.runId || run.id})">✕</button>`
+    : (isError ? `<button type="button" class="pred-run-dismiss" title="关闭" onclick="event.stopPropagation(); dismissActiveDebateCard()">✕</button>` : "");
+
+  return `
+    <div class="pred-card pred-running-card ${isError ? "is-error" : ""} ${isDone ? "is-done" : ""} ${doneToneCls}"
+         ${isActiveObj ? 'id="pred-active-run-card"' : `data-failed-run-id="${run.id}"`}
+         onclick="${clickAttr}" title="${isError ? "点击查看失败步骤与完整日志" : "点击查看实时推演进度与日志"}">
+      <div class="pred-fill-layer" style="height:${pct}%;"></div>
+      <div class="pred-run-fg">
+        <div class="pred-run-top">
+          <span class="pred-run-badge">
+            <span class="pred-orbit-dot"></span>
+            <span>${isError ? "推演中断" : isDone ? "推演完成" : "推演中"}</span>
+          </span>
+          ${dismissBtn}
+        </div>
+        <div class="pred-run-center">
+          <div class="pred-run-pct">${pct}%</div>
+          <div class="pred-run-stage">${esc(stageLabel)}</div>
+          <div class="pred-run-sub">${esc(subTxt)}</div>
+        </div>
+        <div class="pred-run-hint">${isError ? "点击查看失败日志" : "点击查看实时进展"}</div>
+      </div>
+    </div>
+  `;
+}
+
+function updateActiveDebateCardInPlace() {
+  const run = state.activeDebate;
+  if (!run || run.symbol !== state.selectedSymbol) return;
+  const cardEl = document.getElementById("pred-active-run-card");
+  if (!cardEl) {
+    renderStockPredictionsUI();
     return;
   }
+  const pct = Math.max(4, Math.min(100, Math.round(run.displayPct ?? run.pct ?? 4)));
+  const isError = run.status === "FAILED";
+  const isDone = run.status === "COMPLETED";
+  cardEl.classList.toggle("is-error", isError);
+  cardEl.classList.toggle("is-done", isDone);
+  cardEl.classList.toggle("done-bullish", isDone && run.doneTone === "bullish");
+  cardEl.classList.toggle("done-bearish", isDone && run.doneTone === "bearish");
+  cardEl.classList.toggle("done-neutral", isDone && run.doneTone === "neutral");
 
-  pillsEl.innerHTML = state.stockPredictions
-    .slice(0, 6)
-    .map((p) => {
-      const active = state.currentPrediction && state.currentPrediction.id === p.id ? "active" : "";
-      return `<button class="ver-pill ${active}" onclick="switchStockPrediction(${p.id})">${esc(p.week_label.split(" ")[0])} v${p.version}</button>`;
+  const fillEl = cardEl.querySelector(".pred-fill-layer");
+  if (fillEl) fillEl.style.height = `${pct}%`;
+  const pctEl = cardEl.querySelector(".pred-run-pct");
+  if (pctEl) pctEl.textContent = `${pct}%`;
+  const stageEl = cardEl.querySelector(".pred-run-stage");
+  if (stageEl) stageEl.textContent = run.label || (isError ? "推演中断" : "推演中");
+  const subEl = cardEl.querySelector(".pred-run-sub");
+  if (subEl) {
+    subEl.textContent = isError
+      ? (run.errorMessage || "点击查看详细报错日志")
+      : `已用时 ${fmtElapsedClock(run.startedAtMs)}`;
+  }
+  const badgeSpan = cardEl.querySelector(".pred-run-badge span:last-child");
+  if (badgeSpan) badgeSpan.textContent = isError ? "推演中断" : isDone ? "推演完成" : "推演中";
+  const hintEl = cardEl.querySelector(".pred-run-hint");
+  if (hintEl) hintEl.textContent = isError ? "点击查看失败日志" : "点击查看实时进展";
+
+  if (isError && !cardEl.querySelector(".pred-run-dismiss")) {
+    const topEl = cardEl.querySelector(".pred-run-top");
+    if (topEl) {
+      const btnHtml = run.runId
+        ? `<button type="button" class="pred-run-dismiss" title="移除此异常记录" onclick="event.stopPropagation(); dismissDebateRun(${run.runId})">✕</button>`
+        : `<button type="button" class="pred-run-dismiss" title="关闭" onclick="event.stopPropagation(); dismissActiveDebateCard()">✕</button>`;
+      topEl.insertAdjacentHTML("beforeend", btnHtml);
+    }
+  }
+}
+
+function renderStockPredictionsUI() {
+  const gridEl = document.getElementById("stock-prediction-grid");
+  if (!gridEl) return;
+
+  // Sync launch card spinning state
+  const launchCard = document.getElementById("pred-launch-card");
+  const launchStatus = document.getElementById("pred-launch-status");
+  if (launchCard) launchCard.classList.toggle("running", !!state.debateRunning);
+  if (launchStatus) launchStatus.style.display = state.debateRunning ? "inline" : "none";
+
+  // Preserve the leftmost launch card; refresh running, failed, and historical cards
+  gridEl.querySelectorAll(".pred-running-card, .pred-history-card").forEach((el) => el.remove());
+
+  const dynamicChunks = [];
+
+  // 1. Live active run card (immediately to the right of the "+" card!)
+  const activeRun = state.activeDebate;
+  if (activeRun && activeRun.symbol === state.selectedSymbol) {
+    dynamicChunks.push(buildRunningCardHtml(activeRun, true));
+  }
+
+  // 2. Persisted FAILED run cards from SQLite (deduped against activeRun)
+  const failedRuns = (state.stockFailedRuns || []).filter(
+    (r) => !(activeRun && activeRun.runId && Number(activeRun.runId) === Number(r.id))
+  );
+  for (const fr of failedRuns.slice(0, 3)) {
+    dynamicChunks.push(buildRunningCardHtml(fr, false));
+  }
+
+  // 3. Completed historical prediction playing cards
+  const items = state.stockPredictions || [];
+  const iconCheck = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`;
+  const iconRevise = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
+  const iconReview = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/></svg>`;
+  const iconTrash = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>`;
+
+  for (const p of items) {
+    const timeShort = (p.created_at || "").replace("T", " ").slice(5, 16);
+    const rangeStr = (p.expected_low_pct != null && p.expected_high_pct != null)
+      ? `${fmtPct(p.expected_low_pct)} ~ ${fmtPct(p.expected_high_pct)}`
+      : "--";
+    const supStr = p.support_price != null ? `¥${fmtPrice(p.support_price)}` : "--";
+    const resStr = p.resistance_price != null ? `¥${fmtPrice(p.resistance_price)}` : "--";
+
+    dynamicChunks.push(`
+      <div class="pred-card pred-history-card" onclick="openPredictionReport(${p.id})" title="点击查看完整推演过程报告">
+        <div class="pred-card-banner ${ratingClass(p.lights_rating)}">
+          <div class="pred-card-head">
+            <span class="pred-banner-verdict">${esc(p.lights_rating || "--")}</span>
+            ${p.confidence != null ? `<span class="pred-card-conf">${p.confidence}%</span>` : ""}
+          </div>
+          <div class="pred-card-time">${esc(timeShort || "--")}</div>
+        </div>
+
+        <div class="pred-card-content">
+          <div class="pred-card-range-box">
+            <span class="k">预估区间</span>
+            <span class="v">${esc(rangeStr)}</span>
+          </div>
+
+          <div class="pred-card-levels">
+            <div class="pred-level-row">
+              <span class="k">支撑位</span>
+              <span class="v down">${esc(supStr)}</span>
+            </div>
+            <div class="pred-level-row">
+              <span class="k">压力位</span>
+              <span class="v up">${esc(resStr)}</span>
+            </div>
+          </div>
+
+          <div class="pred-card-footer">
+            <button type="button" class="pred-icon-btn" data-tip="周中检查" aria-label="周中检查" onclick="event.stopPropagation(); triggerMidweekCheck(${p.id})">${iconCheck}</button>
+            <button type="button" class="pred-icon-btn warn" data-tip="深度修正" aria-label="深度修正" onclick="event.stopPropagation(); triggerMidweekRevision(${p.id})">${iconRevise}</button>
+            <button type="button" class="pred-icon-btn" data-tip="周末复盘" aria-label="周末复盘" onclick="event.stopPropagation(); triggerWeeklyReview(${p.id})">${iconReview}</button>
+            <button type="button" class="pred-icon-btn warn" data-tip="删除记录" aria-label="删除推演记录" onclick="event.stopPropagation(); deletePrediction(${p.id}, false)">${iconTrash}</button>
+          </div>
+        </div>
+      </div>
+    `);
+  }
+
+  if (dynamicChunks.length) {
+    gridEl.insertAdjacentHTML("beforeend", dynamicChunks.join(""));
+  }
+}
+
+function saveDetailScrollIfVisible() {
+  const detailView = document.getElementById("stock-detail-content");
+  const canvas = document.querySelector(".detail-canvas");
+  if (detailView && detailView.style.display !== "none" && canvas) {
+    state.detailScrollTop = canvas.scrollTop;
+  }
+}
+
+function closePredictionReportView() {
+  state.viewingLiveDebate = null;
+  const reportView = document.getElementById("prediction-report-view");
+  const detailView = document.getElementById("stock-detail-content");
+  if (reportView) reportView.style.display = "none";
+  if (detailView && state.selectedSymbol) detailView.style.display = "block";
+  const targetScroll = state.detailScrollTop || 0;
+  const canvas = document.querySelector(".detail-canvas");
+  if (canvas) {
+    canvas.scrollTop = targetScroll;
+    requestAnimationFrame(() => {
+      canvas.scrollTop = targetScroll;
+    });
+  }
+}
+
+function renderLiveDebateView(run, isLiveActive = false) {
+  const reportView = document.getElementById("prediction-report-view");
+  const detailView = document.getElementById("stock-detail-content");
+  const titleEl = document.getElementById("report-page-title");
+  const metaEl = document.getElementById("report-page-meta");
+  const actionsEl = document.getElementById("report-page-actions");
+  const bodyEl = document.getElementById("prediction-report-body");
+  if (!reportView || !bodyEl || !run) return;
+
+  const isError = run.status === "FAILED";
+  const isDone = run.status === "COMPLETED";
+  const pct = Math.max(4, Math.min(100, Math.round(run.displayPct ?? run.progress_pct ?? run.pct ?? 4)));
+  const stockName = run.stockName || run.stock_name || run.symbol;
+  const runId = run.runId || run.id;
+  const logs = run.logs || [];
+  const errMsg = run.errorMessage || run.error_message || "";
+  const errTb = run.errorTraceback || run.error_traceback || "";
+
+  if (titleEl) {
+    titleEl.textContent = `${stockName} (${run.symbol}) · ${isLiveActive && !isError && !isDone ? "实时推演进度" : `推演日志${runId ? ` #${runId}` : ""}`}`;
+  }
+  if (metaEl) {
+    if (isLiveActive && !isError && !isDone) {
+      metaEl.textContent = `正在执行：${run.label || "推演中"} · 已用时 ${fmtElapsedClock(run.startedAtMs)}`;
+    } else if (isError) {
+      const t0 = String(run.started_at || "").replace("T", " ").slice(0, 19);
+      metaEl.textContent = `推演中断于 ${pct}% (${run.label || run.step_label || "--"})${t0 ? ` · 启动时间 ${t0}` : ""}`;
+    } else {
+      metaEl.textContent = `已完成 · 进度 100%`;
+    }
+  }
+  if (actionsEl) {
+    if (isError) {
+      const iconRetry = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>`;
+      const iconTrash = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>`;
+      actionsEl.innerHTML = `
+        <button type="button" class="circle-icon-btn" data-tip="重新推演" aria-label="重新推演" onclick="retryFromLiveView()">${iconRetry}</button>
+        ${runId ? `<button type="button" class="circle-icon-btn warn" data-tip="删除记录" aria-label="删除记录" onclick="dismissDebateRun(${runId}, true)">${iconTrash}</button>` : ""}
+      `;
+    } else {
+      actionsEl.innerHTML = "";
+    }
+  }
+
+  const milestones = [
+    { name: "数据检索", minPct: 12, donePct: 33 },
+    { name: "事实清洗", minPct: 34, donePct: 48 },
+    { name: "首轮辩论", minPct: 49, donePct: 71 },
+    { name: "二轮质证", minPct: 72, donePct: 92 },
+    { name: "终审落槌", minPct: 93, donePct: 100 },
+  ];
+
+  const msHtml = milestones
+    .map((m) => {
+      let cls = "";
+      let glyph = "○";
+      if (pct >= m.donePct && (!isError || pct > m.donePct)) {
+        cls = "done";
+        glyph = "✓";
+      } else if (pct >= m.minPct) {
+        cls = isError ? "failed" : "active";
+        glyph = isError ? "✕" : "●";
+      }
+      return `<div class="live-ms ${cls}"><span>${glyph}</span><span>${m.name}</span></div>`;
     })
     .join("");
 
-  const p = state.currentPrediction;
-  if (!p) return;
+  const logsHtml = logs.length
+    ? logs
+        .map((lg, idx) => {
+          const isErrItem = lg.step === "error";
+          const isDoneItem = lg.step === "done";
+          const isCurrent = isLiveActive && !isError && !isDone && idx === logs.length - 1;
+          const tsShort = String(lg.ts || "").replace("T", " ").slice(11, 19) || "--:--:--";
+          const dot = isErrItem
+            ? `<span style="color:#f87171;">✕</span>`
+            : isDoneItem
+            ? `<span style="color:#6ee7b7;">✓</span>`
+            : isCurrent
+            ? `<span class="pred-orbit-dot" style="margin-top:5px;"></span>`
+            : `<span style="color:#6ee7b7;">✓</span>`;
+          return `
+            <div class="live-log-item ${isErrItem ? "is-error" : ""} ${isDoneItem ? "is-done" : ""}">
+              ${dot}
+              <span class="live-log-ts">${esc(tsShort)}</span>
+              ${lg.pct != null ? `<span class="live-log-pct">${lg.pct}%</span>` : ""}
+              <span style="flex:1;">${esc(lg.message || lg.label || "")}</span>
+            </div>
+          `;
+        })
+        .join("")
+    : `<div class="muted small">等待任务日志写入...</div>`;
+
+  // Optional live intermediate preview when Round 1 / Judge R1 finishes
+  const inter = run.intermediate || {};
+  let previewHtml = "";
+  if (inter.bull_r1 || inter.bear_r1) {
+    previewHtml += `
+      <div class="inner-block" style="margin-top:14px;">
+        <h4>已产出阶段成果 · 第 1 轮多空核心观点</h4>
+        <div class="two-col">
+          <div class="mini-metric"><div class="k up">多方核心论点</div><div class="small" style="margin-top:4px;">${esc(inter.bull_r1?.core_thesis || "--")}</div></div>
+          <div class="mini-metric"><div class="k down">空方核心风控</div><div class="small" style="margin-top:4px;">${esc(inter.bear_r1?.core_thesis || "--")}</div></div>
+        </div>
+      </div>
+    `;
+  }
+  if (inter.judge_r1?.preliminary_observation) {
+    previewHtml += `
+      <div class="inner-block" style="margin-top:10px;">
+        <h4>已产出阶段成果 · 裁判一审焦点</h4>
+        <div class="small">${esc(inter.judge_r1.preliminary_observation)}</div>
+      </div>
+    `;
+  }
+
+  const errorBlockHtml = isError
+    ? `
+      <div class="live-traceback-box">
+        <div style="font-weight:700; color:#fca5a5; font-size:13px;">失败原因：${esc(errMsg || "未知错误")}</div>
+        ${
+          errTb
+            ? `<details style="margin-top:8px;">
+                <summary class="muted small" style="cursor:pointer;">展开完整异常堆栈（已同步保存至 SQLite 与 data/debate_errors.log）</summary>
+                <pre class="live-traceback-pre">${esc(errTb)}</pre>
+              </details>`
+            : ""
+        }
+      </div>
+    `
+    : "";
+
+  const doneTone = run.doneTone || "neutral";
+  const donePctColor = doneTone === "bullish" ? "#fda4af" : doneTone === "bearish" ? "#6ee7b7" : "#fcd34d";
+  bodyEl.innerHTML = `
+    <div class="live-progress-hero">
+      <div class="live-bar-head">
+        <span class="live-bar-stage">
+          ${!isError && !isDone ? '<span class="pred-orbit-dot"></span>' : ""}
+          <span>${esc(run.label || run.step_label || "推演进度")}</span>
+        </span>
+        <span class="live-bar-pct" style="${isError ? "color:#fca5a5;" : isDone ? `color:${donePctColor};` : ""}">${pct}%</span>
+      </div>
+      <div class="live-bar-track">
+        <div class="live-bar-fill ${isError ? "is-error" : ""} ${isDone ? `is-done done-${doneTone}` : ""}" style="width:${pct}%;"></div>
+      </div>
+      <div class="live-milestones">${msHtml}</div>
+      ${errorBlockHtml}
+    </div>
+
+    <div class="inner-block">
+      <h4>完整推演过程日志（共 ${logs.length} 条）</h4>
+      <div class="live-log-timeline">${logsHtml}</div>
+    </div>
+    ${previewHtml}
+  `;
+
+  if (detailView) detailView.style.display = "none";
+  reportView.style.display = "block";
+}
+
+window.openActiveDebateView = function () {
+  if (!state.activeDebate) return;
+  saveDetailScrollIfVisible();
+  state.viewingLiveDebate = "active";
+  renderLiveDebateView(state.activeDebate, true);
+  const canvas = document.querySelector(".detail-canvas");
+  if (canvas) canvas.scrollTop = 0;
+};
+
+window.openSavedRunLogView = async function (runId) {
+  try {
+    saveDetailScrollIfVisible();
+    const res = await api(`/api/debate/runs/${runId}`);
+    state.viewingLiveDebate = { type: "saved", runId };
+    renderLiveDebateView(res.run, false);
+    const canvas = document.querySelector(".detail-canvas");
+    if (canvas) canvas.scrollTop = 0;
+  } catch (err) {
+    showToast("加载推演日志失败：" + err.message);
+  }
+};
+
+window.dismissActiveDebateCard = function () {
+  if (state.activeDebate && state.activeDebate.status !== "RUNNING") {
+    state.activeDebate = null;
+    renderStockPredictionsUI();
+  }
+};
+
+window.dismissDebateRun = async function (runId, closeView = false) {
+  try {
+    await api(`/api/debate/runs/${runId}`, { method: "DELETE" });
+    state.stockFailedRuns = (state.stockFailedRuns || []).filter((r) => Number(r.id) !== Number(runId));
+    if (state.activeDebate && Number(state.activeDebate.runId) === Number(runId)) {
+      state.activeDebate = null;
+    }
+    if (closeView) closePredictionReportView();
+    renderStockPredictionsUI();
+  } catch (err) {
+    showToast("删除日志失败：" + err.message);
+  }
+};
+
+window.retryFromLiveView = function () {
+  closePredictionReportView();
+  startDebateForSelected();
+};
+
+window.deletePrediction = async function (predId, fromReportView = false) {
+  const ok = await showConfirmDialog({
+    title: "删除推演记录",
+    message: "确定删除这条推演记录吗？删除后不可恢复。",
+    confirmText: "确认删除",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await api(`/api/predictions/${predId}`, { method: "DELETE" });
+    state.stockPredictions = (state.stockPredictions || []).filter((x) => Number(x.id) !== Number(predId));
+    if (fromReportView) closePredictionReportView();
+
+    if (state.stockPredictions.length) {
+      try {
+        const detail = await api(`/api/predictions/${state.stockPredictions[0].id}`);
+        state.currentPrediction = detail.prediction;
+      } catch (_) {
+        state.currentPrediction = null;
+      }
+    } else {
+      state.currentPrediction = null;
+    }
+    klineChart.setPrediction(state.currentPrediction);
+    renderStockPredictionsUI();
+    await loadUsageSummary();
+    if (state.selectedSymbol) {
+      const sb = await api(`/api/reviews/scoreboard?symbol=${state.selectedSymbol}`).catch(() => null);
+      if (sb) {
+        state.stockScoreboard = sb;
+        renderStockScoreboard(sb);
+      }
+    }
+    showToast("推演记录已删除");
+  } catch (err) {
+    showToast("删除推演失败：" + err.message);
+  }
+};
+
+function splitRationaleIntoClaims(rawText) {
+  const txt = String(rawText || "").trim();
+  if (!txt) return [];
+
+  // Split by newlines or explicit numbered prefixes like "1." / "1、" / "一、" / "（1）"
+  let rawSegments = txt
+    .split(/\n+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (rawSegments.length === 1) {
+    const byNum = txt
+      .split(/(?=(?:^|\s)(?:\d+[.、)）]|[一二三四五六七八九十]+、|（\d+）|\(\d+\)))/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (byNum.length >= 2) {
+      rawSegments = byNum;
+    } else {
+      // Fallback: group Chinese sentences cleanly into 2~4 digestible points
+      const sents = txt
+        .split(/(?<=[。！？；])/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (sents.length >= 3) {
+        const grouped = [];
+        for (let i = 0; i < sents.length; i += 2) {
+          grouped.push(sents.slice(i, i + 2).join(""));
+        }
+        rawSegments = grouped;
+      }
+    }
+  }
+
+  return rawSegments.map((seg) => {
+    const cleaned = seg.replace(/^(?:#{1,4}\s*|\*{1,2}|[-•]\s*|\d+[.、)）]\s*|[一二三四五六七八九十]+、\s*|（\d+）\s*|\(\d+\)\s*)/, "").replace(/\*{1,2}/g, "").trim();
+    const colonIdx = cleaned.search(/[：:]/);
+    if (colonIdx > 1 && colonIdx <= 34) {
+      const claim = cleaned.slice(0, colonIdx).trim();
+      const evidence = cleaned.slice(colonIdx + 1).trim();
+      return { claim, evidence: evidence || cleaned };
+    }
+    const firstBreak = cleaned.search(/[。；！？]/);
+    if (firstBreak > 4 && firstBreak < cleaned.length - 4) {
+      const claim = cleaned.slice(0, firstBreak).trim();
+      const evidence = cleaned.slice(firstBreak + 1).trim();
+      return { claim, evidence: evidence || cleaned };
+    }
+    if (cleaned.length > 36) {
+      const commaIdx = cleaned.slice(12, 38).search(/[，,]/);
+      const cut = commaIdx >= 0 ? 12 + commaIdx : 34;
+      return { claim: cleaned.slice(0, cut).trim() + "…", evidence: cleaned };
+    }
+    return { claim: cleaned, evidence: "" };
+  });
+}
+
+function renderClaimCard({ index, claim, evidence = "", refs = [], tone = "judge", kindTag = "", conf = null }) {
+  const hasEvidence = Boolean((evidence && evidence.trim()) || (refs && refs.length));
+  if (!hasEvidence) {
+    return `
+      <div class="arg-static-row">
+        <span class="arg-num ${tone}">${index}</span>
+        <div class="arg-claim-wrap">
+          ${kindTag ? `<span class="arg-kind-tag">${esc(kindTag)}</span>` : ""}
+          <span class="arg-claim">${esc(claim)}</span>
+        </div>
+        ${conf != null ? `<span class="arg-conf">${conf}%</span>` : ""}
+      </div>
+    `;
+  }
+  return `
+    <details class="arg-card">
+      <summary class="arg-summary">
+        <span class="arg-num ${tone}">${index}</span>
+        <div class="arg-claim-wrap">
+          ${kindTag ? `<span class="arg-kind-tag">${esc(kindTag)}</span>` : ""}
+          <span class="arg-claim">${esc(claim)}</span>
+        </div>
+        <div class="arg-right">
+          ${conf != null ? `<span class="arg-conf">${conf}%</span>` : ""}
+          <span class="arg-toggle-pill">论据 <span class="arg-chevron">▾</span></span>
+        </div>
+      </summary>
+      <div class="arg-evidence">
+        ${evidence ? `<div class="arg-evidence-text ${tone}">${esc(evidence)}</div>` : ""}
+        ${
+          refs && refs.length
+            ? `<div class="arg-evidence-refs">${refs.map((r) => `<span class="ev-tag">${esc(r)}</span>`).join("")}</div>`
+            : ""
+        }
+      </div>
+    </details>
+  `;
+}
+
+function bindToggleAllIn(containerEl) {
+  containerEl.querySelectorAll("[data-toggle-scope]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const scopeEl = containerEl.querySelector(btn.dataset.toggleScope);
+      if (!scopeEl) return;
+      const cards = Array.from(scopeEl.querySelectorAll("details.arg-card"));
+      if (!cards.length) return;
+      const anyClosed = cards.some((d) => !d.open);
+      cards.forEach((d) => { d.open = anyClosed; });
+      btn.textContent = anyClosed ? "收起全部论据" : "展开全部论据";
+    });
+  });
+}
+
+function renderPredictionReportPage(p, initialTab = "verdict") {
+  const reportView = document.getElementById("prediction-report-view");
+  const detailView = document.getElementById("stock-detail-content");
+  const titleEl = document.getElementById("report-page-title");
+  const metaEl = document.getElementById("report-page-meta");
+  const actionsEl = document.getElementById("report-page-actions");
+  const bodyEl = document.getElementById("prediction-report-body");
+  if (!reportView || !bodyEl || !p) return;
+
   const j2 = p.judge_r2 || {};
   const j1 = p.judge_r1 || {};
   const pa = p.position_advice || {};
@@ -568,87 +2674,136 @@ function renderStockPredictionsUI() {
   const checks = p.midweek_checks || [];
   const rev = p.weekly_review;
 
-  const renderSideR1 = (cls, title, data) => `
-    <div class="side-box ${cls}">
-      <div style="display:flex; justify-content:space-between; align-items:center;">
-        <strong>${title}</strong>
-        <span class="tag-pill tag-neutral">力度 ${data?.stance_strength ?? "--"}/10</span>
-      </div>
-      <div class="small" style="margin:6px 0;">${esc(data?.core_thesis || "")}</div>
-      ${(data?.points || [])
-        .map(
-          (pt) => `
-        <div class="point-item">
-          <div style="display:flex; justify-content:space-between; font-weight:650; font-size:12.5px;">
-            <span>${esc(pt.title)}</span><span class="muted">${pt.confidence ?? "--"}%</span>
-          </div>
-          <div class="muted small" style="margin-top:4px;">${esc(pt.reasoning)}</div>
-          <div>${(pt.evidence_refs || []).map((r) => `<span class="ev-tag">${esc(r)}</span>`).join("")}</div>
-        </div>
-      `
-        )
-        .join("")}
-      ${
-        (data?.web_sources || []).length
-          ? `<div style="margin-top:8px;">${data.web_sources
-              .slice(0, 5)
-              .map((s) => `<a class="ev-tag" href="${esc(s.url)}" target="_blank">🔗 ${esc((s.title || s.url).slice(0, 20))}</a>`)
-              .join("")}</div>`
-          : ""
-      }
-    </div>
-  `;
-
-  const renderSideR2 = (cls, title, data) => `
-    <div class="side-box ${cls}">
-      <div style="display:flex; justify-content:space-between;">
-        <strong>${title}</strong>
-        <span class="tag-pill tag-neutral">二轮信心 ${data?.updated_confidence ?? "--"}%</span>
-      </div>
-      ${(data?.rebuttals || [])
-        .map(
-          (r) => `
-        <div class="point-item">
-          <div style="font-weight:650; font-size:12.5px;">反驳：${esc(r.target_opponent_point)}</div>
-          <div class="muted small" style="margin-top:3px;">${esc(r.counter_argument)}</div>
-        </div>
-      `
-        )
-        .join("")}
-      ${(data?.answers_to_judge || [])
-        .map(
-          (a) => `
-        <div class="point-item">
-          <div style="font-weight:650; font-size:12.5px;">答裁判：${esc(a.question)}</div>
-          <div class="muted small" style="margin-top:3px;">${esc(a.answer)}</div>
-        </div>
-      `
-        )
-        .join("")}
-      ${data?.closing_statement ? `<div class="small" style="margin-top:8px; color:var(--text-primary);"><strong>结辩：</strong>${esc(data.closing_statement)}</div>` : ""}
-    </div>
-  `;
-
-  const actionButtons =
-    p.id > 0
+  if (titleEl) {
+    titleEl.textContent = p.id > 0
+      ? `${p.stock_name || p.symbol} (${p.symbol}) · ${p.week_label} v${p.version}`
+      : `${p.stock_name || p.symbol} (${p.symbol}) · 17 源一手数据预览`;
+  }
+  if (metaEl) {
+    metaEl.textContent = p.created_at ? `生成时间 ${String(p.created_at).replace("T", " ").slice(0, 16)}` : "实时拉取（0 Token 消耗）";
+  }
+  if (actionsEl) {
+    const iconCheck = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`;
+    const iconRevise = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
+    const iconReview = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/></svg>`;
+    const iconTrash = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>`;
+    actionsEl.innerHTML = p.id > 0
       ? `
-      <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
-        <button class="pill-btn sm" onclick="triggerMidweekCheck(${p.id})">🔍 周中轻量巡检 (DeepSeek)</button>
-        <button class="pill-btn sm accent" onclick="triggerMidweekRevision(${p.id})">🚨 黑天鹅深度修正 (生成 v${p.version + 1})</button>
-        <button class="pill-btn sm" onclick="triggerWeeklyReview(${p.id})">📝 周末客观复盘</button>
-      </div>
-    `
+        <button type="button" class="circle-icon-btn" data-tip="周中检查" aria-label="周中检查" onclick="triggerMidweekCheck(${p.id})">${iconCheck}</button>
+        <button type="button" class="circle-icon-btn warn" data-tip="深度修正" aria-label="深度修正" onclick="triggerMidweekRevision(${p.id})">${iconRevise}</button>
+        <button type="button" class="circle-icon-btn" data-tip="周末复盘" aria-label="周末复盘" onclick="triggerWeeklyReview(${p.id})">${iconReview}</button>
+        <button type="button" class="circle-icon-btn warn" data-tip="删除记录" aria-label="删除推演记录" onclick="deletePrediction(${p.id}, true)">${iconTrash}</button>
+      `
       : "";
+  }
 
-  area.innerHTML = `
-    <div class="sub-tabs" id="inline-pred-tabs">
-      <button class="sub-tab-btn active" data-sub="verdict">终审与持仓预案</button>
-      <button class="sub-tab-btn" data-sub="rounds">两轮辩论实录</button>
-      <button class="sub-tab-btn" data-sub="track">周中追踪 (${checks.length}) & 复盘</button>
-      <button class="sub-tab-btn" data-sub="evidence">17源一手证据 (${(dp.evidence_items || []).length})</button>
+  const renderSideR1 = (cls, title, data) => {
+    const pts = data?.points || [];
+    const sources = (data?.web_sources || []).slice(0, 10);
+    return `
+      <div class="side-box ${cls}">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <strong>${title}</strong>
+          <span class="tag-pill tag-neutral">力度 ${data?.stance_strength ?? "--"}/10</span>
+        </div>
+        ${data?.core_thesis ? `<div class="side-thesis-banner">${esc(data.core_thesis)}</div>` : ""}
+        <div class="claim-list">
+          ${pts
+            .map((pt, idx) =>
+              renderClaimCard({
+                index: idx + 1,
+                claim: pt.title || "核心论点",
+                evidence: pt.reasoning || "",
+                refs: pt.evidence_refs || [],
+                tone: cls,
+                conf: pt.confidence ?? null,
+              })
+            )
+            .join("")}
+        </div>
+        ${
+          data?.weak_link || sources.length
+            ? `<details class="arg-sub-details">
+                <summary>展开短板自省与引用来源 (${sources.length}) ▾</summary>
+                <div style="margin-top:8px; display:flex; flex-direction:column; gap:8px;">
+                  ${data?.weak_link ? `<div class="muted small"><strong>自省短板：</strong>${esc(data.weak_link)}</div>` : ""}
+                  ${
+                    sources.length
+                      ? `<div class="arg-evidence-refs">${sources
+                          .map((s) => `<a class="ev-tag" href="${esc(s.url)}" target="_blank">🔗 ${esc((s.title || s.url).slice(0, 22))}</a>`)
+                          .join("")}</div>`
+                      : ""
+                  }
+                </div>
+              </details>`
+            : ""
+        }
+      </div>
+    `;
+  };
+
+  const renderSideR2 = (cls, title, data) => {
+    const items = [
+      ...(data?.rebuttals || []).map((r) => ({
+        kindTag: "反驳",
+        claim: r.target_opponent_point || "反驳对方论点",
+        evidence: r.counter_argument || "",
+        refs: r.evidence_refs || [],
+      })),
+      ...(data?.answers_to_judge || []).map((a) => ({
+        kindTag: "答裁判",
+        claim: a.question || "回应裁判质证",
+        evidence: a.answer || "",
+        refs: [],
+      })),
+    ];
+    return `
+      <div class="side-box ${cls}">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <strong>${title}</strong>
+          <span class="tag-pill tag-neutral">二轮信心 ${data?.updated_confidence ?? "--"}%</span>
+        </div>
+        ${data?.closing_statement ? `<div class="side-thesis-banner">${esc(data.closing_statement)}</div>` : ""}
+        <div class="claim-list">
+          ${items
+            .map((it, idx) =>
+              renderClaimCard({
+                index: idx + 1,
+                claim: it.claim,
+                evidence: it.evidence,
+                refs: it.refs,
+                tone: cls,
+                kindTag: it.kindTag,
+              })
+            )
+            .join("")}
+        </div>
+      </div>
+    `;
+  };
+
+  const rationaleClaims = splitRationaleIntoClaims(j2.detailed_rationale);
+  const paScenarios = [
+    { claim: "突破压力位应对", evidence: pa.if_breakout_resistance },
+    { claim: "跌破支撑 / 证伪线风控", evidence: pa.if_break_support },
+    { claim: "缩量震荡处理", evidence: pa.if_sideways },
+    { claim: "风控纪律线", evidence: pa.risk_control_line },
+  ].filter((x) => x.evidence);
+
+  const disputes = j1.key_disputes || [];
+  const followupSources = j1.followup_web_sources || [];
+  const runLogs = Array.isArray(p.run_logs) ? p.run_logs : [];
+
+  bodyEl.innerHTML = `
+    <div class="sub-tabs" id="report-pred-tabs">
+      <button class="sub-tab-btn ${initialTab === "verdict" ? "active" : ""}" data-sub="verdict">终审与持仓预案</button>
+      <button class="sub-tab-btn ${initialTab === "rounds" ? "active" : ""}" data-sub="rounds">两轮辩论实录</button>
+      <button class="sub-tab-btn ${initialTab === "track" ? "active" : ""}" data-sub="track">周中追踪 (${checks.length}) & 复盘</button>
+      <button class="sub-tab-btn ${initialTab === "evidence" ? "active" : ""}" data-sub="evidence">17源一手证据 (${(dp.evidence_items || []).length})</button>
+      ${runLogs.length ? `<button class="sub-tab-btn ${initialTab === "logs" ? "active" : ""}" data-sub="logs">推演日志 (${runLogs.length})</button>` : ""}
     </div>
 
-    <div class="sub-pane active" id="sub-verdict">
+    <div class="sub-pane ${initialTab === "verdict" ? "active" : ""}" id="rep-sub-verdict">
       <div class="verdict-banner">
         <div class="lights-tile ${ratingClass(p.lights_rating)}">
           <span class="muted small">盲测关灯评级 · v${p.version}</span>
@@ -656,7 +2811,7 @@ function renderStockPredictionsUI() {
           <span class="muted small" style="margin-top:3px;">置信度 ${p.confidence ?? "--"}%</span>
         </div>
         <div>
-          <div style="font-size:14.5px; font-weight:650; line-height:1.5;">${esc(j2.verdict_summary || j2.revision_reason || "--")}</div>
+          <div style="font-size:15px; font-weight:700; line-height:1.5; color:var(--text-primary);">${esc(j2.verdict_summary || j2.revision_reason || "--")}</div>
           <div class="mini-metrics">
             <div class="mini-metric"><div class="k">预测方向</div><div class="v">${esc(p.expected_direction || "--")}</div></div>
             <div class="mini-metric"><div class="k">预期区间</div><div class="v">${fmtPct(p.expected_low_pct)}~${fmtPct(p.expected_high_pct)}</div></div>
@@ -667,61 +2822,136 @@ function renderStockPredictionsUI() {
       </div>
 
       ${
-        triggers.length
-          ? `<div class="inner-block">
-              <h4>🚨 核心证伪红线（周中追踪标尺）</h4>
-              <ul class="trigger-ul">${triggers.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>
+        rationaleClaims.length
+          ? `<div class="inner-block" id="verdict-rationale-block">
+              <div class="claim-section-head">
+                <h4>裁判终审核心论点</h4>
+                <button type="button" class="toggle-all-btn" data-toggle-scope="#verdict-rationale-block">展开全部论据</button>
+              </div>
+              <div class="claim-list">
+                ${rationaleClaims
+                  .map((c, idx) =>
+                    renderClaimCard({
+                      index: idx + 1,
+                      claim: c.claim,
+                      evidence: c.evidence,
+                      tone: "judge",
+                    })
+                  )
+                  .join("")}
+              </div>
             </div>`
           : ""
       }
 
       ${
-        j2.detailed_rationale
+        triggers.length
           ? `<div class="inner-block">
-              <h4>📜 裁判终审裁决书（严格盲测）</h4>
-              <div class="prose-pre">${esc(j2.detailed_rationale)}</div>
+              <div class="claim-section-head"><h4>核心证伪红线</h4></div>
+              <div class="claim-list">
+                ${triggers
+                  .map((t, idx) =>
+                    renderClaimCard({
+                      index: idx + 1,
+                      claim: t,
+                      tone: "risk",
+                    })
+                  )
+                  .join("")}
+              </div>
             </div>`
           : ""
       }
 
       ${
         pa.action_summary
-          ? `<div class="inner-block" style="border-color: rgba(245,166,35,0.35);">
-              <h4>💼 个性化持仓应对预案（盲测裁决后结合您的持仓生成）</h4>
-              <div class="muted small" style="margin-bottom:6px;">${esc(pa.position_status || "")}</div>
-              <div style="font-weight:650; color:var(--amber); margin-bottom:10px;">${esc(pa.action_summary)}</div>
-              <div class="two-col">
-                <div class="mini-metric"><div class="k">若突破压力位</div><div class="small" style="margin-top:3px;">${esc(pa.if_breakout_resistance || "--")}</div></div>
-                <div class="mini-metric"><div class="k">若跌破支撑 / 证伪线</div><div class="small" style="margin-top:3px;">${esc(pa.if_break_support || "--")}</div></div>
-                <div class="mini-metric"><div class="k">若缩量震荡</div><div class="small" style="margin-top:3px;">${esc(pa.if_sideways || "--")}</div></div>
-                <div class="mini-metric"><div class="k">风控纪律线</div><div class="small" style="margin-top:3px;">${esc(pa.risk_control_line || "--")}</div></div>
+          ? `<div class="inner-block" id="verdict-pa-block" style="border-color: rgba(245,166,35,0.3);">
+              <div class="claim-section-head">
+                <h4>持仓应对预案</h4>
+                ${paScenarios.length ? `<button type="button" class="toggle-all-btn" data-toggle-scope="#verdict-pa-block">展开全部论据</button>` : ""}
+              </div>
+              ${pa.position_status ? `<div class="muted small" style="margin-bottom:6px;">${esc(pa.position_status)}</div>` : ""}
+              <div style="font-size:14px; font-weight:700; color:var(--amber); margin-bottom:10px; line-height:1.45;">${esc(pa.action_summary)}</div>
+              <div class="claim-list">
+                ${paScenarios
+                  .map((sc, idx) =>
+                    renderClaimCard({
+                      index: idx + 1,
+                      claim: sc.claim,
+                      evidence: sc.evidence,
+                      tone: "risk",
+                    })
+                  )
+                  .join("")}
               </div>
             </div>`
           : ""
       }
     </div>
 
-    <div class="sub-pane" id="sub-rounds">
-      <div class="versus-grid">
-        ${renderSideR1("bull", "🔴 多方第 1 轮（看多催化）", p.bull_r1)}
-        ${renderSideR1("bear", "🟢 空方第 1 轮（反共识风控）", p.bear_r1)}
+    <div class="sub-pane ${initialTab === "rounds" ? "active" : ""}" id="rep-sub-rounds">
+      <div class="rounds-toolbar">
+        <span class="rounds-stage-label">第 1 轮 · 多空独立论点（点击论点展开详细论据）</span>
+        <button type="button" class="toggle-all-btn" data-toggle-scope="#rep-sub-rounds">展开全部论据</button>
       </div>
-      <div class="inner-block">
-        <h4>⚖️ 裁判第 1 轮质证清单（不提前站队）</h4>
-        <div class="small" style="margin-bottom:8px;">${esc(j1.preliminary_observation || "")}</div>
-        <div class="two-col">
-          <div class="mini-metric"><div class="k">质证多方</div><div class="small" style="margin-top:4px;">${(j1.questions_for_bull || []).map((q, i) => `${i + 1}. ${esc(q)}`).join("<br/>") || "--"}</div></div>
-          <div class="mini-metric"><div class="k">质证空方</div><div class="small" style="margin-top:4px;">${(j1.questions_for_bear || []).map((q, i) => `${i + 1}. ${esc(q)}`).join("<br/>") || "--"}</div></div>
+      <div class="versus-grid">
+        ${renderSideR1("bull", "多方第 1 轮", p.bull_r1)}
+        ${renderSideR1("bear", "空方第 1 轮", p.bear_r1)}
+      </div>
+
+      <div class="inner-block" style="margin-top:14px;">
+        <div class="claim-section-head">
+          <h4>裁判一审 · 核心争议焦点</h4>
         </div>
+        ${j1.preliminary_observation ? `<div class="side-thesis-banner" style="margin-top:0;">${esc(j1.preliminary_observation)}</div>` : ""}
+        ${
+          disputes.length
+            ? `<div class="claim-list">
+                ${disputes
+                  .map((d, idx) =>
+                    renderClaimCard({
+                      index: idx + 1,
+                      claim: d.topic || "核心争议",
+                      evidence: [
+                        d.bull_claim ? `多方主张：${d.bull_claim}` : "",
+                        d.bear_claim ? `空方主张：${d.bear_claim}` : "",
+                        d.why_it_matters ? `关键影响：${d.why_it_matters}` : "",
+                      ]
+                        .filter(Boolean)
+                        .join("\n"),
+                      tone: "judge",
+                    })
+                  )
+                  .join("")}
+              </div>`
+            : ""
+        }
+        <details class="arg-sub-details">
+          <summary>展开裁判质证问题与第 2 轮追加查证 (${(j1.questions_for_bull || []).length + (j1.questions_for_bear || []).length} 问 · ${followupSources.length} 源) ▾</summary>
+          <div class="two-col" style="margin-top:10px;">
+            <div class="mini-metric"><div class="k up">质证多方</div><div class="small" style="margin-top:4px; line-height:1.55;">${(j1.questions_for_bull || []).map((q, i) => `${i + 1}. ${esc(q)}`).join("<br/>") || "--"}</div></div>
+            <div class="mini-metric"><div class="k down">质证空方</div><div class="small" style="margin-top:4px; line-height:1.55;">${(j1.questions_for_bear || []).map((q, i) => `${i + 1}. ${esc(q)}`).join("<br/>") || "--"}</div></div>
+          </div>
+          ${
+            followupSources.length
+              ? `<div class="arg-evidence-refs" style="margin-top:10px;">${followupSources
+                  .map((s) => `<a class="ev-tag" href="${esc(s.url)}" target="_blank">🔗 ${esc((s.title || s.url).slice(0, 24))}</a>`)
+                  .join("")}</div>`
+              : ""
+          }
+        </details>
+      </div>
+
+      <div class="rounds-toolbar" style="margin-top:16px;">
+        <span class="rounds-stage-label">第 2 轮 · 交叉反驳与答裁判质证</span>
       </div>
       <div class="versus-grid">
-        ${renderSideR2("bull", "🔴 多方第 2 轮反击", p.bull_r2)}
-        ${renderSideR2("bear", "🟢 空方第 2 轮反击", p.bear_r2)}
+        ${renderSideR2("bull", "多方第 2 轮反击", p.bull_r2)}
+        ${renderSideR2("bear", "空方第 2 轮反击", p.bear_r2)}
       </div>
     </div>
 
-    <div class="sub-pane" id="sub-track">
-      ${actionButtons}
+    <div class="sub-pane ${initialTab === "track" ? "active" : ""}" id="rep-sub-track">
       ${
         checks.length
           ? checks
@@ -736,27 +2966,27 @@ function renderStockPredictionsUI() {
               </div>`
               )
               .join("")
-          : `<div class="muted small" style="margin-bottom:10px;">暂无周中巡检记录。</div>`
+          : `<div class="muted small" style="margin-bottom:10px;">暂无周中检查记录，可点击右上角「周中检查」发起巡检。</div>`
       }
       ${
         rev
           ? `<div class="inner-block">
-              <h4>📝 周末复盘（实盘 ${fmtPct(rev.actual_pct)} · 多 ${rev.bull_score} / 空 ${rev.bear_score} / 裁判 ${rev.judge_score}）</h4>
+              <h4>周末复盘（实盘 ${fmtPct(rev.actual_pct)} · 多 ${rev.bull_score} / 空 ${rev.bear_score} / 裁判 ${rev.judge_score}）</h4>
               <div class="prose-pre">${esc(rev.review_markdown)}</div>
             </div>`
           : ""
       }
     </div>
 
-    <div class="sub-pane" id="sub-evidence">
+    <div class="sub-pane ${initialTab === "evidence" ? "active" : ""}" id="rep-sub-evidence">
       <div class="inner-block">
-        <h4>📡 数据源健康度 (${dp.ok_source_count ?? "--"}/${dp.total_source_count ?? "--"})</h4>
+        <h4>数据源健康度 (${dp.ok_source_count ?? "--"}/${dp.total_source_count ?? "--"})</h4>
         <div>${Object.entries(dp.sources_status || {})
           .map(([k, v]) => `<span class="ev-tag" style="color:${v === "ok" ? "#2eb86b" : "#e24c4b"}">${esc(k)}: ${esc(v)}</span>`)
           .join("")}</div>
       </div>
       <div class="inner-block">
-        <h4>📑 编号一手证据</h4>
+        <h4>编号一手证据</h4>
         ${(dp.evidence_items || [])
           .map(
             (ev) => `<div style="padding:6px 0; border-bottom:1px solid var(--border-subtle); font-size:12.5px;">
@@ -766,41 +2996,139 @@ function renderStockPredictionsUI() {
           .join("")}
       </div>
     </div>
+
+    ${
+      runLogs.length
+        ? `<div class="sub-pane ${initialTab === "logs" ? "active" : ""}" id="rep-sub-logs">
+            <div class="inner-block">
+              <h4>完整推演过程日志（共 ${runLogs.length} 步）</h4>
+              <div class="live-log-timeline">
+                ${runLogs
+                  .map(
+                    (lg) => `
+                  <div class="live-log-item ${lg.step === "error" ? "is-error" : lg.step === "done" ? "is-done" : ""}">
+                    <span style="color:${lg.step === "error" ? "#f87171" : "#6ee7b7"};">${lg.step === "error" ? "✕" : "✓"}</span>
+                    <span class="live-log-ts">${esc(String(lg.ts || "").replace("T", " ").slice(11, 19))}</span>
+                    ${lg.pct != null ? `<span class="live-log-pct">${lg.pct}%</span>` : ""}
+                    <span style="flex:1;">${esc(lg.message || lg.label || "")}</span>
+                  </div>`
+                  )
+                  .join("")}
+              </div>
+            </div>
+          </div>`
+        : ""
+    }
   `;
 
-  area.querySelector("#inline-pred-tabs").addEventListener("click", (e) => {
+  bodyEl.querySelector("#report-pred-tabs").addEventListener("click", (e) => {
     const btn = e.target.closest(".sub-tab-btn");
     if (!btn) return;
-    area.querySelectorAll(".sub-tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
-    area.querySelectorAll(".sub-pane").forEach((sp) => sp.classList.toggle("active", sp.id === `sub-${btn.dataset.sub}`));
+    bodyEl.querySelectorAll(".sub-tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    bodyEl.querySelectorAll(".sub-pane").forEach((sp) => sp.classList.toggle("active", sp.id === `rep-sub-${btn.dataset.sub}`));
   });
+  bindToggleAllIn(bodyEl);
+
+  saveDetailScrollIfVisible();
+  if (detailView) detailView.style.display = "none";
+  reportView.style.display = "block";
+  const canvas = document.querySelector(".detail-canvas");
+  if (canvas) canvas.scrollTop = 0;
 }
 
-window.switchStockPrediction = async function (predId) {
+window.openPredictionReport = async function (predId, initialTab = "verdict") {
   try {
+    state.viewingLiveDebate = null;
     const detail = await api(`/api/predictions/${predId}`);
     state.currentPrediction = detail.prediction;
-    renderStockPredictionsUI();
-    const ov = state.overviewCache[state.selectedSymbol];
-    if (ov) renderPriceChart(ov.bars || [], state.chartDays, state.currentPrediction);
+    klineChart.setPrediction(state.currentPrediction);
+    renderPredictionReportPage(state.currentPrediction, initialTab);
   } catch (err) {
-    showToast(err.message);
+    showToast("加载推演报告失败：" + err.message);
   }
 };
+
+window.switchStockPrediction = window.openPredictionReport;
+
+function syncFocusTriggerState() {
+  const trigger = document.getElementById("btn-toggle-focus");
+  const label = document.getElementById("btn-toggle-focus-label");
+  const input = document.getElementById("debate-custom-focus");
+  if (!trigger) return;
+  const hasText = !!(input && input.value.trim());
+  trigger.classList.toggle("has-focus", hasText);
+  if (label) label.textContent = hasText ? "已填焦点" : "关注焦点";
+}
+
+let _debateTicker = null;
+
+function stopDebateTicker() {
+  if (_debateTicker) {
+    clearInterval(_debateTicker);
+    _debateTicker = null;
+  }
+}
+
+function startDebateTicker() {
+  stopDebateTicker();
+  _debateTicker = setInterval(() => {
+    const run = state.activeDebate;
+    if (!run || run.status !== "RUNNING") {
+      stopDebateTicker();
+      return;
+    }
+    const ceiling = DEBATE_STAGE_NEXT_CEILING[run.step] ?? 96;
+    if (run.displayPct < ceiling) {
+      run.displayPct = Math.min(ceiling, run.displayPct + 0.45);
+    }
+    updateActiveDebateCardInPlace();
+    if (state.viewingLiveDebate === "active") {
+      renderLiveDebateView(run, true);
+    }
+  }, 1000);
+}
 
 async function startDebateForSelected() {
   if (state.debateRunning || !state.selectedSymbol) return;
   const symbol = state.selectedSymbol;
-  const customFocus = document.getElementById("debate-custom-focus").value.trim();
-  const logEl = document.getElementById("debate-progress-log");
-  logEl.style.display = "flex";
-  logEl.innerHTML = `<div class="log-line"><span>⏳</span><span>正在启动 ${symbol} 满血两轮推演...</span></div>`;
-  logEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  const item = state.watchlist.find((x) => x.symbol === symbol);
+  const stockName = item?.name || state.overviewCache[symbol]?.name || symbol;
+  const inputEl = document.getElementById("debate-custom-focus");
+  const customFocus = inputEl ? inputEl.value.trim() : "";
+  closeModal("modal-debate-focus");
+  syncFocusTriggerState();
 
   state.debateRunning = true;
-  const btn = document.getElementById("btn-start-debate");
-  btn.disabled = true;
-  btn.textContent = "推演进行中...";
+  state.activeDebate = {
+    symbol,
+    stockName,
+    runId: null,
+    status: "RUNNING",
+    step: "run_started",
+    label: "启动推演",
+    pct: 5,
+    displayPct: 5,
+    startedAtMs: Date.now(),
+    logs: [
+      {
+        ts: new Date().toTimeString().slice(0, 8),
+        step: "run_started",
+        label: "启动推演",
+        pct: 5,
+        message: `正在启动 ${stockName} (${symbol}) 推演任务...`,
+      },
+    ],
+    intermediate: {},
+    errorMessage: "",
+    errorTraceback: "",
+  };
+  renderStockPredictionsUI();
+  startDebateTicker();
+
+  const cardEl = document.getElementById("pred-launch-card");
+  const statusEl = document.getElementById("pred-launch-status");
+  if (cardEl) cardEl.classList.add("running");
+  if (statusEl) statusEl.style.display = "inline";
 
   try {
     const res = await fetch("/api/debate/stream", {
@@ -813,6 +3141,7 @@ async function startDebateForSelected() {
     const reader = res.body.getReader();
     const decoder = new TextDecoder("utf-8");
     let buffer = "";
+    let sawTerminal = false;
 
     while (true) {
       const { value, done } = await reader.read();
@@ -825,60 +3154,139 @@ async function startDebateForSelected() {
         const line = chunk.split("\n").find((l) => l.startsWith("data: "));
         if (!line) continue;
         const evt = JSON.parse(line.slice(6));
-        const cls = evt.step === "done" ? "done" : evt.step === "error" ? "err" : "";
-        const icon = evt.step === "done" ? "✅" : evt.step === "error" ? "❌" : "▸";
-        logEl.innerHTML += `<div class="log-line ${cls}"><span>${icon}</span><span>${esc(evt.message)}</span></div>`;
-        logEl.scrollTop = logEl.scrollHeight;
+        const run = state.activeDebate;
+        if (!run) continue;
+
+        if (evt.run_id) run.runId = evt.run_id;
+        if (evt.step && evt.step !== "error") run.step = evt.step;
+        if (evt.label) run.label = evt.label;
+        if (typeof evt.pct === "number") {
+          run.pct = Math.max(run.pct, evt.pct);
+          run.displayPct = Math.max(run.displayPct, evt.pct);
+        }
+        run.logs.push({
+          ts: evt.ts || new Date().toTimeString().slice(0, 8),
+          step: evt.step,
+          label: evt.label || "",
+          pct: evt.pct ?? Math.round(run.displayPct),
+          message: evt.message || "",
+        });
+
+        if (evt.step === "round1_done" && evt.data) {
+          run.intermediate.bull_r1 = evt.data.bull_r1;
+          run.intermediate.bear_r1 = evt.data.bear_r1;
+        } else if (evt.step === "judge_r1_done" && evt.data) {
+          run.intermediate.judge_r1 = evt.data.judge_r1;
+        } else if (evt.step === "round2_done" && evt.data) {
+          run.intermediate.bull_r2 = evt.data.bull_r2;
+          run.intermediate.bear_r2 = evt.data.bear_r2;
+        }
 
         if (evt.step === "done" && evt.data?.prediction) {
-          state.currentPrediction = evt.data.prediction;
+          sawTerminal = true;
+          stopDebateTicker();
+          const finishedPred = evt.data.prediction;
+          const dir = String(finishedPred.expected_direction || "").toUpperCase();
+          const toneByRating = ratingClass(finishedPred.lights_rating);
+          const doneTone = toneByRating !== "neutral"
+            ? toneByRating
+            : (dir === "UP" ? "bullish" : dir === "DOWN" ? "bearish" : "neutral");
+          run.status = "COMPLETED";
+          run.doneTone = doneTone;
+          run.pct = 100;
+          run.displayPct = 100;
+          run.label = finishedPred.lights_rating || "推演完成";
+          updateActiveDebateCardInPlace();
+          const wasViewingLive = state.viewingLiveDebate === "active";
+          if (wasViewingLive) renderLiveDebateView(run, true);
+          state.currentPrediction = finishedPred;
           showToast("本周推演完成并已存档！");
-          await loadWatchlist(true);
+
+          await new Promise((r) => setTimeout(r, 750));
+          state.activeDebate = null;
+          await Promise.all([loadWatchlist(true), loadUsageSummary()]);
+          if (wasViewingLive && finishedPred?.id) {
+            openPredictionReport(finishedPred.id, "verdict");
+          }
         } else if (evt.step === "error") {
-          showToast("推演中断：" + evt.message);
+          sawTerminal = true;
+          stopDebateTicker();
+          run.status = "FAILED";
+          run.label = "推演中断";
+          run.errorMessage = evt.message || "未知错误";
+          run.errorTraceback = evt.data?.traceback || "";
+          updateActiveDebateCardInPlace();
+          if (state.viewingLiveDebate === "active") {
+            renderLiveDebateView(run, true);
+          }
+          showToast("推演中断，点击红色卡片查看详细日志");
+        } else {
+          updateActiveDebateCardInPlace();
+          if (state.viewingLiveDebate === "active") {
+            renderLiveDebateView(run, true);
+          }
         }
       }
     }
+    if (!sawTerminal && state.activeDebate && state.activeDebate.status === "RUNNING") {
+      stopDebateTicker();
+      const msg = "推演流连接意外断开，可点击卡片查看已记录步骤。";
+      state.activeDebate.status = "FAILED";
+      state.activeDebate.label = "连接断开";
+      state.activeDebate.errorMessage = msg;
+      state.activeDebate.logs.push({
+        ts: new Date().toTimeString().slice(0, 8),
+        step: "error",
+        label: "连接断开",
+        pct: Math.round(state.activeDebate.displayPct),
+        message: msg,
+      });
+      updateActiveDebateCardInPlace();
+      if (state.viewingLiveDebate === "active") {
+        renderLiveDebateView(state.activeDebate, true);
+      }
+      showToast(msg);
+    }
   } catch (err) {
-    logEl.innerHTML += `<div class="log-line err"><span>❌</span><span>${esc(err.message)}</span></div>`;
-    showToast("推演失败：" + err.message);
+    stopDebateTicker();
+    if (state.activeDebate) {
+      state.activeDebate.status = "FAILED";
+      state.activeDebate.label = "推演失败";
+      state.activeDebate.errorMessage = err.message || String(err);
+      state.activeDebate.logs.push({
+        ts: new Date().toTimeString().slice(0, 8),
+        step: "error",
+        label: "推演失败",
+        pct: Math.round(state.activeDebate.displayPct),
+        message: err.message || String(err),
+      });
+      updateActiveDebateCardInPlace();
+      if (state.viewingLiveDebate === "active") {
+        renderLiveDebateView(state.activeDebate, true);
+      }
+    }
+    showToast("推演失败，点击卡片查看日志");
   } finally {
+    stopDebateTicker();
     state.debateRunning = false;
-    btn.disabled = false;
-    btn.textContent = "🚀 满血两轮推演";
+    if (cardEl) cardEl.classList.remove("running");
+    if (statusEl) statusEl.style.display = "none";
   }
 }
 
-document.getElementById("btn-start-debate").addEventListener("click", startDebateForSelected);
-document.getElementById("btn-hero-debate").addEventListener("click", () => {
-  document.getElementById("btn-start-debate").scrollIntoView({ behavior: "smooth", block: "center" });
+document.getElementById("pred-launch-card").addEventListener("click", () => {
   startDebateForSelected();
 });
-
-document.getElementById("btn-preview-packet").addEventListener("click", async () => {
-  if (!state.selectedSymbol) return;
-  showToast("正在免费拉取 17 项一手 A 股数据...");
-  try {
-    const packet = await api(`/api/data/packet/${state.selectedSymbol}?fresh=true`);
-    state.currentPrediction = {
-      id: 0,
-      symbol: packet.symbol,
-      stock_name: packet.name,
-      week_label: "数据预览",
-      version: 0,
-      lights_rating: "数据就绪",
-      expected_direction: "--",
-      data_packet: packet,
-      judge_r2: { verdict_summary: `已实时拉取 ${packet.ok_source_count}/${packet.total_source_count} 源一手数据（共 ${packet.evidence_items.length} 条证据，0 Token 消耗）。` },
-      midweek_checks: [],
-    };
-    renderStockPredictionsUI();
-    const evBtn = document.querySelector('[data-sub="evidence"]');
-    if (evBtn) evBtn.click();
-  } catch (err) {
-    showToast("预览数据失败：" + err.message);
-  }
+document.getElementById("btn-toggle-focus").addEventListener("click", (e) => {
+  e.stopPropagation();
+  openModal("modal-debate-focus");
+  const input = document.getElementById("debate-custom-focus");
+  if (input) setTimeout(() => input.focus(), 40);
 });
+document.getElementById("btn-focus-go").addEventListener("click", () => {
+  startDebateForSelected();
+});
+document.getElementById("debate-custom-focus")?.addEventListener("input", syncFocusTriggerState);
 
 // =====================================================================
 // Add Stock Modal Search & CRUD
@@ -960,7 +3368,14 @@ document.getElementById("form-add-stock").addEventListener("submit", async (e) =
 document.getElementById("btn-hero-remove").addEventListener("click", async () => {
   if (!state.selectedSymbol) return;
   const item = state.watchlist.find((x) => x.symbol === state.selectedSymbol);
-  if (!confirm(`确定将「${item?.name || state.selectedSymbol}」移出自选（含其本地流水与推演）吗？`)) return;
+  const label = item?.name ? `${item.name} (${state.selectedSymbol})` : state.selectedSymbol;
+  const ok = await showConfirmDialog({
+    title: "移出自选",
+    message: `确定将「${label}」移出自选吗？本地交易流水与历史推演记录将继续保留，重新加入自选后可直接查看。`,
+    confirmText: "移出自选",
+    danger: true,
+  });
+  if (!ok) return;
   try {
     await api(`/api/watchlist/${state.selectedSymbol}`, { method: "DELETE" });
     showToast("已移出自选");
@@ -1010,10 +3425,11 @@ function updateTradePreview() {
   if (feeInput !== "") {
     estFee = Number(feeInput);
   } else if (type === "BUY" || type === "SELL") {
-    const commRate = Number(state.settings.default_commission_rate || 0.00025);
-    const minComm = Number(state.settings.min_commission || 5);
-    const stamp = type === "SELL" ? Number(state.settings.stamp_duty_rate || 0.0005) : 0;
-    const transfer = Number(state.settings.transfer_fee_rate || 0.00001);
+    const _num = (v, fb) => (v !== undefined && v !== null && String(v).trim() !== "" && !Number.isNaN(Number(v)) ? Number(v) : fb);
+    const commRate = _num(state.settings.default_commission_rate, 0.00025);
+    const minComm = _num(state.settings.min_commission, 5);
+    const stamp = type === "SELL" ? _num(state.settings.stamp_duty_rate, 0.0005) : 0;
+    const transfer = _num(state.settings.transfer_fee_rate, 0.00001);
     estFee = Math.max(gross * commRate, minComm) + gross * (stamp + transfer);
   }
   preview.textContent = `成交额 ¥${fmtMoney(gross)} · 预估费用 ¥${fmtMoney(estFee)}`;
@@ -1123,7 +3539,13 @@ async function openHistoryDrawer(symbol) {
 }
 
 window.deleteTrade = async function (tradeId) {
-  if (!confirm("确定删除该记录并重算持仓成本吗？")) return;
+  const ok = await showConfirmDialog({
+    title: "删除流水",
+    message: "确定删除该条交易记录并重新计算持仓成本吗？",
+    confirmText: "确认删除",
+    danger: true,
+  });
+  if (!ok) return;
   try {
     await api(`/api/trades/${tradeId}`, { method: "DELETE" });
     showToast("已删除并重算");
@@ -1140,28 +3562,34 @@ window.deleteTrade = async function (tradeId) {
 
 window.triggerMidweekCheck = async function (predId) {
   const note = prompt("（可选）输入突发消息或备注，留空则由 DeepSeek 自动拉最新价与快讯巡检：", "") ?? "";
-  showToast("DeepSeek 正在轻量巡检...");
+  showToast("DeepSeek 正在周中检查...");
   try {
     const res = await api(`/api/tracking/check/${predId}`, { method: "POST", body: JSON.stringify({ user_note: note }) });
-    showToast(`巡检完成：${res.check.severity}`);
-    await switchStockPrediction(predId);
-    const tBtn = document.querySelector('[data-sub="track"]');
-    if (tBtn) tBtn.click();
+    showToast(`周中检查完成：${res.check.severity}`);
+    if (state.selectedSymbol) {
+      const predList = await api(`/api/predictions?symbol=${state.selectedSymbol}&limit=30`);
+      state.stockPredictions = predList.items || [];
+      renderStockPredictionsUI();
+    }
+    await openPredictionReport(predId, "track");
   } catch (err) {
-    showToast("巡检失败：" + err.message);
+    showToast("周中检查失败：" + err.message);
   }
 };
 
 window.triggerMidweekRevision = async function (predId) {
   const note = prompt("输入触发深度修正的原因（保留原判 v1 并生成新版本）：", "周中异动复评");
   if (note === null) return;
-  showToast("Gemini 4 Carbon 正在生成修正版...");
+  showToast("正在生成深度修正版...");
   try {
     const res = await api(`/api/tracking/revise/${predId}`, { method: "POST", body: JSON.stringify({ user_note: note }) });
-    showToast(`已生成修正版 v${res.prediction.version}`);
-    await loadWatchlist(true);
+    showToast(`已生成深度修正版 v${res.prediction.version}`);
+    await Promise.all([loadWatchlist(true), loadUsageSummary()]);
+    if (res.prediction?.id) {
+      await openPredictionReport(res.prediction.id, "verdict");
+    }
   } catch (err) {
-    showToast("修正失败：" + err.message);
+    showToast("深度修正失败：" + err.message);
   }
 };
 
@@ -1169,10 +3597,20 @@ window.triggerWeeklyReview = async function (predId) {
   showToast("正在拉取真实周 K 并生成周末复盘...");
   try {
     const res = await api(`/api/reviews/${predId}`, { method: "POST", body: JSON.stringify({}) });
-    showToast(`复盘完成！沉淀 ${res.review.lessons.length} 条记忆`);
-    if (state.selectedSymbol) await selectStock(state.selectedSymbol);
+    showToast(`周末复盘完成！沉淀 ${res.review.lessons.length} 条记忆`);
+    if (state.selectedSymbol) {
+      const [predList, sb] = await Promise.all([
+        api(`/api/predictions?symbol=${state.selectedSymbol}&limit=30`),
+        api(`/api/reviews/scoreboard?symbol=${state.selectedSymbol}`),
+      ]);
+      state.stockPredictions = predList.items || [];
+      state.stockScoreboard = sb;
+      renderStockScoreboard(sb);
+      renderStockPredictionsUI();
+    }
+    await openPredictionReport(predId, "track");
   } catch (err) {
-    showToast("复盘失败：" + err.message);
+    showToast("周末复盘失败：" + err.message);
   }
 };
 
@@ -1180,75 +3618,401 @@ window.triggerWeeklyReview = async function (predId) {
 // Settings Popup Modal
 // =====================================================================
 
+// =====================================================================
+// Custom Dark Dropdown Enhancer for Settings Modal
+// =====================================================================
+
+const customSelectRegistry = new Map();
+let activeCustomMenu = null;
+
+function closeActiveCustomMenu() {
+  if (!activeCustomMenu) return;
+  activeCustomMenu.menu.remove();
+  activeCustomMenu.trigger.classList.remove("open");
+  activeCustomMenu = null;
+}
+
+function syncCustomSelect(selectEl) {
+  const entry = customSelectRegistry.get(selectEl);
+  if (!entry) return;
+  const opt = selectEl.options[selectEl.selectedIndex] || selectEl.options[0];
+  entry.labelEl.textContent = opt ? opt.textContent : "";
+  entry.trigger.style.display = selectEl.dataset.hiddenByLogic === "1" ? "none" : "inline-flex";
+}
+
+function syncAllCustomSelects() {
+  customSelectRegistry.forEach((_entry, sel) => syncCustomSelect(sel));
+}
+
+function enhanceSettingsSelects() {
+  const selects = document.querySelectorAll("#modal-settings select");
+  selects.forEach((sel) => {
+    if (customSelectRegistry.has(sel)) return;
+    sel.classList.add("cselect-native");
+
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.className = "cselect-trigger";
+    if (sel.classList.contains("provider-select")) {
+      trigger.classList.add("pill");
+      if (sel.classList.contains("role-eval")) trigger.classList.add("role-eval");
+      if (sel.classList.contains("role-clean")) trigger.classList.add("role-clean");
+      if (sel.classList.contains("role-search")) trigger.classList.add("role-search");
+    }
+
+    const labelEl = document.createElement("span");
+    labelEl.className = "cselect-label";
+
+    const chevron = document.createElement("span");
+    chevron.className = "cselect-chevron";
+    chevron.innerHTML = `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>`;
+
+    trigger.appendChild(labelEl);
+    trigger.appendChild(chevron);
+    sel.parentNode.insertBefore(trigger, sel.nextSibling);
+
+    customSelectRegistry.set(sel, { trigger, labelEl });
+    syncCustomSelect(sel);
+
+    trigger.addEventListener("click", (evt) => {
+      evt.preventDefault();
+      evt.stopPropagation();
+
+      if (activeCustomMenu && activeCustomMenu.select === sel) {
+        closeActiveCustomMenu();
+        return;
+      }
+      closeActiveCustomMenu();
+
+      const menu = document.createElement("div");
+      menu.className = "cselect-menu";
+
+      Array.from(sel.options).forEach((opt) => {
+        const item = document.createElement("button");
+        item.type = "button";
+        item.className = "cselect-option" + (opt.value === sel.value ? " selected" : "");
+        item.innerHTML = `<span>${esc(opt.textContent)}</span><span class="cselect-check"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg></span>`;
+        item.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (sel.value !== opt.value) {
+            sel.value = opt.value;
+            sel.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+          syncCustomSelect(sel);
+          closeActiveCustomMenu();
+        });
+        menu.appendChild(item);
+      });
+
+      document.body.appendChild(menu);
+      const rect = trigger.getBoundingClientRect();
+      const naturalW = Math.ceil(menu.scrollWidth) + 6;
+      const menuW = trigger.classList.contains("pill")
+        ? Math.max(rect.width, naturalW, 168)
+        : Math.max(rect.width, naturalW);
+      menu.style.width = `${menuW}px`;
+
+      const menuH = Math.min(256, menu.scrollHeight + 4);
+      const spaceBelow = window.innerHeight - rect.bottom - 12;
+      const top = spaceBelow >= menuH || spaceBelow >= rect.top ? rect.bottom + 6 : Math.max(8, rect.top - menuH - 6);
+      const left = Math.min(window.innerWidth - menuW - 10, Math.max(8, rect.left));
+      menu.style.top = `${top}px`;
+      menu.style.left = `${left}px`;
+
+      trigger.classList.add("open");
+      activeCustomMenu = { select: sel, trigger, menu };
+    });
+  });
+}
+
+document.addEventListener("click", (e) => {
+  if (activeCustomMenu && !e.target.closest(".cselect-menu") && !e.target.closest(".cselect-trigger")) {
+    closeActiveCustomMenu();
+  }
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeActiveCustomMenu();
+});
+window.addEventListener("resize", closeActiveCustomMenu);
+document.querySelector("#modal-settings .modal-scroll-body")?.addEventListener("scroll", closeActiveCustomMenu);
+
+enhanceSettingsSelects();
+
+function syncModelSelectWithInput(selectId, inputId, value) {
+  const sel = document.getElementById(selectId);
+  const inp = document.getElementById(inputId);
+  if (!sel || !inp) return;
+  const val = String(value || "").trim();
+  const presetValues = Array.from(sel.options)
+    .map((o) => o.value)
+    .filter((v) => v !== "__custom__");
+  if (val && presetValues.includes(val)) {
+    sel.value = val;
+    inp.value = val;
+    inp.style.display = "none";
+  } else if (val) {
+    sel.value = "__custom__";
+    inp.value = val;
+    inp.style.display = "block";
+  } else {
+    sel.value = presetValues[0] || "__custom__";
+    inp.value = sel.value === "__custom__" ? "" : sel.value;
+    inp.style.display = sel.value === "__custom__" ? "block" : "none";
+  }
+}
+
+function updateSettingsSectionVisibility() {
+  const rProv = document.getElementById("reasoning-provider-select")?.value || "gemini";
+  const cProv = document.getElementById("cleaning-provider-select")?.value || "deepseek";
+  const sProv = document.getElementById("search-provider-select")?.value || "bocha";
+
+  const gFields = document.getElementById("reasoning-gemini-fields");
+  const cFields = document.getElementById("reasoning-compat-fields");
+  if (gFields) gFields.style.display = rProv === "gemini" ? "flex" : "none";
+  if (cFields) cFields.style.display = rProv === "gemini" ? "none" : "flex";
+
+  // Cleaning custom provider switches model selector to custom text input if needed
+  const dsSel = document.getElementById("deepseek-model-select");
+  const dsInp = document.getElementById("deepseek-model-input");
+  if (dsSel && dsInp) {
+    if (cProv === "openai_compat") {
+      dsSel.dataset.hiddenByLogic = "1";
+      dsInp.style.display = "block";
+    } else {
+      dsSel.dataset.hiddenByLogic = "0";
+      dsInp.style.display = dsSel.value === "__custom__" ? "block" : "none";
+    }
+    syncCustomSelect(dsSel);
+  }
+
+  const bField = document.getElementById("search-bocha-field");
+  const oField = document.getElementById("search-other-field");
+  if (bField) bField.style.display = sProv === "bocha" ? "flex" : "none";
+  if (oField) oField.style.display = sProv === "bocha" ? "none" : "flex";
+
+  // Update live status badges based on active provider
+  const setB = (id, ok) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = ok ? "已配置" : "未配置";
+    el.classList.toggle("ok", !!ok);
+  };
+  setB("badge-reasoning", rProv === "gemini" ? state.settings.has_gemini_api_key : state.settings.has_reasoning_api_key);
+  setB("badge-cleaning", state.settings.has_deepseek_api_key);
+  setB("badge-search", sProv === "bocha" ? state.settings.has_bocha_api_key : state.settings.has_search_api_key);
+}
+
 async function loadSettings() {
   try {
     const data = await api("/api/settings");
     state.settings = data.settings || {};
-    const form = document.getElementById("settings-form");
-    for (const [k, v] of Object.entries(state.settings)) {
-      const inp = form.elements.namedItem(k);
-      if (inp) inp.value = v ?? "";
+    const forms = [document.getElementById("settings-form"), document.getElementById("fees-form")].filter(Boolean);
+    for (const form of forms) {
+      for (const [k, v] of Object.entries(state.settings)) {
+        const inp = form.elements.namedItem(k);
+        if (!inp) continue;
+        inp.value = v ?? "";
+      }
     }
-    const setB = (id, ok, defTxt) => {
-      const el = document.getElementById(id);
-      el.textContent = ok ? "已配置" : defTxt;
-      el.classList.toggle("ok", !!ok);
-    };
-    setB("badge-gemini", state.settings.has_gemini_api_key, "未配置");
-    setB("badge-deepseek", state.settings.has_deepseek_api_key, "未配置");
-    setB("badge-bocha", state.settings.has_bocha_api_key, "未配置（可选）");
+    syncModelSelectWithInput("gemini-model-select", "gemini-model-input", state.settings.gemini_model || "gemini-4-carbon");
+    syncModelSelectWithInput("deepseek-model-select", "deepseek-model-input", state.settings.deepseek_model || "deepseek-chat");
+    updateSettingsSectionVisibility();
+    syncAllCustomSelects();
   } catch (err) {
     showToast(err.message);
   }
 }
 
+["gemini", "deepseek"].forEach((prefix) => {
+  const sel = document.getElementById(`${prefix}-model-select`);
+  const inp = document.getElementById(`${prefix}-model-input`);
+  if (sel && inp) {
+    sel.addEventListener("change", () => {
+      if (sel.value === "__custom__") {
+        inp.style.display = "block";
+        inp.focus();
+      } else {
+        inp.value = sel.value;
+        inp.style.display = "none";
+      }
+    });
+  }
+});
+
+["reasoning-provider-select", "cleaning-provider-select", "search-provider-select"].forEach((id) => {
+  const el = document.getElementById(id);
+  if (el) el.addEventListener("change", updateSettingsSectionVisibility);
+});
+
+function showConnErrorModal(results) {
+  const container = document.getElementById("conn-error-body");
+  if (!container) return;
+  const specs = [
+    ["推理与评估", results?.gemini],
+    ["数据清理", results?.deepseek],
+    ["搜索资料", results?.bocha],
+  ];
+  container.innerHTML = specs
+    .map(([label, r]) => {
+      const ok = !!r?.ok;
+      const statusText = ok
+        ? (r?.skipped ? "已跳过" : `正常${r?.latency_ms ? ` (${r.latency_ms}ms)` : ""}`)
+        : "连接失败";
+      const detail = ok
+        ? (r?.skipped ? (r?.message || "") : "")
+        : (r?.message || "请检查 API Key、模型名称与网络代理设置");
+      return `
+        <div class="conn-error-item ${ok ? "ok" : "fail"}">
+          <div class="conn-error-head">
+            <span>${esc(label)}</span>
+            <span>${esc(statusText)}</span>
+          </div>
+          ${detail ? `<div class="conn-error-msg">${esc(detail)}</div>` : ""}
+        </div>
+      `;
+    })
+    .join("");
+  openModal("modal-conn-error");
+}
+
 document.getElementById("settings-form").addEventListener("submit", async (e) => {
   e.preventDefault();
+  const saveBtn = document.getElementById("btn-save-settings");
   const fd = new FormData(e.target);
   const values = {};
   for (const [k, v] of fd.entries()) values[k] = v;
+
+  if (saveBtn) {
+    saveBtn.disabled = true;
+    saveBtn.textContent = "验证连接中...";
+  }
+  try {
+    const res = await api("/api/settings/verify-and-save", {
+      method: "POST",
+      body: JSON.stringify({ values }),
+    });
+    if (res.ok && res.saved) {
+      await loadSettings();
+      await loadUsageSummary();
+      closeModal("modal-settings");
+      showToast("连接正常，设置已保存");
+    } else {
+      showConnErrorModal(res.results || {});
+    }
+  } catch (err) {
+    showConnErrorModal({
+      gemini: { ok: false, message: err.message || "验证请求失败" },
+      deepseek: { ok: true, skipped: true, message: "未执行" },
+      bocha: { ok: true, skipped: true, message: "未执行" },
+    });
+  } finally {
+    if (saveBtn) {
+      saveBtn.disabled = false;
+      saveBtn.textContent = "保存设置";
+    }
+  }
+});
+
+document.getElementById("fees-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  const values = {};
+  for (const [k, v] of fd.entries()) {
+    const trimmed = String(v).trim();
+    const num = Number(trimmed);
+    if (trimmed === "" || Number.isNaN(num) || num < 0) {
+      showToast("请填写有效的非负数字费率");
+      return;
+    }
+    values[k] = trimmed;
+  }
   try {
     await api("/api/settings", { method: "PUT", body: JSON.stringify({ values }) });
-    showToast("设置已保存到本地数据库");
+    closeModal("modal-fees");
+    showToast("交易费率已保存");
     await loadSettings();
   } catch (err) {
     showToast(err.message);
   }
 });
 
-document.getElementById("btn-test-conn").addEventListener("click", async () => {
-  const out = document.getElementById("conn-test-result");
-  out.style.display = "block";
-  out.textContent = "正在测试 Gemini / DeepSeek / 博查 连通性...";
-  try {
-    const res = await api("/api/settings/test", { method: "POST" });
-    const f = (n, r) =>
-      r.ok ? `✅ ${n}：正常${r.latency_ms ? ` (${r.latency_ms}ms)` : ""}${r.skipped ? ` - ${r.message}` : ""}` : `❌ ${n}：${r.message || "失败"}`;
-    out.innerHTML = [f("Gemini", res.gemini), f("DeepSeek", res.deepseek), f("博查搜索", res.bocha)].join("<br/>");
-  } catch (err) {
-    out.textContent = "测试失败：" + err.message;
-  }
-});
+// Settings Header Top-Right More Menu (⋯ -> A股默认交易费率)
+const settingsMoreBtn = document.getElementById("btn-settings-more");
+const settingsMoreMenu = document.getElementById("settings-more-menu");
+if (settingsMoreBtn && settingsMoreMenu) {
+  settingsMoreBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    settingsMoreMenu.classList.toggle("open");
+  });
+  document.getElementById("btn-open-fees").addEventListener("click", async () => {
+    settingsMoreMenu.classList.remove("open");
+    await loadSettings();
+    openModal("modal-fees");
+  });
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".more-menu-wrap")) {
+      settingsMoreMenu.classList.remove("open");
+    }
+  });
+}
+
+// ESC closes topmost open modal (if conn-error is open, close only conn-error first)
 
 // =====================================================================
 // Event Bindings, Window Controls & Boot
 // =====================================================================
 
-document.getElementById("btn-hero-trade").addEventListener("click", () => openQuickTradeFor(state.selectedSymbol));
+document.getElementById("btn-hero-news")?.addEventListener("click", openNewsDrawer);
+document.getElementById("btn-report-back")?.addEventListener("click", closePredictionReportView);
 document.getElementById("btn-pos-trade").addEventListener("click", () => openQuickTradeFor(state.selectedSymbol));
 document.getElementById("btn-drawer-add-trade").addEventListener("click", () => openQuickTradeFor(state.drawerSymbol));
 document.getElementById("btn-hero-history").addEventListener("click", () => openHistoryDrawer(state.selectedSymbol));
 document.getElementById("btn-pos-history").addEventListener("click", () => openHistoryDrawer(state.selectedSymbol));
 
-// Rightward-expanding SH Index Strip
+// Rightward-expanding SH Index Strip & Cost Strip (mutually exclusive so topbar stays clean)
 const shTrigger = document.getElementById("sh-index-trigger");
 const expandStrip = document.getElementById("indices-expand-strip");
+const costTrigger = document.getElementById("cost-trigger");
+const costExpandStrip = document.getElementById("cost-expand-strip");
+
 shTrigger.addEventListener("click", () => {
   const isOpen = expandStrip.classList.toggle("open");
   shTrigger.classList.toggle("open", isOpen);
-  if (isOpen) loadIndices();
+  if (isOpen) {
+    if (costExpandStrip) costExpandStrip.classList.remove("open");
+    if (costTrigger) costTrigger.classList.remove("open");
+    loadIndices();
+  }
 });
 document.getElementById("btn-refresh-indices").addEventListener("click", loadIndices);
+
+if (costTrigger && costExpandStrip) {
+  costTrigger.addEventListener("click", () => {
+    const isOpen = costExpandStrip.classList.toggle("open");
+    costTrigger.classList.toggle("open", isOpen);
+    if (isOpen) {
+      expandStrip.classList.remove("open");
+      shTrigger.classList.remove("open");
+      loadUsageSummary();
+    }
+  });
+}
+
+document.getElementById("btn-cost-scope")?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  state.costScope = state.costScope === "latest" ? "total" : "latest";
+  renderUsageStrip();
+});
+
+// Top-right Refresh Icon -> Hard-reload UI while keeping current stock/tab
+document.getElementById("btn-reload-app").addEventListener("click", () => {
+  try {
+    if (state.selectedSymbol) sessionStorage.setItem("reload_symbol", state.selectedSymbol);
+    if (state.chartPeriod) sessionStorage.setItem("reload_period", state.chartPeriod);
+  } catch (_) {}
+  window.location.replace(`${window.location.pathname}?_r=${Date.now()}`);
+});
 
 // Top-right Settings Icon -> Modal Popup
 document.getElementById("btn-open-settings").addEventListener("click", async () => {
@@ -1265,13 +4029,70 @@ document.getElementById("btn-win-close").addEventListener("click", () => {
   else window.close();
 });
 
-document.getElementById("chart-range-tabs").addEventListener("click", (e) => {
-  const btn = e.target.closest(".range-btn");
+async function refreshActiveKline() {
+  const symbol = state.selectedSymbol;
+  if (!symbol) return;
+  syncChartToolbarMode(state.chartPeriod);
+  const ov = state.overviewCache[symbol];
+  const item = state.watchlist.find((x) => x.symbol === symbol);
+
+  if (state.chartPeriod === "intraday") {
+    const res = await loadStockIntraday(symbol);
+    if (state.selectedSymbol !== symbol || state.chartPeriod !== "intraday") return;
+    klineChart.setIntradayData({
+      points1m: res?.points_1m || res?.points || [],
+      points5m: res?.points_5m || [],
+      dates: res?.dates || [],
+      dates1m: res?.dates_1m || [],
+      preClose: res?.pre_close ?? ov?.quote?.prev_close,
+      asOf: res?.as_of,
+      prediction: state.currentPrediction,
+    });
+    return;
+  }
+
+  const res = await loadStockKline(symbol, state.chartPeriod, state.chartAdjust);
+  if (state.selectedSymbol !== symbol || state.chartPeriod === "intraday") return;
+  if (res && res.bars) {
+    klineChart.setData({
+      bars: res.bars,
+      period: state.chartPeriod,
+      adjust: state.chartAdjust,
+      asOf: res.as_of,
+      prediction: state.currentPrediction,
+      stockName: ov?.name || item?.name || symbol,
+    });
+  }
+}
+
+document.getElementById("kline-period-tabs").addEventListener("click", (e) => {
+  const btn = e.target.closest(".seg-btn");
+  if (!btn || btn.dataset.period === state.chartPeriod) return;
+  state.chartPeriod = btn.dataset.period;
+  document.querySelectorAll("#kline-period-tabs .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+  refreshActiveKline();
+});
+
+document.getElementById("kline-adjust-tabs").addEventListener("click", (e) => {
+  const btn = e.target.closest(".seg-btn");
+  if (!btn || btn.dataset.adjust === state.chartAdjust) return;
+  state.chartAdjust = btn.dataset.adjust;
+  document.querySelectorAll("#kline-adjust-tabs .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+  refreshActiveKline();
+});
+
+document.getElementById("kline-ma-legend").addEventListener("click", (e) => {
+  const btn = e.target.closest(".ma-toggle");
   if (!btn) return;
-  state.chartDays = Number(btn.dataset.days);
-  document.querySelectorAll(".range-btn").forEach((b) => b.classList.toggle("active", b === btn));
-  const ov = state.overviewCache[state.selectedSymbol];
-  if (ov) renderPriceChart(ov.bars || [], state.chartDays, state.currentPrediction);
+  const isNowOn = klineChart.toggleMa(btn.dataset.ma);
+  btn.classList.toggle("active", !!isNowOn);
+});
+
+document.getElementById("btn-confirm-ok")?.addEventListener("click", () => resolveConfirmDialog(true));
+document.getElementById("btn-confirm-cancel")?.addEventListener("click", () => resolveConfirmDialog(false));
+document.getElementById("btn-confirm-close")?.addEventListener("click", () => resolveConfirmDialog(false));
+document.getElementById("modal-confirm")?.addEventListener("click", (e) => {
+  if (e.target.id === "modal-confirm") resolveConfirmDialog(false);
 });
 
 document.querySelectorAll("[data-close-modal]").forEach((btn) => {
@@ -1284,16 +4105,106 @@ document.querySelectorAll(".modal-backdrop").forEach((bg) => {
 });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
-    document.querySelectorAll(".modal-backdrop.open").forEach((m) => m.classList.remove("open"));
+    const confirmModal = document.getElementById("modal-confirm");
+    if (confirmModal && confirmModal.classList.contains("open")) {
+      resolveConfirmDialog(false);
+      return;
+    }
+    const topErr = document.getElementById("modal-conn-error");
+    if (topErr && topErr.classList.contains("open")) {
+      topErr.classList.remove("open");
+      return;
+    }
+    const feesModal = document.getElementById("modal-fees");
+    if (feesModal && feesModal.classList.contains("open")) {
+      feesModal.classList.remove("open");
+      return;
+    }
+    const openModals = document.querySelectorAll(".modal-backdrop.open");
+    if (openModals.length) {
+      openModals.forEach((m) => m.classList.remove("open"));
+      return;
+    }
+    const reportView = document.getElementById("prediction-report-view");
+    if (reportView && reportView.style.display !== "none") {
+      closePredictionReportView();
+    }
   }
 });
 
 // Auto-refresh indices every 15s ONLY during active trading sessions
 setInterval(() => {
-  if (isAnyIndexMarketOpen()) loadIndices();
+  if (document.visibilityState === "visible" && isAnyIndexMarketOpen()) loadIndices();
 }, 15000);
 
+// Live 3-second real-time price & chart tick during A-share trading hours (lightweight Tencent Level-1 snapshot)
+let _liveTickBusy = false;
+setInterval(async () => {
+  if (_liveTickBusy || document.visibilityState !== "visible" || !state.selectedSymbol) return;
+  if (!isAShareMarketOpen()) return;
+  const sym = state.selectedSymbol;
+  _liveTickBusy = true;
+  try {
+    const res = await api(`/api/stocks/${sym}/quote`);
+    if (state.selectedSymbol !== sym || !res?.quote) return;
+    const q = res.quote;
+    const item = state.watchlist.find((x) => x.symbol === sym);
+    if (item) {
+      item.quote = { ...(item.quote || {}), ...q };
+      if (state.overviewCache[sym]) {
+        state.overviewCache[sym].quote = { ...(state.overviewCache[sym].quote || {}), ...q };
+      }
+      renderHeroAndPosition(item, state.overviewCache[sym] || null);
+      renderWatchlistCards();
+    }
+    klineChart.patchLivePrice(q);
+  } catch (_) {
+    // Silent retry on next 3s tick
+  } finally {
+    _liveTickBusy = false;
+  }
+}, 3000);
+
+// Gentle 30-second 1-min intraday sync during A-share trading hours (keeps VWAP & exact exchange volume aligned)
+let _live1mBusy = false;
+setInterval(async () => {
+  if (_live1mBusy || document.visibilityState !== "visible" || !state.selectedSymbol) return;
+  if (state.chartPeriod !== "intraday" || !isAShareMarketOpen()) return;
+  const sym = state.selectedSymbol;
+  _live1mBusy = true;
+  try {
+    const res = await api(`/api/stocks/${sym}/intraday?days=5`);
+    if (state.selectedSymbol !== sym || state.chartPeriod !== "intraday") return;
+    if (res?.points_1m?.length) {
+      if (state.intradayCache[sym]) {
+        state.intradayCache[sym].points_1m = res.points_1m;
+        state.intradayCache[sym].dates_1m = res.dates_1m || [];
+        state.intradayCache[sym].as_of = res.as_of;
+      }
+      klineChart.mergeLive1m(res.points_1m, res.dates_1m, res.as_of);
+    }
+  } catch (_) {
+  } finally {
+    _live1mBusy = false;
+  }
+}, 30000);
+
 (async function boot() {
+  let savedSymbol = null;
+  try {
+    savedSymbol = sessionStorage.getItem("reload_symbol");
+    const savedPeriod = sessionStorage.getItem("reload_period");
+    sessionStorage.removeItem("reload_symbol");
+    sessionStorage.removeItem("reload_period");
+    if (savedPeriod) {
+      state.chartPeriod = savedPeriod;
+      document.querySelectorAll("#kline-period-tabs .seg-btn").forEach((b) =>
+        b.classList.toggle("active", b.dataset.period === savedPeriod)
+      );
+    }
+    if (savedSymbol) state.selectedSymbol = savedSymbol;
+  } catch (_) {}
+
   await loadSettings();
-  await Promise.all([loadIndices(), loadWatchlist(false)]);
+  await Promise.all([loadIndices(), loadUsageSummary(), loadWatchlist(!!savedSymbol)]);
 })();

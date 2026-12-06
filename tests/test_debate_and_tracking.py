@@ -251,7 +251,10 @@ def test_full_debate_tracking_revision_and_review_loop(tmp_path: Path) -> None:
     # v1 remains untouched
     v1_reloaded = get_prediction_detail(db, v1["id"])
     assert v1_reloaded["lights_rating"] == "小吃一口"
-    assert len(list_predictions(db, symbol="600519")) == 2
+    preds_list = list_predictions(db, symbol="600519")
+    assert len(preds_list) == 2
+    assert all(p.get("verdict_summary") for p in preds_list)
+    assert all(isinstance(p.get("invalidation_triggers"), list) and len(p["invalidation_triggers"]) > 0 for p in preds_list)
 
     # 4. Weekend objective review & memory loop
     review = asyncio.run(
@@ -286,3 +289,135 @@ def test_full_debate_tracking_revision_and_review_loop(tmp_path: Path) -> None:
     assert client.patch(f"/api/memories/{mem_id}", json={"active": False}).status_code == 200
     assert client.delete(f"/api/memories/{mem_id}").status_code == 200
     assert len(client.get("/api/reviews/scoreboard").json()["memories"]) == 1
+
+
+def test_deep_web_research_6_plus_2_and_dedupe(tmp_path: Path) -> None:
+    class MockBocha(BochaSearchClient):
+        def __init__(self) -> None:
+            super().__init__(api_key="mock-bocha")
+            self.queries: list[str] = []
+
+        async def search(self, query: str, count: int = 6, freshness: str = "oneWeek", timeout: float = 12.0):
+            self.queries.append(query)
+            idx = len(self.queries)
+            return [
+                # Duplicate URL across calls to verify deduplication works
+                {"title": "重复转发文章标题测试", "snippet": "同一条新闻被多次转发", "url": "https://dup.example.com/same", "date": "2026-12-05", "site": "财经A"},
+                {"title": f"独特线索_{idx}_{query[:8]}", "snippet": f"第{idx}次搜索独有干货", "url": f"https://u.example.com/{idx}", "date": "2026-12-06", "site": "财经B"},
+            ]
+
+    app = create_app(db_path=tmp_path / "deep.db", enable_live_quotes=False)
+    client = TestClient(app)
+    db: Database = app.state.db
+    client.post("/api/watchlist", json={"symbol": "600519", "name": "贵州茅台", "industry": "白酒"})
+
+    mock_ds = MockDeepSeek()
+    mock_gm = MockGemini()
+    mock_bocha = MockBocha()
+
+    pred = asyncio.run(
+        run_weekly_debate(
+            db=db,
+            symbol="600519",
+            custom_focus="批价与动销",
+            gemini_client=mock_gm,
+            deepseek_client=mock_ds,
+            bocha_client=mock_bocha,
+            preloaded_packet=_mock_packet(),
+        )
+    )
+
+    # 6 Round-1 dimensions + 2 Round-2 dispute follow-ups = 8 searches total
+    assert len(mock_bocha.queries) == 8
+    assert pred["token_usage"]["search"]["calls"] == 8
+
+    # Neutral shared web items (4 dims) reached DeepSeek fact sheet cleaner
+    assert "独特线索_3_" in mock_ds.prompts[0]
+    assert "独特线索_4_" in mock_ds.prompts[0]
+    # Duplicate URL only appears once across all web extracts
+    assert mock_ds.prompts[0].count("https://dup.example.com/same") <= 1
+
+    # Round-2 follow-up evidence persisted in judge_r1 and injected into Round-2 prompts & Judge R2
+    assert len(pred["judge_r1"].get("followup_web_sources") or []) == 2
+    assert sum(1 for _, u in mock_gm.blind_prompts if "第2轮针对裁判争议焦点的追加查证资料" in u) == 2
+    assert any("第2轮针对争议焦点的追加核查证据" in u for _, u in mock_gm.blind_prompts)
+
+
+def test_extract_json_object_handles_ds_safety_and_think_tags() -> None:
+    from src.llm.clients import extract_json_object
+
+    noisy = '<think>内部推理 {不应该匹配}</think>\n```json\n{"ok": true, "items": [1, 2,],}\n```\n<ds_safety>[用户未成年]否\n[判定]{安全}</ds_safety>'
+    parsed = extract_json_object(noisy)
+    assert parsed["ok"] is True
+    assert parsed["items"] == [1, 2]
+
+
+def test_gemini_client_filters_thought_parts_and_retries_429(monkeypatch) -> None:
+    import httpx
+    from src.llm import clients as llm_clients
+
+    calls = {"n": 0}
+
+    async def fake_post_with_retry(url, **kwargs):
+        calls["n"] += 1
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"thought": True, "text": "内部思考 {无效json"},
+                                {"text": '{"lights_rating": "震荡磨人"}'},
+                            ]
+                        }
+                    }
+                ],
+                "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 5, "totalTokenCount": 15},
+            },
+        )
+
+    monkeypatch.setattr(llm_clients, "_post_with_retry", fake_post_with_retry)
+    gm = llm_clients.GeminiClient(api_key="test-key", model="gemini-4-carbon")
+    resp = asyncio.run(gm.generate(system_prompt="sys", user_prompt="usr"))
+    assert calls["n"] == 1
+    assert resp.text == '{"lights_rating": "震荡磨人"}'
+
+
+def test_debate_run_logs_persistence_and_api(tmp_path: Path) -> None:
+    from src.debate.engine import append_debate_run_log, create_debate_run, finish_debate_run
+
+    app = create_app(db_path=tmp_path / "runs.db", enable_live_quotes=False)
+    client = TestClient(app)
+    db: Database = app.state.db
+    client.post("/api/watchlist", json={"symbol": "002414", "name": "高德红外"})
+
+    run_id = create_debate_run(db, "002414", custom_focus="订单进展")
+    pct, label = append_debate_run_log(db, run_id, "round1_research", "首轮多空调研中...")
+    assert pct == 54 and label == "首轮多空调研"
+
+    finish_debate_run(
+        db,
+        run_id,
+        status="FAILED",
+        error_message="RuntimeError: 429 rate limit",
+        error_traceback="Traceback...",
+    )
+
+    list_res = client.get("/api/debate/runs?symbol=002414")
+    assert list_res.status_code == 200
+    items = list_res.json()["items"]
+    assert len(items) == 1
+    assert items[0]["status"] == "FAILED"
+    assert items[0]["progress_pct"] == 54
+    assert len(items[0]["logs"]) == 3
+
+    detail_res = client.get(f"/api/debate/runs/{run_id}")
+    assert detail_res.status_code == 200
+    assert "429 rate limit" in detail_res.json()["run"]["error_message"]
+
+    assert client.delete(f"/api/debate/runs/{run_id}").status_code == 200
+    assert client.get("/api/debate/runs?symbol=002414").json()["items"] == []
+
+
+

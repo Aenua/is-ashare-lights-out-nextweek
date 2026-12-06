@@ -20,7 +20,7 @@ from src.config import (
     STATIC_DIR,
     sanitize_settings_for_client,
 )
-from src.data.kline import fetch_tx_kline_async
+from src.data.kline import enrich_bars_turnover, fetch_intraday_async, fetch_tx_kline_async
 from src.data.market_intel import (
     build_stock_evidence_packet,
     fetch_stock_announcements,
@@ -30,11 +30,17 @@ from src.data.quotes import fetch_tencent_quotes, search_a_share_stocks
 from src.data.symbols import normalize_a_share_symbol
 from src.db import Database, now_iso
 from src.debate.engine import (
+    append_debate_run_log,
+    create_debate_run,
+    finish_debate_run,
+    get_debate_run,
     get_prediction_detail,
+    list_debate_runs,
     list_predictions,
     run_weekly_debate,
 )
 from src.llm.clients import build_clients_from_settings
+from src.llm.pricing import aggregate_usage_summaries
 from src.portfolio import FeeConfig, compute_position, estimate_a_share_fee
 from src.tracking.midweek import run_midweek_light_check, run_midweek_revision
 from src.tracking.review import get_review_scoreboard, run_weekly_review
@@ -118,6 +124,14 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
+    @app.middleware("http")
+    async def no_cache_static(request, call_next):
+        response = await call_next(request)
+        if request.url.path == "/" or request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+            response.headers["Pragma"] = "no-cache"
+        return response
+
     @app.get("/")
     def serve_index() -> FileResponse:
         index_file = STATIC_DIR / "index.html"
@@ -166,12 +180,22 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
         return {"items": search_a_share_stocks(q)}
 
     @app.get("/api/stocks/{symbol}/overview")
-    async def stock_overview(symbol: str, count: int = Query(default=120, ge=20, le=320)) -> dict[str, Any]:
+    async def stock_overview(
+        symbol: str,
+        count: int = Query(default=260, ge=20, le=1500),
+        period: str = Query(default="day"),
+        adjust: str = Query(default="qfq"),
+    ) -> dict[str, Any]:
         """Fast overview payload for the detail pane: quote, K-line bars, news & announcements."""
         try:
             norm = normalize_a_share_symbol(symbol)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if period not in {"day", "week", "month"}:
+            raise HTTPException(status_code=400, detail="period 仅支持 day / week / month")
+        if adjust not in {"qfq", "hfq", "none"}:
+            raise HTTPException(status_code=400, detail="adjust 仅支持 qfq / hfq / none")
 
         with db.connect() as conn:
             row = conn.execute("SELECT * FROM watchlist WHERE symbol = ?", (norm.code,)).fetchone()
@@ -183,6 +207,10 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
                 "market": norm.market,
                 "name": stock_name or norm.code,
                 "quote": None,
+                "period": period,
+                "adjust": adjust,
+                "source": "tencent_kline",
+                "as_of": None,
                 "bars": [],
                 "news": [],
                 "announcements": [],
@@ -193,11 +221,13 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
         resolved_name = stock_name or (quote.get("name") if quote else "") or norm.code
 
         kline_res, news_res, ann_res = await asyncio.gather(
-            fetch_tx_kline_async(norm.tx_code, period="day", count=count, adjust="qfq"),
+            fetch_tx_kline_async(norm.tx_code, period=period, count=count, adjust=adjust),
             fetch_stock_news(norm.code, resolved_name, limit=6),
             fetch_stock_announcements(norm.code, limit=6),
         )
         bars = kline_res.get("bars") or []
+        if quote:
+            enrich_bars_turnover(bars, quote.get("circ_mv_yi"), quote.get("price"))
         high_52w = max((b["high"] for b in bars[-250:]), default=None) if bars else None
         low_52w = min((b["low"] for b in bars[-250:]), default=None) if bars else None
 
@@ -208,9 +238,113 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             "quote": quote,
             "high_52w": high_52w,
             "low_52w": low_52w,
+            "period": period,
+            "adjust": adjust,
+            "source": kline_res.get("source", "tencent_kline"),
+            "as_of": kline_res.get("as_of"),
             "bars": bars,
             "news": news_res.get("items") or [],
             "announcements": ann_res.get("items") or [],
+        }
+
+    @app.get("/api/stocks/{symbol}/kline")
+    async def stock_kline(
+        symbol: str,
+        period: str = Query(default="day"),
+        adjust: str = Query(default="qfq"),
+        count: int = Query(default=1200, ge=20, le=1500),
+    ) -> dict[str, Any]:
+        """Dedicated K-line endpoint supporting day/week/month and qfq/hfq/none."""
+        try:
+            norm = normalize_a_share_symbol(symbol)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if period not in {"day", "week", "month"}:
+            raise HTTPException(status_code=400, detail="period 仅支持 day / week / month")
+        if adjust not in {"qfq", "hfq", "none"}:
+            raise HTTPException(status_code=400, detail="adjust 仅支持 qfq / hfq / none")
+
+        if not app.state.enable_live_quotes:
+            return {
+                "symbol": norm.code,
+                "period": period,
+                "adjust": adjust,
+                "source": "tencent_kline",
+                "as_of": None,
+                "bars": [],
+            }
+
+        res = await fetch_tx_kline_async(norm.tx_code, period=period, count=count, adjust=adjust)
+        bars = res.get("bars") or []
+        if bars and any(b.get("turnover_pct") is None for b in bars):
+            quotes = await asyncio.to_thread(fetch_tencent_quotes, [norm.tx_code], 5.0)
+            q = quotes.get(norm.code)
+            if q:
+                enrich_bars_turnover(bars, q.get("circ_mv_yi"), q.get("price"))
+        return {
+            "symbol": norm.code,
+            "period": period,
+            "adjust": adjust,
+            "source": res.get("source", "tencent_kline"),
+            "as_of": res.get("as_of"),
+            "status": res.get("status", "ok"),
+            "error": res.get("error"),
+            "bars": bars,
+        }
+
+    @app.get("/api/stocks/{symbol}/quote")
+    def stock_live_quote(symbol: str) -> dict[str, Any]:
+        """Lightweight Level-1 real-time snapshot for 3-second trading-hours chart ticking."""
+        try:
+            norm = normalize_a_share_symbol(symbol)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not app.state.enable_live_quotes:
+            return {"symbol": norm.code, "quote": None, "as_of": now_iso()}
+        quotes = fetch_tencent_quotes([norm.code])
+        return {"symbol": norm.code, "quote": quotes.get(norm.code), "as_of": now_iso()}
+
+    @app.get("/api/stocks/{symbol}/intraday")
+    async def stock_intraday(
+        symbol: str,
+        days: int = Query(default=30, ge=1, le=30),
+    ) -> dict[str, Any]:
+        """Fetch hybrid intraday trend data (recent 5d at 1-min + up to 30d at 5-min)."""
+        try:
+            norm = normalize_a_share_symbol(symbol)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if not app.state.enable_live_quotes:
+            return {
+                "symbol": norm.code,
+                "days": 0,
+                "dates": [],
+                "dates_1m": [],
+                "pre_close": None,
+                "points": [],
+                "points_1m": [],
+                "points_5m": [],
+                "source": "intraday",
+                "as_of": None,
+                "status": "ok",
+            }
+
+        res = await fetch_intraday_async(norm.tx_code, days=days)
+        return {
+            "symbol": norm.code,
+            "days": res.get("days", 0),
+            "dates": res.get("dates") or [],
+            "dates_1m": res.get("dates_1m") or [],
+            "pre_close": res.get("pre_close"),
+            "points": res.get("points") or [],
+            "points_1m": res.get("points_1m") or [],
+            "points_5m": res.get("points_5m") or [],
+            "source": res.get("source", "intraday"),
+            "as_of": res.get("as_of"),
+            "status": res.get("status", "ok"),
+            "error": res.get("error"),
         }
 
     @app.get("/api/data/packet/{symbol}")
@@ -412,12 +546,12 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
 
         with db.connect() as conn:
             stock = conn.execute("SELECT * FROM watchlist WHERE symbol = ?", (norm.code,)).fetchone()
-            if not stock:
-                raise HTTPException(status_code=404, detail=f"未找到自选股 {norm.code}")
             rows = conn.execute(
                 "SELECT * FROM trades WHERE symbol = ? ORDER BY trade_date ASC, id ASC",
                 (norm.code,),
             ).fetchall()
+            if not stock and not rows:
+                raise HTTPException(status_code=404, detail=f"未找到自选股或历史流水 {norm.code}")
 
         trade_list = [dict(r) for r in rows]
         pos = compute_position(norm.code, trade_list)
@@ -425,7 +559,7 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
         last_price = quote.get("price") if quote else None
         return {
             "symbol": norm.code,
-            "name": stock["name"],
+            "name": stock["name"] if stock else (quote.get("name") if quote else norm.code),
             "quote": quote,
             "position": pos.with_market_price(last_price),
             "trades": list(reversed(trade_list)),
@@ -540,21 +674,83 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
     @app.post("/api/debate/stream")
     async def stream_weekly_debate(payload: DebateStartRequest) -> StreamingResponse:
         queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+        try:
+            run_id = create_debate_run(db, payload.symbol, custom_focus=payload.custom_focus)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         async def on_progress(step: str, message: str, data: dict[str, Any] | None) -> None:
-            await queue.put({"step": step, "message": message, "data": data})
+            pct, label = append_debate_run_log(db, run_id, step, message)
+            await queue.put(
+                {
+                    "run_id": run_id,
+                    "step": step,
+                    "label": label,
+                    "pct": pct,
+                    "ts": now_iso(),
+                    "message": message,
+                    "data": data,
+                }
+            )
 
         async def worker() -> None:
+            await queue.put(
+                {
+                    "run_id": run_id,
+                    "step": "run_started",
+                    "label": "启动推演",
+                    "pct": 4,
+                    "ts": now_iso(),
+                    "message": f"推演任务 #{run_id} 已建立并开始记录完整过程日志...",
+                    "data": {"run_id": run_id},
+                }
+            )
             try:
-                await run_weekly_debate(
+                record = await run_weekly_debate(
                     db=db,
                     symbol=payload.symbol,
                     custom_focus=payload.custom_focus,
                     week_label=payload.week_label,
                     on_progress=on_progress,
                 )
+                finish_debate_run(
+                    db,
+                    run_id,
+                    status="COMPLETED",
+                    prediction_id=int(record["id"]) if isinstance(record, dict) and record.get("id") else None,
+                )
             except Exception as exc:
-                await queue.put({"step": "error", "message": str(exc), "data": None})
+                import traceback
+                from src.config import DATA_DIR
+
+                err_detail = str(exc).strip()
+                err_msg = f"{type(exc).__name__}: {err_detail}" if err_detail else type(exc).__name__
+                tb_str = traceback.format_exc()
+                finish_debate_run(
+                    db,
+                    run_id,
+                    status="FAILED",
+                    error_message=err_msg,
+                    error_traceback=tb_str,
+                )
+                try:
+                    DATA_DIR.mkdir(parents=True, exist_ok=True)
+                    with open(DATA_DIR / "debate_errors.log", "a", encoding="utf-8") as fp:
+                        fp.write(f"\n[{now_iso()}] run_id={run_id} symbol={payload.symbol} error={err_msg}\n")
+                        fp.write(tb_str)
+                except Exception:
+                    pass
+                await queue.put(
+                    {
+                        "run_id": run_id,
+                        "step": "error",
+                        "label": "推演中断",
+                        "pct": None,
+                        "ts": now_iso(),
+                        "message": err_msg,
+                        "data": {"run_id": run_id, "traceback": tb_str[-1500:]},
+                    }
+                )
             finally:
                 await queue.put(None)
 
@@ -563,7 +759,11 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
         async def event_generator() -> AsyncIterator[str]:
             try:
                 while True:
-                    event = await queue.get()
+                    try:
+                        event = await asyncio.wait_for(queue.get(), timeout=8.0)
+                    except asyncio.TimeoutError:
+                        yield ": keepalive\n\n"
+                        continue
                     if event is None:
                         break
                     yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
@@ -576,6 +776,29 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
+
+    @app.get("/api/debate/runs")
+    def api_list_debate_runs(symbol: str | None = None, limit: int = 15) -> dict[str, Any]:
+        try:
+            items = list_debate_runs(db, symbol=symbol, limit=limit)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"items": items}
+
+    @app.get("/api/debate/runs/{run_id}")
+    def api_get_debate_run(run_id: int) -> dict[str, Any]:
+        try:
+            return {"run": get_debate_run(db, run_id)}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.delete("/api/debate/runs/{run_id}")
+    def api_delete_debate_run(run_id: int) -> dict[str, Any]:
+        with db.connect() as conn:
+            cur = conn.execute("DELETE FROM debate_runs WHERE id = ?", (run_id,))
+            if cur.rowcount == 0:
+                raise HTTPException(status_code=404, detail="运行日志不存在")
+        return {"status": "ok", "deleted_id": run_id}
 
     @app.get("/api/predictions")
     def api_list_predictions(symbol: str | None = None, limit: int = 30) -> dict[str, Any]:
@@ -681,31 +904,23 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
 
     # ---------- Settings & Connectivity Test ----------
 
-    @app.get("/api/settings")
-    def get_settings() -> dict[str, Any]:
-        return {"settings": sanitize_settings_for_client(db.get_all_settings())}
-
-    @app.put("/api/settings")
-    def put_settings(payload: SettingsUpdateRequest) -> dict[str, Any]:
+    def _prepare_setting_updates(raw_values: dict[str, Any]) -> dict[str, str]:
         updates: dict[str, str] = {}
-        for key, val in payload.values.items():
+        for key, val in raw_values.items():
             if key not in DEFAULT_SETTINGS:
                 continue
             str_val = "" if val is None else str(val).strip()
             if key in SECRET_SETTING_KEYS and "****" in str_val:
                 continue
             updates[key] = str_val
-        updated = db.update_settings(updates)
-        return {"status": "ok", "settings": sanitize_settings_for_client(updated)}
+        return updates
 
-    @app.post("/api/settings/test")
-    async def test_api_connections() -> dict[str, Any]:
-        settings = db.get_all_settings()
+    async def _run_connectivity_checks(settings: dict[str, str]) -> dict[str, Any]:
         gemini, deepseek, bocha = build_clients_from_settings(settings)
 
         async def _check_gemini() -> dict[str, Any]:
             if not gemini.api_key:
-                return {"ok": False, "message": "未配置 Gemini API Key"}
+                return {"ok": False, "message": "未配置推理与评估 API Key"}
             t0 = time.perf_counter()
             try:
                 r = await gemini.generate(
@@ -722,11 +937,14 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
                     "reply": r.text[:40],
                 }
             except Exception as exc:
-                return {"ok": False, "model": gemini.model, "message": str(exc)}
+                msg = str(exc)
+                if "(429)" in msg or "RESOURCE_EXHAUSTED" in msg:
+                    msg = f"当前模型（{gemini.model}）配额不足或无免费额度 (429)，请切换其他模型或在服务商后台检查计费额度。原始信息：{msg}"
+                return {"ok": False, "model": gemini.model, "message": msg}
 
         async def _check_deepseek() -> dict[str, Any]:
             if not deepseek.api_key:
-                return {"ok": False, "message": "未配置 DeepSeek API Key"}
+                return {"ok": False, "message": "未配置数据清理 API Key"}
             t0 = time.perf_counter()
             try:
                 r = await deepseek.chat(
@@ -746,16 +964,75 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
 
         async def _check_bocha() -> dict[str, Any]:
             if not bocha.enabled:
-                return {"ok": True, "skipped": True, "message": "未配置（可选，不影响运行）"}
+                return {"ok": True, "skipped": True, "message": "未配置（已跳过）"}
             t0 = time.perf_counter()
             items = await bocha.search("A股 上证指数", count=1)
             return {
                 "ok": len(items) > 0,
                 "latency_ms": int((time.perf_counter() - t0) * 1000),
-                "message": "连接正常" if items else "未返回搜索结果，请检查 Key",
+                "message": "连接正常" if items else "未返回搜索结果，请检查搜索 API Key 是否有效",
             }
 
         g_res, d_res, b_res = await asyncio.gather(_check_gemini(), _check_deepseek(), _check_bocha())
         return {"gemini": g_res, "deepseek": d_res, "bocha": b_res}
+
+    @app.get("/api/settings")
+    def get_settings() -> dict[str, Any]:
+        return {"settings": sanitize_settings_for_client(db.get_all_settings())}
+
+    @app.put("/api/settings")
+    def put_settings(payload: SettingsUpdateRequest) -> dict[str, Any]:
+        updates = _prepare_setting_updates(payload.values)
+        updated = db.update_settings(updates)
+        return {"status": "ok", "settings": sanitize_settings_for_client(updated)}
+
+    @app.post("/api/settings/test")
+    async def test_api_connections() -> dict[str, Any]:
+        settings = db.get_all_settings()
+        return await _run_connectivity_checks(settings)
+
+    @app.post("/api/settings/verify-and-save")
+    async def verify_and_save_settings(payload: SettingsUpdateRequest) -> dict[str, Any]:
+        """Verify connectivity on candidate settings first; persist only if all checks pass."""
+        updates = _prepare_setting_updates(payload.values)
+        candidate = dict(db.get_all_settings())
+        candidate.update(updates)
+        results = await _run_connectivity_checks(candidate)
+        all_ok = all(bool(results[k].get("ok")) for k in ("gemini", "deepseek", "bocha"))
+        if not all_ok:
+            return {
+                "ok": False,
+                "saved": False,
+                "results": results,
+            }
+        updated = db.update_settings(updates)
+        return {
+            "ok": True,
+            "saved": True,
+            "settings": sanitize_settings_for_client(updated),
+            "results": results,
+        }
+
+    @app.get("/api/usage/summary")
+    def get_usage_summary() -> dict[str, Any]:
+        """Return latest-run and cumulative token & estimated CNY cost breakdown."""
+        with db.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT p.id, p.symbol, COALESCE(w.name, p.symbol) AS stock_name, p.token_usage_json, p.created_at
+                FROM predictions p
+                LEFT JOIN watchlist w ON p.symbol = w.symbol
+                ORDER BY p.id DESC
+                LIMIT 200
+                """
+            ).fetchall()
+        summary = aggregate_usage_summaries([dict(r) for r in rows])
+        settings = db.get_all_settings()
+        summary["active_providers"] = {
+            "reasoning": settings.get("reasoning_provider", "gemini"),
+            "cleaning": settings.get("cleaning_provider", "deepseek"),
+            "search": settings.get("search_provider", "bocha"),
+        }
+        return summary
 
     return app
