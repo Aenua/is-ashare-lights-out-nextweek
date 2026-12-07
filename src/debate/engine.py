@@ -356,6 +356,31 @@ def _normalize_title_key(title: str) -> str:
     return cleaned[:24]
 
 
+def _canonical_event_key(title: str, stock_name: str = "", code: str = "") -> str:
+    """Strip media names, bracket tags, stock/company prefixes so cross-site reprints of the same announcement match."""
+    t = str(title or "").strip()
+    # Drop trailing media suffix like "|上海证券报", "- CFi.CN 中财网", "_股票频道_证券之星"
+    t = re.split(r"\s*[\|｜\-—_]\s*(?=.{2,24}$)", t)[0]
+    t = re.sub(r"^(\[[^\]]{1,16}\]|【[^】]{1,16}】)\s*", "", t)
+    t = re.sub(r"\([^)]*\)|（[^）]*）", "", t)
+    # Standard A-share announcement titles ("江苏XX股份有限公司关于...公告") anchor cleanly on "关于"
+    gy_idx = t.find("关于")
+    if 0 < gy_idx <= 20:
+        t = t[gy_idx:]
+    if stock_name:
+        t = t.replace(stock_name, "")
+    if code:
+        t = t.replace(code, "")
+    t = re.sub(r"(股份有限公司|有限公司|股份|集团|披露|公告称)", "", t)
+    cleaned = re.sub(r"[\s\W_]+", "", t.lower())
+    return cleaned[:20]
+
+
+def _snippet_fingerprint(snippet: str) -> str:
+    s = re.sub(r"[\d.%+-]+", "", (snippet or "").lower())
+    return re.sub(r"[\s\W_]+", "", s)[:26]
+
+
 def _is_web_item_relevant(
     title: str,
     snippet: str,
@@ -389,9 +414,11 @@ def _dedupe_web_items(
     code: str = "",
     industry: str = "",
     allow_industry: bool = False,
+    seen_snippets: set[str] | None = None,
 ) -> list[dict[str, str]]:
     out: list[dict[str, str]] = []
     check_rel = bool(stock_name or code)
+    snip_set = seen_snippets if seen_snippets is not None else set()
     for raw in items or []:
         if not isinstance(raw, dict):
             continue
@@ -405,12 +432,23 @@ def _dedupe_web_items(
         ):
             continue
         t_key = _normalize_title_key(title)
-        if (url and url in seen_urls) or (t_key and t_key in seen_titles):
+        ev_key = _canonical_event_key(title, stock_name=stock_name, code=code)
+        s_key = _snippet_fingerprint(snippet)
+        if (
+            (url and url in seen_urls)
+            or (t_key and t_key in seen_titles)
+            or (len(ev_key) >= 8 and ev_key in seen_titles)
+            or (len(s_key) >= 18 and s_key in snip_set)
+        ):
             continue
         if url:
             seen_urls.add(url)
         if t_key:
             seen_titles.add(t_key)
+        if len(ev_key) >= 8:
+            seen_titles.add(ev_key)
+        if len(s_key) >= 18:
+            snip_set.add(s_key)
         entry = dict(raw)
         if dim_label:
             entry["dim_label"] = dim_label
@@ -424,8 +462,9 @@ async def _run_round1_web_research(
     code: str,
     industry: str,
     custom_focus: str,
+    existing_ann_titles: list[str] | None = None,
 ) -> tuple[list[dict[str, str]], list[dict[str, str]], list[dict[str, str]], set[str], set[str], int, list[str]]:
-    """Run 4-dimension concise incremental web research with telemetry logs and zero-hit relaxed fallback."""
+    """Run 4-dimension concise incremental web research with telemetry logs, reprint dedupe, and zero-hit fallback."""
     yr = str(datetime.now().year)
     focus_short = f" {custom_focus.strip()[:12]}" if custom_focus and custom_focus.strip() else ""
     ind_str = (industry or "").strip().rstrip("ⅠⅡⅢ123") or "行业"
@@ -444,6 +483,11 @@ async def _run_round1_web_research(
 
     seen_urls: set[str] = set()
     seen_titles: set[str] = set()
+    seen_snippets: set[str] = set()
+    for ann_t in existing_ann_titles or []:
+        ev_k = _canonical_event_key(ann_t, stock_name=stock_name, code=code)
+        if len(ev_k) >= 8:
+            seen_titles.add(ev_k)
     shared_web: list[dict[str, str]] = []
     bull_web: list[dict[str, str]] = []
     bear_web: list[dict[str, str]] = []
@@ -464,6 +508,7 @@ async def _run_round1_web_research(
             code=code,
             industry=ind_str,
             allow_industry=allow_ind,
+            seen_snippets=seen_snippets,
         )
         dropped = max(0, raw_cnt - len(cleaned))
         query_logs.append(f"[{dim_label}] `{q_str}` → 原始{raw_cnt}/保留{len(cleaned)}(滤除{dropped})")
@@ -498,6 +543,7 @@ async def _run_round1_web_research(
                 code=code,
                 industry=ind_str,
                 allow_industry=allow_ind,
+                seen_snippets=seen_snippets,
             )
             query_logs.append(f"[{dim_label}] `{q_str}` → 原始{raw_cnt}/保留{len(cleaned)}")
             shared_web.extend(cleaned)
@@ -703,8 +749,18 @@ async def run_weekly_debate(
 
     if bocha_client.enabled:
         await emit("bocha_search", "正在并行开展 4 维度增量补盲检索（突发订单/反共识负面/互动易回复/行业政策）...", None)
+        existing_ann_titles = [
+            str(it.get("text") or "")
+            for it in (packet.get("evidence_items") or [])
+            if it.get("source") == "em_announcements"
+        ]
         bocha_shared, bocha_bull, bocha_bear, seen_urls, seen_titles, r1_calls, r1_qlogs = await _run_round1_web_research(
-            bocha_client, packet["name"], code, stock_industry, custom_focus
+            bocha_client,
+            packet["name"],
+            code,
+            stock_industry,
+            custom_focus,
+            existing_ann_titles=existing_ann_titles,
         )
         tracker.add_search(calls=r1_calls, provider=search_provider_name)
         total_r1_web = len(bocha_shared) + len(bocha_bull) + len(bocha_bear)
@@ -715,10 +771,20 @@ async def run_weekly_debate(
             None,
         )
 
+    failed_sources = [k for k, v in (packet.get("sources_status") or {}).items() if v == "failed"]
+    degraded_note = (
+        f" ⚠️ 注意：{len(failed_sources)} 项基础数据接口暂不可用（{', '.join(failed_sources[:5])}{' 等' if len(failed_sources) > 5 else ''}），可能正值上游维护"
+        if failed_sources
+        else ""
+    )
     await emit(
         "data_ready",
-        f"数据采集完成（{packet['ok_source_count']}/{packet['total_source_count']} 源可用，共 {len(packet['evidence_items'])} 条编号证据；目标周期 {target_week}，最新收盘日 {time_ctx['latest_close_date'] or '--'}）",
-        {"ok_source_count": packet["ok_source_count"], "total_source_count": packet["total_source_count"]},
+        f"数据采集完成（{packet['ok_source_count']}/{packet['total_source_count']} 源可用，共 {len(packet['evidence_items'])} 条编号证据；目标周期 {target_week}，最新收盘日 {time_ctx['latest_close_date'] or '--'}）{degraded_note}",
+        {
+            "ok_source_count": packet["ok_source_count"],
+            "total_source_count": packet["total_source_count"],
+            "failed_sources": failed_sources,
+        },
     )
 
     # Step 2: Deterministic lossless structured table + LLM digest of unstructured texts ONLY

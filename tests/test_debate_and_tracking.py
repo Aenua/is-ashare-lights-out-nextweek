@@ -751,6 +751,65 @@ def test_gemini_neon_cleaning_prefix_cache_pricing_and_review_anchor() -> None:
     ) == "2026-12-07"
 
 
+def test_template_news_reprint_dedupe_and_data_health_endpoint(tmp_path: Path) -> None:
+    from src.data.market_intel import _news_dedupe_keys
+    from src.debate.engine import _canonical_event_key, _dedupe_web_items
+
+    # 1. Repetitive ETF template articles across different dates share same dedupe fingerprint
+    t1, s1 = _news_dedupe_keys(
+        "船舶ETF富国(560710)跟踪指数上涨1.85%，跟踪指数已处近1年估值低位",
+        "数据显示，截至2026年10月30日，中证智选船舶产业指数(932420)前十大权重股分别为中国船舶、亚星锚链",
+    )
+    t2, s2 = _news_dedupe_keys(
+        "船舶ETF富国(560710)跟踪指数上涨2.22%，跟踪指数已处近1年估值低位",
+        "数据显示，截至2026年10月30日，中证智选船舶产业指数(932420)前十大权重股分别为中国船舶、亚星锚链",
+    )
+    assert t1 == t2 and s1 == s2
+
+    # 2. Cross-site reprints of an already-fetched company announcement are deduplicated
+    seen_urls: set[str] = set()
+    seen_titles: set[str] = {
+        _canonical_event_key("[提供/对外担保公告] 亚星锚链:亚星锚链关于为全资子公司提供担保进展公告", "亚星锚链", "601890")
+    }
+    raw_web = [
+        {
+            "title": "江苏亚星锚链股份有限公司关于为全资子公司提供担保进展公告|上海证券报",
+            "snippet": "亚星锚链为全资子公司亚星香港国际提供6000万元融资担保",
+            "url": "https://a.example.com/1",
+        },
+        {
+            "title": "[担保]亚星锚链(601890):亚星锚链关于为全资子公司提供担保进展公告- CFi.CN 中财网",
+            "snippet": "亚星锚链为全资子公司亚星香港国际提供6000万元融资担保",
+            "url": "https://b.example.com/2",
+        },
+        {
+            "title": "亚星锚链签下欧洲海上风电系泊链新大单",
+            "snippet": "亚星锚链近期中标北海浮式风电系泊链项目，交付周期覆盖2027年",
+            "url": "https://c.example.com/3",
+        },
+    ]
+    kept = _dedupe_web_items(
+        raw_web,
+        seen_urls,
+        seen_titles,
+        stock_name="亚星锚链",
+        code="601890",
+        seen_snippets=set(),
+    )
+    assert len(kept) == 1
+    assert "系泊链新大单" in kept[0]["title"]
+
+    # 3. /api/market/data-health returns structured status cleanly
+    app = create_app(db_path=tmp_path / "health.db", enable_live_quotes=False)
+    client = TestClient(app)
+    r = client.get("/api/market/data-health")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "ok"
+    assert isinstance(body["checks"], list)
+
+
+
 
 
 

@@ -180,6 +180,124 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
                 items.append({**q, "short_name": short_name, "region": region})
         return {"indices": items}
 
+    @app.get("/api/market/data-health")
+    async def market_data_health(fresh: bool = Query(default=False)) -> dict[str, Any]:
+        """Lightweight upstream data-source health probe to warn users during Eastmoney/Tencent maintenance."""
+        if not app.state.enable_live_quotes:
+            return {
+                "status": "ok",
+                "checked_at": now_iso(),
+                "degraded_modules": [],
+                "message": "",
+                "checks": [],
+            }
+
+        cache_key = "market_data_health"
+        if not fresh:
+            cached = _mem_get(cache_key)
+            if cached is not None:
+                return cached
+
+        import httpx
+        from src.data.market_intel import EM_HEADERS
+
+        async def _probe_em_push2() -> dict[str, Any]:
+            urls = [
+                "https://push2.eastmoney.com/api/qt/stock/get?fltt=2&invt=2&secid=90.BK0815&fields=f57,f170",
+                "https://push2delay.eastmoney.com/api/qt/stock/get?fltt=2&invt=2&secid=90.BK0815&fields=f57,f170",
+            ]
+            last_err = ""
+            for u in urls:
+                try:
+                    async with httpx.AsyncClient(timeout=5.0, trust_env=False, follow_redirects=True, headers=EM_HEADERS) as client:
+                        resp = await client.get(u)
+                        if resp.status_code == 200 and (resp.json().get("data") is not None):
+                            return {
+                                "id": "em_push2",
+                                "name": "东方财富行情与资金流接口（push2）",
+                                "impact": "个股资金流、行业/概念板块资金流、两市广度、大小盘风格、昨日涨停情绪",
+                                "ok": True,
+                                "detail": "正常",
+                            }
+                        last_err = f"HTTP {resp.status_code}"
+                except Exception as exc:
+                    last_err = type(exc).__name__
+            return {
+                "id": "em_push2",
+                "name": "东方财富行情与资金流接口（push2）",
+                "impact": "个股资金流、行业/概念板块资金流、两市广度、大小盘风格、昨日涨停情绪",
+                "ok": False,
+                "detail": last_err or "连接异常",
+            }
+
+        async def _probe_em_datacenter() -> dict[str, Any]:
+            url = "https://datacenter-web.eastmoney.com/api/data/v1/get"
+            params = {
+                "reportName": "RPT_DMSK_FN_BALANCE",
+                "columns": "SECURITY_CODE",
+                "pageSize": "1",
+                "pageNumber": "1",
+            }
+            try:
+                async with httpx.AsyncClient(timeout=5.0, trust_env=False, headers=EM_HEADERS) as client:
+                    resp = await client.get(url, params=params)
+                    ok = resp.status_code == 200 and bool((resp.json().get("result") or {}).get("data"))
+                    return {
+                        "id": "em_datacenter",
+                        "name": "东方财富财报与数据中心",
+                        "impact": "财报指标、合同负债、股东户数、大宗交易、两融",
+                        "ok": ok,
+                        "detail": "正常" if ok else f"HTTP {resp.status_code}",
+                    }
+            except Exception as exc:
+                return {
+                    "id": "em_datacenter",
+                    "name": "东方财富财报与数据中心",
+                    "impact": "财报指标、合同负债、股东户数、大宗交易、两融",
+                    "ok": False,
+                    "detail": type(exc).__name__,
+                }
+
+        async def _probe_tencent() -> dict[str, Any]:
+            try:
+                quotes = await asyncio.to_thread(fetch_tencent_quotes, ["sh000001"], 5.0)
+                ok = bool(quotes.get("sh000001"))
+                return {
+                    "id": "tencent",
+                    "name": "腾讯行情与 K 线接口",
+                    "impact": "实时股价、日/周/月 K 线、技术指标、筹码分布",
+                    "ok": ok,
+                    "detail": "正常" if ok else "返回为空",
+                }
+            except Exception as exc:
+                return {
+                    "id": "tencent",
+                    "name": "腾讯行情与 K 线接口",
+                    "impact": "实时股价、日/周/月 K 线、技术指标、筹码分布",
+                    "ok": False,
+                    "detail": type(exc).__name__,
+                }
+
+        checks = list(await asyncio.gather(_probe_em_push2(), _probe_em_datacenter(), _probe_tencent()))
+        failed = [c for c in checks if not c["ok"]]
+        degraded_modules = [f"{c['name']}（{c['detail']}）：影响 {c['impact']}" for c in failed]
+        if failed:
+            names = "、".join(f"{c['name']}（{c['detail']}）" for c in failed)
+            impacts = "、".join(c["impact"] for c in failed)
+            msg = f"上游基础数据接口正在维护或暂不可用：{names}。受影响数据：{impacts}。建议待接口恢复后再启动完整推演。"
+        else:
+            msg = ""
+
+        payload = {
+            "status": "degraded" if failed else "ok",
+            "checked_at": now_iso(),
+            "degraded_modules": degraded_modules,
+            "message": msg,
+            "checks": checks,
+        }
+        _mem_set(cache_key, payload, ttl_sec=60.0)
+        return payload
+
     @app.get("/api/stocks/search")
     def stock_search(q: str = Query(..., min_length=1)) -> dict[str, Any]:
         if not app.state.enable_live_quotes:

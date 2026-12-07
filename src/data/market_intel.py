@@ -1033,10 +1033,21 @@ async def fetch_stock_announcements(code: str, limit: int = 12) -> dict[str, Any
         return {"status": "failed", "source": "em_announcements", "items": [], "error": str(exc)}
 
 
+def _news_dedupe_keys(title: str, snippet: str) -> tuple[str, str]:
+    """Compute cross-date template title key & snippet fingerprint to drop repetitive ETF/reprint filler."""
+    t_no_num = re.sub(r"[\d.%+-]+", "", (title or "").lower())
+    t_clean = re.sub(r"(上涨|下跌|涨|跌|涨幅|跌幅|今日|最新|截至|年月日)", "", t_no_num)
+    t_key = re.sub(r"[\s\W_]+", "", t_clean)[:22]
+    s_no_num = re.sub(r"[\d.%+-]+", "", (snippet or "").lower())
+    s_key = re.sub(r"[\s\W_]+", "", s_no_num)[:28]
+    return t_key, s_key
+
+
 async def fetch_stock_news(code: str, name: str = "", limit: int = 12) -> dict[str, Any]:
-    """Fetch recent stock news via Eastmoney search/news API."""
+    """Fetch recent stock news via Eastmoney search/news API with template & reprint deduplication."""
     keyword = name.strip() or code
     url = "https://search-api-web.eastmoney.com/search/jsonp"
+    fetch_size = max(limit * 2, 20)
     inner = {
         "uid": "",
         "keyword": keyword,
@@ -1049,7 +1060,7 @@ async def fetch_stock_news(code: str, name: str = "", limit: int = 12) -> dict[s
                 "searchScope": "default",
                 "sort": "time",
                 "pageIndex": 1,
-                "pageSize": limit,
+                "pageSize": fetch_size,
                 "preTag": "",
                 "postTag": "",
             }
@@ -1065,15 +1076,21 @@ async def fetch_stock_news(code: str, name: str = "", limit: int = 12) -> dict[s
         data = json.loads(text)
         rows = ((data.get("result") or {}).get("cmsArticleWebOld")) or []
         items = []
-        seen_news: set[tuple[str, str]] = set()
+        seen_title_keys: set[str] = set()
+        seen_snippet_keys: set[str] = set()
         for r in rows:
             title = str(r.get("title") or "").replace("<em>", "").replace("</em>", "").strip()
             content = str(r.get("content") or "").replace("<em>", "").replace("</em>", "").strip()[:220]
             dt_s = str(r.get("date") or "")[:16]
-            norm_t = re.sub(r"[\s\W_]+", "", title.lower())[:24]
-            if not title or (dt_s[:10], norm_t) in seen_news:
+            if not title:
                 continue
-            seen_news.add((dt_s[:10], norm_t))
+            t_key, s_key = _news_dedupe_keys(title, content)
+            if (t_key and t_key in seen_title_keys) or (len(s_key) >= 18 and s_key in seen_snippet_keys):
+                continue
+            if t_key:
+                seen_title_keys.add(t_key)
+            if len(s_key) >= 18:
+                seen_snippet_keys.add(s_key)
             items.append(
                 {
                     "date": dt_s,
@@ -1570,26 +1587,66 @@ async def fetch_stock_balance_sheet(code: str) -> dict[str, Any]:
         return {"status": "ok", "source": "em_balance_sheet", "latest": None}
 
     r0 = rows[0]
+    report_date = str(r0.get("REPORT_DATE") or "")[:10]
 
-    def _yi(k: str) -> float | None:
-        v = r0.get(k)
+    # Enrich with Eastmoney F10 zcfzbAjaxNew (RPT_DMSK_FN_BALANCE omits CAS-14 CONTRACT_LIAB & often SHORT_LOAN)
+    f10_row: dict[str, Any] = {}
+    if report_date:
+        try:
+            norm = normalize_a_share_symbol(code)
+            f10_code = f"{norm.market.upper()}{norm.code}"
+            f10_data = await _get_json(
+                "https://emweb.securities.eastmoney.com/PC_HSF10/NewFinanceAnalysis/zcfzbAjaxNew",
+                params={
+                    "companyType": "4",
+                    "reportDateType": "0",
+                    "reportType": "1",
+                    "dates": report_date,
+                    "code": f10_code,
+                },
+                headers={**EM_HEADERS, "Referer": "https://emweb.securities.eastmoney.com/"},
+                timeout=8.0,
+            )
+            f10_rows = f10_data.get("data") or []
+            if f10_rows and isinstance(f10_rows[0], dict):
+                f10_row = f10_rows[0]
+        except Exception as exc:
+            logger.debug("F10 zcfzbAjaxNew enrich skipped for %s: %s", code, exc)
+
+    def _yi(k: str, row: dict[str, Any] = r0) -> float | None:
+        v = row.get(k)
         return round(float(v) / 1e8, 2) if v not in (None, "") else None
 
-    def _r2(k: str) -> float | None:
-        v = r0.get(k)
+    def _r2(k: str, row: dict[str, Any] = r0) -> float | None:
+        v = row.get(k)
         return round(float(v), 2) if v not in (None, "") else None
 
-    goodwill_yi = _yi("GOODWILL")
-    equity_yi = _yi("TOTAL_EQUITY")
+    goodwill_yi = _yi("GOODWILL", f10_row) if f10_row.get("GOODWILL") not in (None, "") else _yi("GOODWILL")
+    equity_yi = _yi("TOTAL_EQUITY") or _yi("TOTAL_EQUITY", f10_row)
     goodwill_ratio = round((goodwill_yi / equity_yi) * 100.0, 1) if (goodwill_yi and equity_yi and equity_yi > 0) else None
-    contract_yi = _yi("CONTRACT_LIAB") if r0.get("CONTRACT_LIAB") is not None else _yi("ADVANCE_RECEIVABLES")
-    contract_yoy = _r2("CONTRACT_LIAB_RATIO") if r0.get("CONTRACT_LIAB_RATIO") is not None else _r2("ADVANCE_RECEIVABLES_RATIO")
+
+    contract_yi = (
+        _yi("CONTRACT_LIAB", f10_row)
+        if f10_row.get("CONTRACT_LIAB") not in (None, "")
+        else (_yi("CONTRACT_LIAB") if r0.get("CONTRACT_LIAB") not in (None, "") else _yi("ADVANCE_RECEIVABLES"))
+    )
+    contract_yoy = (
+        _r2("CONTRACT_LIAB_YOY", f10_row)
+        if f10_row.get("CONTRACT_LIAB_YOY") not in (None, "")
+        else (_r2("CONTRACT_LIAB_RATIO") if r0.get("CONTRACT_LIAB_RATIO") not in (None, "") else _r2("ADVANCE_RECEIVABLES_RATIO"))
+    )
+    short_loan_yi = (
+        _yi("SHORT_LOAN", f10_row) if f10_row.get("SHORT_LOAN") not in (None, "") else _yi("SHORT_LOAN")
+    )
+    short_loan_yoy = (
+        _r2("SHORT_LOAN_YOY", f10_row) if f10_row.get("SHORT_LOAN_YOY") not in (None, "") else _r2("SHORT_LOAN_RATIO")
+    )
 
     return {
         "status": "ok",
         "source": "em_balance_sheet",
         "latest": {
-            "report_date": str(r0.get("REPORT_DATE") or "")[:10],
+            "report_date": report_date,
             "notice_date": str(r0.get("NOTICE_DATE") or "")[:10],
             "cash_yi": _yi("MONETARYFUNDS"),
             "cash_yoy_pct": _r2("MONETARYFUNDS_RATIO"),
@@ -1601,7 +1658,8 @@ async def fetch_stock_balance_sheet(code: str) -> dict[str, Any]:
             "contract_liab_yoy_pct": contract_yoy,
             "goodwill_yi": goodwill_yi,
             "goodwill_to_equity_pct": goodwill_ratio,
-            "short_loan_yi": _yi("SHORT_LOAN"),
+            "short_loan_yi": short_loan_yi,
+            "short_loan_yoy_pct": short_loan_yoy,
             "total_equity_yi": equity_yi,
             "total_assets_yi": _yi("TOTAL_ASSETS"),
         },
@@ -2529,11 +2587,13 @@ async def build_stock_evidence_packet(
             f"存货 {bl['inventory_yi']}亿(同比{bl['inventory_yoy_pct']}%)",
         ]
         if bl.get("contract_liab_yi") is not None:
-            b_parts.append(f"合同负债/预收 {bl['contract_liab_yi']}亿(同比{bl['contract_liab_yoy_pct']}%)")
+            cl_yoy = f"(同比{bl['contract_liab_yoy_pct']:+.2f}%)" if bl.get("contract_liab_yoy_pct") is not None else ""
+            b_parts.append(f"合同负债/预收 {bl['contract_liab_yi']}亿{cl_yoy}")
         if bl.get("goodwill_yi") is not None:
             b_parts.append(f"商誉 {bl['goodwill_yi']}亿(占净资产{bl['goodwill_to_equity_pct']}%)")
         if bl.get("short_loan_yi") is not None:
-            b_parts.append(f"短期借款 {bl['short_loan_yi']}亿")
+            sl_yoy = f"(同比{bl['short_loan_yoy_pct']:+.2f}%)" if bl.get("short_loan_yoy_pct") is not None else ""
+            b_parts.append(f"短期借款 {bl['short_loan_yi']}亿{sl_yoy}")
         b_parts.append(f"净资产 {bl['total_equity_yi']}亿")
         _add_ev(
             "R",

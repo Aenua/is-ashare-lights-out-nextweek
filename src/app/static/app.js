@@ -3228,6 +3228,28 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
   }
   const followupSources = j1.followup_web_sources || [];
   const runLogs = Array.isArray(p.run_logs) ? p.run_logs : [];
+  const SOURCE_CN_MAP = {
+    tencent_quote: "实时行情",
+    tencent_kline: "K线行情",
+    em_stock_info: "个股概况",
+    em_fund_flow: "个股资金流",
+    market_breadth: "两市涨跌广度",
+    shortline_emotion: "短线涨停情绪",
+    board_fund_flow: "行业板块资金流",
+    concept_fund_flow: "概念题材资金流",
+    style_indices: "大小盘风格",
+    em_balance_sheet: "资产负债表",
+    em_financials: "财报指标",
+    em_announcements: "公司公告",
+    em_stock_news: "个股资讯",
+    cls_telegraph: "财联社电报",
+  };
+  const failedSources = Object.entries(dp.sources_status || {})
+    .filter(([, st]) => st === "failed")
+    .map(([k]) => SOURCE_CN_MAP[k] || k);
+  const reportDataWarnHtml = failedSources.length
+    ? `<div class="report-data-warn">⚠ 本次推演采集时有 <strong>${failedSources.length} 项</strong>基础数据接口因维护或网络原因暂不可用（${esc(failedSources.join("、"))}），相关维度未计入推演，建议待接口恢复后重跑以获取完整结论。</div>`
+    : "";
 
   bodyEl.innerHTML = `
     <div class="sub-tabs" id="report-pred-tabs">
@@ -3239,6 +3261,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
     </div>
 
     <div class="sub-pane ${initialTab === "verdict" ? "active" : ""}" id="rep-sub-verdict">
+      ${reportDataWarnHtml}
       <div class="verdict-banner">
         <div class="lights-tile ${ratingClass(p.lights_rating)}">
           <span class="muted small">盲测关灯评级 · v${p.version}</span>
@@ -3532,6 +3555,58 @@ function startDebateTicker() {
   }, 1000);
 }
 
+let _dataHealthDismissed = false;
+
+function renderDataHealthBanner() {
+  const banner = document.getElementById("data-health-banner");
+  const msgEl = document.getElementById("data-health-msg");
+  if (!banner || !msgEl) return;
+  const h = state.dataHealth;
+  if (!h || h.status !== "degraded" || _dataHealthDismissed) {
+    banner.style.display = "none";
+    return;
+  }
+  msgEl.textContent = h.message || "部分上游基础数据接口暂不可用，建议稍后再启动推演。";
+  banner.style.display = "flex";
+}
+
+async function loadDataHealth(fresh = false) {
+  try {
+    const res = await api(`/api/market/data-health${fresh ? "?fresh=true" : ""}`);
+    state.dataHealth = res || { status: "ok", degraded_modules: [], message: "" };
+    if (state.dataHealth.status === "ok") {
+      _dataHealthDismissed = false;
+    }
+    renderDataHealthBanner();
+    return state.dataHealth;
+  } catch (_) {
+    return state.dataHealth || { status: "ok", degraded_modules: [], message: "" };
+  }
+}
+
+document.getElementById("btn-recheck-data-health")?.addEventListener("click", async () => {
+  const btn = document.getElementById("btn-recheck-data-health");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "检测中...";
+  }
+  const h = await loadDataHealth(true);
+  if (btn) {
+    btn.disabled = false;
+    btn.textContent = "重新检测";
+  }
+  if (h.status === "ok") {
+    showToast("基础数据接口已全部恢复正常");
+  } else {
+    showToast("上游接口仍在维护中，请稍后再试");
+  }
+});
+
+document.getElementById("btn-dismiss-data-health")?.addEventListener("click", () => {
+  _dataHealthDismissed = true;
+  renderDataHealthBanner();
+});
+
 async function startDebateForSelected() {
   if (state.debateRunning || !state.selectedSymbol) return;
   const symbol = state.selectedSymbol;
@@ -3541,6 +3616,17 @@ async function startDebateForSelected() {
   const customFocus = inputEl ? inputEl.value.trim() : "";
   closeModal("modal-debate-focus");
   syncFocusTriggerState();
+
+  const health = await loadDataHealth(false);
+  if (health?.status === "degraded") {
+    const proceed = await showConfirmDialog({
+      title: "基础数据接口维护提醒",
+      message: `${health.message}\n\n如果现在继续推演，缺失的资金流/板块数据将不参与分析，是否仍要继续？`,
+      confirmText: "忽略并继续推演",
+      danger: false,
+    });
+    if (!proceed) return;
+  }
 
   state.debateRunning = true;
   state.activeDebate = {
@@ -4755,5 +4841,12 @@ setInterval(async () => {
   } catch (_) {}
 
   await loadSettings();
-  await Promise.all([loadIndices(), loadUsageSummary(), loadWatchlist(!!savedSymbol)]);
+  await Promise.all([loadIndices(), loadUsageSummary(), loadWatchlist(!!savedSymbol), loadDataHealth(false)]);
 })();
+
+// Re-check upstream data health every 5 minutes when degraded so the banner clears automatically once recovered
+setInterval(() => {
+  if (document.visibilityState === "visible" && state.dataHealth?.status === "degraded") {
+    loadDataHealth(true);
+  }
+}, 300000);

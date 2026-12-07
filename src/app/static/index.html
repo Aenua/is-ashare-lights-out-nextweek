@@ -57,6 +57,18 @@
       </div>
     </header>
 
+    <!-- Global Upstream Data Maintenance Alert Banner (auto-hidden when all core feeds are healthy) -->
+    <div class="data-health-banner" id="data-health-banner" style="display:none;" role="alert">
+      <div class="data-health-text">
+        <span class="data-health-icon">⚠</span>
+        <span id="data-health-msg">正在检测基础数据接口状态...</span>
+      </div>
+      <div class="data-health-actions">
+        <button type="button" class="data-health-btn" id="btn-recheck-data-health">重新检测</button>
+        <button type="button" class="data-health-close" id="btn-dismiss-data-health" title="暂时收起">✕</button>
+      </div>
+    </div>
+
     <!-- Main Master-Detail Workspace -->
     <div class="app-body">
       <!-- Left Floating Watchlist Rail -->
