@@ -156,14 +156,15 @@ def build_unstructured_texts_block(
 def build_shared_dossier_prefix(
     packet: dict[str, Any],
     fact_sheet: dict[str, Any],
-    time_ctx: dict[str, Any] | None = None,
+    time_ctx: dict[str, str] | None = None,
     week_label: str = "",
     prior_week_context: dict[str, Any] | None = None,
+    r1_web_items: list[dict[str, str]] | None = None,
 ) -> str:
     """Build a byte-identical, lossless dossier prefix shared by ALL debate & judge stages.
 
     Keeping this prefix identical across Bull R1/R2, Bear R1/R2, Judge R1/R2, and Dispute Fact-Check:
-    1. Guarantees zero information asymmetry (Judge & Fact-Check see the exact same [C6]/[T3] figures as R1).
+    1. Guarantees zero information asymmetry (all roles see identical official [Q/T/C/F/R/M] AND Round-1 web [G#] facts).
     2. Maximizes automatic Implicit Prefix Caching hits on Gemini / DeepSeek / OpenAI backends.
     """
     time_block = format_time_context_block(time_ctx, week_label=week_label)
@@ -182,6 +183,25 @@ def build_shared_dossier_prefix(
         else ""
     )
 
+    # Include ALL Round-1 verified external web items verbatim with numbered [G#] IDs so Judge & opponents
+    # share 100% identical external evidence (zero asymmetry, zero re-searching already-found facts!).
+    r1_web_block = ""
+    if r1_web_items:
+        w_lines: list[str] = []
+        for idx, item in enumerate(r1_web_items, start=1):
+            tier = f"[{item['source_tier']}] " if item.get("source_tier") else ""
+            dim = f"[{item['dim_label']}] " if item.get("dim_label") else ""
+            site = item.get("site") or ""
+            url = item.get("url") or ""
+            src_tail = f" (来源:{site}" + (f", URL:{url}" if url else "") + ")" if (site or url) else ""
+            w_lines.append(
+                f"[G{idx}] {tier}{dim}({item.get('date', '')}) {item.get('title', '')} — {item.get('snippet', '')}{src_tail}"
+            )
+        r1_web_block = (
+            "\n\n【第1轮外部联网增量情报（全体共享无损底稿，已反软文过滤并按信源分级；可直接引用 [G#] 编号）】\n"
+            + "\n".join(w_lines)
+        )
+
     prior_block = ""
     if prior_week_context:
         prior_json = json.dumps(prior_week_context, ensure_ascii=False, sort_keys=True)
@@ -196,6 +216,7 @@ def build_shared_dossier_prefix(
         f"{time_block}\n\n"
         f"{structured_block}"
         f"{key_unstruct_block}"
+        f"{r1_web_block}"
         f"{prior_block}\n\n"
         f"【非结构化舆情提要、风险预警与异常标注（清洗摘要）】\n{fs_json}\n"
         f"=== 共享卷宗结束 ==="
@@ -270,8 +291,8 @@ def build_bull_r1_prompts(
         search_hint = "请结合系统共享无损卷宗，并主动使用联网搜索补充该股票/行业近 7 天的潜在利好催化（中标订单/产品涨价/互动易回复/政策催化）。"
         hl_rule = "通过外部联网搜索补充到的 1~3 条最新催化事实(含日期与来源)；若未搜到任何外部新增信息则必须返回空数组 []"
     elif has_external_web:
-        search_hint = "请深度挖掘系统共享无损卷宗与下方已过滤的外部增量检索线索，提炼支撑未来 5 个交易日走强的最硬看多逻辑。"
-        hl_rule = "仅摘录下方【外部增量检索线索】中真正有价值的 1~3 条事实(含日期)；禁止把卷宗内自带的 F/N/W 数据冒充联网检索成果"
+        search_hint = "请深度挖掘系统共享无损卷宗（含已反软文过滤并按信源分级的外部联网增量情报 [G1]~[Gn]），提炼支撑目标周期走强的最硬看多逻辑，并主动回应卷宗中的潜在风险点。"
+        hl_rule = "仅摘录共享卷宗【第1轮外部联网增量情报 [G#]】或下方检索线索中真正有价值的 1~3 条外部事实(含日期与来源)；禁止把内置 F/N/W/A 数据冒充联网检索成果"
     else:
         search_hint = "请深度挖掘系统共享无损卷宗（所有结构化数据、公告、研报与调研原文已完整提供），提炼支撑未来 5 个交易日走强的最硬看多逻辑。"
         hl_rule = "本轮外部联网检索收录为 0 篇，必须严格返回空数组 []！严禁把内置 F/N/W/A 证据包装成联网检索亮点"
@@ -285,6 +306,8 @@ def build_bull_r1_prompts(
             f"- {('[' + x['source_tier'] + '] ') if x.get('source_tier') else ''}({x.get('date','')}) {x.get('title','')}: {x.get('snippet','')} [{x.get('url','')}]"
             for x in bocha_items
         )
+    elif has_external_web:
+        bocha_txt = "\n\n【本轮外部增量检索线索】\n（所有经去重过滤的外部联网增量情报已完整编号 [G1]~[Gn] 收录于上方共享无损卷宗，可直接引用 [G#] 编号）"
     else:
         bocha_txt = "\n\n【本轮外部增量检索线索】\n（本轮外部增量检索收录为 0 篇，search_highlights 请返回 []）"
 
@@ -328,8 +351,8 @@ def build_bear_r1_prompts(
         search_hint = "请结合系统共享无损卷宗，并主动使用联网搜索定向挖掘反共识风险信号（竞品冲击、降价/产能过剩、客户砍单、监管/舆情突发、买方质疑）。"
         hl_rule = "通过外部联网搜索挖出的 1~3 条反共识风险事实(含日期与来源)；若未搜到任何外部新增信息则必须返回空数组 []"
     elif has_external_web:
-        search_hint = "请深度审视系统共享无损卷宗（重点排查 KDJ 超买/周线弱势、逐日主力与小单背离、应收/商誉/现金流异常、EPS下调、高估值分位、机构减持、弱行业排名、期指贴水）以及下方已过滤的反共识外部线索。"
-        hl_rule = "仅摘录下方【外部反共识风险线索】中真正有价值的 1~3 条事实(含日期)；禁止把卷宗内自带的 F/N/W 数据冒充联网检索成果"
+        search_hint = "请深度审视系统共享无损卷宗（重点排查 KDJ 超买/周线弱势、逐日主力与小单背离、应收/商誉/现金流异常、EPS下调、高估值分位、机构减持、弱行业排名、期指贴水，以及共享卷宗内 [G1]~[Gn] 外部联网增量情报中的反共识风险与利好脆弱性）。"
+        hl_rule = "仅摘录共享卷宗【第1轮外部联网增量情报 [G#]】或下方线索中真正有价值的 1~3 条外部风险/反共识事实(含日期与来源)；禁止把内置 F/N/W/A 数据冒充联网检索成果"
     else:
         search_hint = "请深度审视系统共享无损卷宗（重点排查 KDJ 超买/周线弱势、逐日主力与小单背离、应收/商誉/现金流异常、EPS下调、高估值分位、机构减持、弱行业排名、期指贴水与临近事件风险）。"
         hl_rule = "本轮外部联网检索收录为 0 篇，必须严格返回空数组 []！严禁把内置 F/N/W/A 证据包装成联网检索亮点"
@@ -343,6 +366,8 @@ def build_bear_r1_prompts(
             f"- {('[' + x['source_tier'] + '] ') if x.get('source_tier') else ''}({x.get('date','')}) {x.get('title','')}: {x.get('snippet','')} [{x.get('url','')}]"
             for x in bocha_items
         )
+    elif has_external_web:
+        bocha_txt = "\n\n【本轮外部反共识风险线索】\n（所有经去重过滤的外部联网增量情报已完整编号 [G1]~[Gn] 收录于上方共享无损卷宗，可直接引用 [G#] 编号）"
     else:
         bocha_txt = "\n\n【本轮外部反共识风险线索】\n（本轮外部增量检索收录为 0 篇，search_highlights 请返回 []）"
 
@@ -387,8 +412,8 @@ def build_judge_r1_prompts(
     user = f"""【当前角色与任务】你是【独立投研裁判（Judge）】，正在主持 {packet['name']}({packet['symbol']}) 走势辩论的【第1轮审理】（推演周期：{week_label}）。
 核心纪律（防止锚定偏差与误杀真数据）：
 - 本轮【严禁】提前给出最终涨跌结论或站队！
-- 你手里拥有与多空双方完全一致的【系统共享无损卷宗】（包含完整原始编号 `[Q#]/[T#]/[C#]/[F#]/[R#]/[M#]`）。质疑任何一方“数据有误或编造”之前，必须先核对无损结构化总表中的对应原编号，绝不可误杀真实一手数据！
-- 核查双方证据真伪、识别谁在强行蹭热点/混淆除权前后口径/错位时间周期，提炼真正决定目标推演周期走势的 3~4 个核心争议焦点，并按需给出 0~2 个简洁高命中的 `followup_queries`（每条 2~4 个词，不含标点符号，专门查证当前卷宗和第1轮检索里仍缺失的关键事实；若现有 45 源卷宗与首轮检索已足够清晰、无实质外部事实盲区，直接返回空数组 `[]` 即可，勿为搜而搜）。
+- 你手里拥有与多空双方完全一致的【系统共享无损卷宗】（包含完整原始编号 `[Q#]/[T#]/[C#]/[F#]/[R#]/[M#]` 以及第 1 轮联网增量情报 `[G#]`）。质疑任何一方“数据有误或编造”之前，必须先核对无损结构化总表与 `[G#]` 对应原编号，绝不可误杀真实一手数据，也不要重复检索 `[G#]` 已经查清的事实！
+- 核查双方证据真伪、识别谁在强行蹭热点/混淆除权前后口径/错位时间周期，提炼真正决定目标推演周期走势的 3~4 个核心争议焦点，并按需给出 0~3 个高命中 `followup_queries`（每条写成 10~45 字清晰核查问题，专门查证当前 45 源卷宗和 `[G#]` 仍未覆盖的关键外部盲区；若现有卷宗与 `[G#]` 已足够清晰，直接返回空数组 `[]`，勿为搜而搜）。
 
 【多方第1轮陈述】
 {json.dumps(bull_r1, ensure_ascii=False)}
@@ -406,7 +431,7 @@ def build_judge_r1_prompts(
   "questions_for_bull": ["向多方抛出的2~3个尖锐质证问题"],
   "questions_for_bear": ["向空方抛出的2~3个尖锐质证问题"],
   "followup_queries": [
-    "按需填写 0~2 条精准联网核查词（如无实质外部事实盲区请直接返回 []；例如：{packet['name']} 2026 订单交付）"
+    "按需填写 0~3 条清晰联网核查问题（如无实质外部盲区直接返回 []；例如：{packet['name']} 2026年四季度核心订单实际交付与回款进度）"
   ],
   "evidence_audit": "逐项核验双方引用的原始编号是否真实、是否存在除权口径混淆或疑似数量级异常"
 }}"""

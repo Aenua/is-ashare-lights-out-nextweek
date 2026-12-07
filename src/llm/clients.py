@@ -237,15 +237,19 @@ class GeminiClient:
         use_google_search: bool = False,
         json_mode: bool = False,
         timeout: float = 150.0,
+        thinking_budget: int | None = None,
     ) -> LLMResponse:
         if not self.api_key:
             raise ValueError("尚未配置 Gemini API Key，请前往「模型与费率设置」填写。")
 
         url = f"{self.API_BASE}/models/{self.model}:generateContent"
+        gen_cfg: dict[str, Any] = {"temperature": temperature}
+        if thinking_budget is not None:
+            gen_cfg["thinkingConfig"] = {"thinkingBudget": int(thinking_budget)}
         body: dict[str, Any] = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-            "generationConfig": {"temperature": temperature},
+            "generationConfig": gen_cfg,
         }
         # Note: Google Search grounding cannot always be combined with responseMimeType="application/json"
         # on all Gemini models, so only enable responseMimeType when search tool is off.
@@ -594,6 +598,8 @@ class GeminiSearchClient:
             proxy=self.proxy,
             enable_search=True,
         )
+        self.last_r1_grounding_sources: list[dict[str, str]] = []
+        self.last_r2_grounding_sources: list[dict[str, str]] = []
 
     @property
     def enabled(self) -> bool:
@@ -665,6 +671,7 @@ class GeminiSearchClient:
                 use_google_search=True,
                 json_mode=False,
                 timeout=timeout,
+                thinking_budget=1536,
             )
             return self._parse_items(resp, default_bucket="shared", limit=count)
         except Exception as exc:
@@ -677,35 +684,43 @@ class GeminiSearchClient:
         code: str,
         industry: str = "",
         custom_focus: str = "",
+        known_context: str = "",
         timeout: float = 110.0,
     ) -> dict[str, Any]:
         """Run 3 parallel Google Search grounded calls (Catalysts/e-Interactive, Dedicated Bear Risk Digging, Industry/Global Chain)."""
+        self.last_r1_grounding_sources = []
         if not self.enabled:
             return {"items": [], "grounding_sources": [], "responses": [], "logs": [], "calls": 0}
         today_str = datetime.now().strftime("%Y-%m-%d")
         ind_str = (industry or "").strip().rstrip("ⅠⅡⅢ123") or "所属行业"
         focus_note = f"\n用户特别关注点：{custom_focus.strip()[:60]}" if custom_focus and custom_focus.strip() else ""
+        known_block = (
+            f"\n\n【系统已掌握的45源官方底牌与最新公告（以下已有公告切勿重复检索，请顺着核心题材与财报疑点深挖公告之外的新增量！）】\n"
+            f"{known_context.strip()}"
+            if known_context and known_context.strip()
+            else ""
+        )
 
         p_bull = (
-            f"当前日期：{today_str}。检索标的：{stock_name}（A股代码 {code}，行业参考：{ind_str}）。{focus_note}\n"
+            f"当前日期：{today_str}。检索标的：{stock_name}（A股代码 {code}，行业参考：{ind_str}）。{focus_note}{known_block}\n\n"
             "你的专职视角：【公司催化、互动平台与自由深挖】。\n"
-            "请先自主判断当前最影响该公司估值的核心催化主线，通过 Google Search 自由多轮检索并顺藤摸瓜核查：\n"
+            "请结合上方已知底牌，先自主判断当前最影响该公司估值的核心催化主线，通过 Google Search 自由多轮检索并顺藤摸瓜核查：\n"
             "- 核心催化（bucket='bull'）：重大订单/中标、产品交付/涨价、产能落地、大客户突破、控股集团/子公司资本运作或资产注入等；\n"
-            "- 官方互动与战略进展（bucket='shared'）：上证e互动 / 深交所互动易最新董秘回复、行动方案、重要业务澄清。\n"
+            "- 官方互动与战略进展（bucket='shared'）：上证e互动 / 深交所互动易最新董秘回复、重要业务澄清（避开已列出的重复公告）。\n"
             "严守反软文底线，返回最多 5 条最具增量的硬事实 JSON（无硬事实则返回 []）。"
         )
         p_bear = (
-            f"当前日期：{today_str}。检索标的：{stock_name}（A股代码 {code}，行业参考：{ind_str}）。{focus_note}\n"
+            f"当前日期：{today_str}。检索标的：{stock_name}（A股代码 {code}，行业参考：{ind_str}）。{focus_note}{known_block}\n\n"
             "你的专职视角：【反共识负面与潜在暗雷深挖】（所有结果 bucket 一律标为 'bear'）。\n"
-            "A 股常规搜索天然充斥唱多稿，请你刻意避开正面通稿，专门通过 Google Search 深挖可能证伪多头逻辑的硬伤与暗雷：\n"
-            "- 客户砍单/交付延迟、产品降价/价格战、毛利率或回款承压、核心竞品抢单/技术替代；\n"
+            "A 股常规搜索天然充斥唱多稿，请你刻意避开正面通稿，优先顺着上方财报/负债/估值疑点深挖可能证伪多头逻辑的硬伤与暗雷：\n"
+            "- 客户砍单/交付延迟、产品降价/价格战、毛利率或应收回款承压背后的真实原因、核心竞品抢单/技术替代；\n"
             "- 监管问询/处罚、诉讼纠纷、股东减持/治理风险、买方或深度财经媒体的客观质疑、海外制裁/关税冲击。\n"
             "注意：严禁把普通盘面下跌复盘当成负面；若该公司近期确无实质负面硬伤，请诚实返回空数组 []，最多返回 4 条硬事实 JSON。"
         )
         p_ind = (
-            f"当前日期：{today_str}。检索行业：{ind_str}（关联标的：{stock_name} {code}）。{focus_note}\n"
+            f"当前日期：{today_str}。检索行业：{ind_str}（关联标的：{stock_name} {code}）。{focus_note}{known_block}\n\n"
             "你的专职视角：【行业高频景气、政策与海外产业链映射】（所有结果 bucket 一律标为 'shared'）。\n"
-            "请自主锁定最直接左右该股基本面与市场情绪的 1~2 个行业高频核心变量，通过 Google Search（含英文/海外权威财经源）深挖：\n"
+            "请结合该公司核心业务与题材，自主锁定最直接左右其基本面与市场情绪的 1~2 个细分行业高频核心变量，通过 Google Search（含英文/海外权威财经源）深挖：\n"
             "- 核心产品/原材料/运价等现货高频报价变动、行业招投标/展会大单/库存周期拐点；\n"
             "- 部委最新政策、海外龙头同行最新财报指引或全球供应链突发变动。\n"
             "严禁收录盘面涨跌复盘、ETF 软文与泛泛的券商观感，返回最多 4 条最硬事实 JSON。"
@@ -725,6 +740,7 @@ class GeminiSearchClient:
                     use_google_search=True,
                     json_mode=False,
                     timeout=timeout,
+                    thinking_budget=1536,
                 )
                 for _, _, _, up in specs
             ),
@@ -758,6 +774,7 @@ class GeminiSearchClient:
             all_items.extend(parsed_items)
             logs.append(f"[{dim_label}] Gemini Search({self.model}) → 提炼{len(parsed_items)}条(溯源{len(res.grounding_sources)}站)")
 
+        self.last_r1_grounding_sources = grounding_sources
         return {
             "items": all_items,
             "grounding_sources": grounding_sources,
@@ -773,44 +790,69 @@ class GeminiSearchClient:
         queries: list[tuple[str, str]],
         timeout: float = 100.0,
     ) -> dict[str, Any]:
-        """Consolidate Judge R1 follow-up dispute queries into 1 focused Gemini Google Search call."""
-        if not self.enabled or not queries:
+        """Run 1 dedicated parallel Gemini Google Search call per Judge R1 dispute query (up to 3 parallel calls)."""
+        self.last_r2_grounding_sources = []
+        active_queries = list(queries or [])[:3]
+        if not self.enabled or not active_queries:
             return {"items": [], "grounding_sources": [], "responses": [], "logs": [], "calls": 0}
         today_str = datetime.now().strftime("%Y-%m-%d")
-        q_lines = "\n".join(f"{idx}. [{lbl}] {q}" for idx, (lbl, q) in enumerate(queries, start=1))
-        user_prompt = (
-            f"当前日期：{today_str}。标的：{stock_name}（{code}）。\n"
-            f"裁判在一审中认为以下核心争议存在事实盲区，请你通过 Google Search 自主延展关键词（含官网/互动平台/海外产业链报道）定向查证：\n{q_lines}\n"
-            "严守反软文底线，只返回可验证的客观硬事实（含具体日期、数字与权威来源），最多 5 条 JSON（bucket 一律标为 'shared'）。"
-        )
-        try:
-            resp = await self.client.generate(
-                system_prompt=_GEMINI_SEARCH_SYSTEM,
-                user_prompt=user_prompt,
-                temperature=0.1,
-                use_google_search=True,
-                json_mode=False,
-                timeout=timeout,
+
+        def _build_q_prompt(lbl: str, q_str: str) -> str:
+            return (
+                f"当前日期：{today_str}。标的：{stock_name}（A股代码 {code}）。\n"
+                f"【裁判一审单一核心争议专项核查】\n"
+                f"待查证问题：[{lbl}] {q_str}\n"
+                "请你把全部搜索精力聚焦在这一项核心争议上，通过 Google Search 自主延展多轮中英文关键词"
+                "（优先查证交易所公告、上证e互动/深交所互动易、主流财经深度报道或海外产业链数据），给出最硬的客观核查事实。\n"
+                "严守反软文底线，返回最多 3 条最直接解答该争议的硬事实 JSON（无确凿证据则返回 []；bucket 一律标为 'shared'）。"
             )
-            items = self._parse_items(resp, default_bucket="shared", limit=5)
+
+        results = await asyncio.gather(
+            *(
+                self.client.generate(
+                    system_prompt=_GEMINI_SEARCH_SYSTEM,
+                    user_prompt=_build_q_prompt(lbl, q_str),
+                    temperature=0.1,
+                    use_google_search=True,
+                    json_mode=False,
+                    timeout=timeout,
+                    thinking_budget=1536,
+                )
+                for lbl, q_str in active_queries
+            ),
+            return_exceptions=True,
+        )
+
+        all_items: list[dict[str, str]] = []
+        grounding_sources: list[dict[str, str]] = []
+        responses: list[LLMResponse] = []
+        logs: list[str] = []
+        seen_gs: set[str] = set()
+
+        for (lbl, q_str), res in zip(active_queries, results):
+            if isinstance(res, Exception):
+                logs.append(f"[{lbl}] Gemini Search 异常: {_format_exc(res)[:80]}")
+                continue
+            responses.append(res)
+            for gs in res.grounding_sources:
+                u = str(gs.get("url") or "").strip()
+                if u and u not in seen_gs:
+                    seen_gs.add(u)
+                    grounding_sources.append(gs)
+            items = self._parse_items(res, default_bucket="shared", limit=3)
             for it in items:
-                it["dim_label"] = "第2轮争议追证"
-            log = f"[争议追证] Gemini Google Search({self.model}) 核查{len(queries)}问 → 提炼{len(items)}条(溯源{len(resp.grounding_sources)}站)"
-            return {
-                "items": items,
-                "grounding_sources": resp.grounding_sources,
-                "responses": [resp],
-                "logs": [log],
-                "calls": 1,
-            }
-        except Exception as exc:
-            return {
-                "items": [],
-                "grounding_sources": [],
-                "responses": [],
-                "logs": [f"[争议追证] Gemini Search 异常: {_format_exc(exc)[:80]}"],
-                "calls": 1,
-            }
+                it["dim_label"] = lbl
+            all_items.extend(items)
+            logs.append(f"[{lbl}] Gemini Search({self.model}) `{q_str[:28]}` → 提炼{len(items)}条(溯源{len(res.grounding_sources)}站)")
+
+        self.last_r2_grounding_sources = grounding_sources
+        return {
+            "items": all_items,
+            "grounding_sources": grounding_sources,
+            "responses": responses,
+            "logs": logs,
+            "calls": len(active_queries),
+        }
 
     async def ping(self, timeout: float = 45.0) -> dict[str, Any]:
         """Verify Gemini Google Search grounding connectivity quickly."""
@@ -824,6 +866,7 @@ class GeminiSearchClient:
                 use_google_search=True,
                 json_mode=False,
                 timeout=timeout,
+                thinking_budget=256,
             )
             return {
                 "ok": True,

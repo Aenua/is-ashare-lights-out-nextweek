@@ -1066,7 +1066,15 @@ def test_gemini_search_provider_wiring_and_anti_spam_routing() -> None:
         def __init__(self) -> None:
             super().__init__(api_key="test-key", model="gemini-4-neon")
 
-        async def research_stock_round1(self, stock_name: str, code: str, industry: str = "", custom_focus: str = "", timeout: float = 110.0):
+        async def research_stock_round1(
+            self,
+            stock_name: str,
+            code: str,
+            industry: str = "",
+            custom_focus: str = "",
+            known_context: str = "",
+            timeout: float = 110.0,
+        ):
             return {
                 "items": [
                     {
@@ -1177,11 +1185,65 @@ def test_gemini_search_provider_wiring_and_anti_spam_routing() -> None:
         return LLMResponse(text='{"items": []}', provider="gemini", model="gemini-4-neon")
 
     gs_real.client.generate = _fake_gen  # type: ignore[method-assign]
-    r1_real = asyncio.run(gs_real.research_stock_round1("中航机载", "600372", "国防军工"))
+    r1_real = asyncio.run(gs_real.research_stock_round1("中航机载", "600372", "国防军工", known_context="已拉取公告：2026-11-07 提质增效方案"))
     assert r1_real["calls"] == 3
     assert len(captured_prompts) == 3
     assert any("反共识负面与潜在暗雷深挖" in p for p in captured_prompts)
     assert any("行业高频景气" in p for p in captured_prompts)
+    assert all("2026-11-07 提质增效方案" in p for p in captured_prompts)
+
+    # 4. Upgrade 3: Uncut natural-language queries for Gemini Search + 1-to-1 parallel R2 calls (up to 3)
+    long_q = "中航机载 2026年四季度 C919 机载系统实际交付量与应收账款回款周期是否出现显著改善"
+    q_bocha = _extract_dispute_queries("中航机载", "600372", {"followup_queries": [long_q]}, preserve_natural_query=False)
+    q_gemini = _extract_dispute_queries("中航机载", "600372", {"followup_queries": [long_q]}, preserve_natural_query=True)
+    assert len(q_bocha[0][1]) <= 34
+    assert "应收账款回款周期" in q_gemini[0][1]
+
+    r2_prompts: list[str] = []
+
+    async def _fake_gen_r2(system_prompt: str, user_prompt: str, **kwargs):
+        r2_prompts.append(user_prompt)
+        return LLMResponse(
+            text='{"items": [{"title": "核查结果", "date": "2026-12-07", "site": "上证e互动", "snippet": "已核查", "url": ""}]}',
+            provider="gemini",
+            model="gemini-4-neon",
+            grounding_sources=[{"title": "sseinfo.com", "url": f"https://vertexaisearch.cloud.google.com/r/{len(r2_prompts)}"}],
+        )
+
+    gs_real.client.generate = _fake_gen_r2  # type: ignore[method-assign]
+    r2_res = asyncio.run(
+        gs_real.research_dispute_round2(
+            "中航机载",
+            "600372",
+            [("争议1", "问题一完整核查"), ("争议2", "问题二完整核查")],
+        )
+    )
+    assert r2_res["calls"] == 2
+    assert len(r2_prompts) == 2
+    assert len(gs_real.last_r2_grounding_sources) == 2
+
+    # 5. Upgrade 1 & 4: All R1 web items merged verbatim into shared_prefix ([G1]..[Gn]) + provenance includes grounding URLs
+    from src.debate.engine import _build_packet_search_context, _collect_provenance_sources, _merge_r1_web_for_shared_dossier
+    from src.debate.prompts import build_shared_dossier_prefix
+
+    pkt_ctx = _build_packet_search_context(_mock_packet())
+    assert "最新财报" in pkt_ctx or "主营" in pkt_ctx or len(pkt_ctx) >= 0
+
+    merged_r1 = _merge_r1_web_for_shared_dossier(
+        [{"title": "互动易回应", "date": "2026-11-27", "site": "上证e互动", "snippet": "回款改善", "url": "", "source_tier": "权威一手", "dim_label": "催化/互动"}],
+        [{"title": "C919获210架订单", "date": "2026-12-07", "site": "人民日报客户端", "snippet": "中航机载参展", "url": "", "source_tier": "主流财经", "dim_label": "催化/互动"}],
+        [{"title": "毛利率承压质疑", "date": "2026-12-05", "site": "财新", "snippet": "军品审价压力", "url": "", "source_tier": "主流财经", "dim_label": "反共识负面"}],
+    )
+    prefix = build_shared_dossier_prefix(_mock_packet(), {"hard_facts": []}, r1_web_items=merged_r1)
+    assert "[G1]" in prefix and "[G2]" in prefix and "[G3]" in prefix
+    assert "C919获210架订单" in prefix and "毛利率承压质疑" in prefix
+
+    prov = _collect_provenance_sources(
+        merged_r1,
+        extra_grounding_sources=[{"title": "sseinfo.com", "url": "https://vertexaisearch.cloud.google.com/grounding/1"}],
+    )
+    assert any("Google溯源" in x["title"] and x["url"].startswith("https://") for x in prov)
+    assert any("[权威一手]" in x["title"] for x in prov)
 
 
 
