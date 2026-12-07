@@ -17,6 +17,7 @@ load_dotenv(PROJECT_ROOT / ".env", override=False)
 
 SECRET_SETTING_KEYS = {
     "gemini_api_key",
+    "cleaning_gemini_api_key",
     "reasoning_api_key",
     "deepseek_api_key",
     "bocha_api_key",
@@ -33,6 +34,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "reasoning_base_url": os.getenv("REASONING_BASE_URL", "https://api.openai.com/v1"),
     "reasoning_model": os.getenv("REASONING_MODEL", "gpt-4o"),
     "cleaning_provider": os.getenv("CLEANING_PROVIDER", "gemini"),
+    "cleaning_gemini_api_key": os.getenv("CLEANING_GEMINI_API_KEY", ""),
     "cleaning_gemini_model": os.getenv("CLEANING_GEMINI_MODEL", "gemini-4-neon"),
     "deepseek_api_key": os.getenv("DEEPSEEK_API_KEY", ""),
     "deepseek_base_url": os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"),

@@ -488,24 +488,28 @@
             </div>
           </div>
 
-          <!-- 2. 数据清理（支持复用 Gemini 密钥或接入 DeepSeek / OpenAI 兼容） -->
+          <!-- 2. 数据清理（默认 Gemini，保留 DeepSeek / OpenAI 兼容选项） -->
           <div class="surface-card settings-card role-card-clean">
             <div class="settings-card-head">
               <div class="settings-card-title">
                 <strong>数据清理</strong>
                 <select class="provider-select role-clean" name="cleaning_provider" id="cleaning-provider-select" aria-label="数据清理服务商">
-                  <option value="gemini">Gemini（复用推理 Key）</option>
+                  <option value="gemini" selected>Gemini</option>
                   <option value="deepseek">DeepSeek</option>
                   <option value="openai_compat">其他模型（OpenAI 兼容）</option>
                 </select>
               </div>
               <span class="status-badge" id="badge-cleaning">未配置</span>
             </div>
-            <!-- Gemini 清洗模型字段：复用上方 Gemini API Key -->
+            <!-- Gemini 清洗字段：与上方一致，选择同为 Gemini 时自动填入相同 API Key -->
             <div class="form-stack" id="cleaning-gemini-fields">
+              <div class="api-key-box">
+                <span class="api-key-tag">API Key</span>
+                <input type="password" name="cleaning_gemini_api_key" id="cleaning-gemini-api-key-input" placeholder="与上方 Gemini 一致时默认填入相同密钥" autocomplete="off" />
+              </div>
               <div class="two-col">
                 <label class="field">
-                  <span>清洗 / 巡检模型</span>
+                  <span>模型</span>
                   <select id="cleaning-gemini-model-select">
                     <option value="gemini-4-neon">Gemini 4 Neon（推荐）</option>
                     <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
@@ -518,8 +522,8 @@
                   <input type="text" name="cleaning_gemini_model" id="cleaning-gemini-model-input" placeholder="输入 Gemini 清洗模型 ID" style="display:none; margin-top:4px;" />
                 </label>
                 <div class="field">
-                  <span>API Key 来源</span>
-                  <div class="muted small" style="padding:8px 0;">自动复用上方「推理与评估」中的 Gemini API Key 与网络代理，无需重复配置。</div>
+                  <span>密钥状态</span>
+                  <div class="muted small" id="cleaning-gemini-key-hint" style="padding:8px 0;">与上方 Gemini 一致，默认同步相同 API Key（也可单独修改）</div>
                 </div>
               </div>
             </div>

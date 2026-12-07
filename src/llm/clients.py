@@ -544,8 +544,11 @@ def build_clients_from_settings(
 
     cleaning_provider = (settings.get("cleaning_provider") or "gemini").strip().lower()
     if cleaning_provider == "gemini":
+        cleaning_api_key = (settings.get("cleaning_gemini_api_key") or "").strip() or (
+            settings.get("gemini_api_key") or ""
+        ).strip()
         cleaning_client: GeminiClient | DeepSeekClient = GeminiClient(
-            api_key=settings.get("gemini_api_key", ""),
+            api_key=cleaning_api_key,
             model=(settings.get("cleaning_gemini_model") or "gemini-4-neon").strip(),
             proxy=settings.get("gemini_proxy", ""),
             enable_search=False,
