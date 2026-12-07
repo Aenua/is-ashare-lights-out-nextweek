@@ -2600,15 +2600,34 @@ function renderStockPredictionsUI() {
     dynamicChunks.push(buildRunningCardHtml(fr, false));
   }
 
-  // 3. Completed historical prediction playing cards
-  const items = state.stockPredictions || [];
+  // 3. Completed historical prediction playing cards (1 clean Natural-Week Dossier card per iso_week!)
+  const rawItems = state.stockPredictions || [];
+  const dossierMap = new Map();
+  for (const p of rawItems) {
+    const wkKey = p.iso_week || p.week_label || `id_${p.root_id || p.id}`;
+    if (!dossierMap.has(wkKey)) {
+      dossierMap.set(wkKey, { latest: p, count: 1, reviewed: (p.review_count || 0) > 0 });
+    } else {
+      const g = dossierMap.get(wkKey);
+      g.count += 1;
+      if ((p.review_count || 0) > 0) g.reviewed = true;
+      if ((p.version || 1) > (g.latest.version || 1) || ((p.version || 1) === (g.latest.version || 1) && p.id > g.latest.id)) {
+        g.latest = p;
+      }
+    }
+  }
+  const dossiers = Array.from(dossierMap.values());
   const iconCheck = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`;
-  const iconRevise = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
+  const iconRevise = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`;
   const iconReview = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/></svg>`;
   const iconTrash = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>`;
 
-  for (const p of items) {
+  for (const g of dossiers) {
+    const p = g.latest;
     const timeShort = (p.created_at || "").replace("T", " ").slice(5, 16);
+    const wkShort = p.iso_week || "";
+    const verMeta = g.count > 1 ? ` · v${p.version}(${g.count}版)` : ` · v${p.version || 1}`;
+    const revTag = g.reviewed ? " · 已复盘" : "";
     const rangeStr = (p.expected_low_pct != null && p.expected_high_pct != null)
       ? `${fmtPct(p.expected_low_pct)} ~ ${fmtPct(p.expected_high_pct)}`
       : "--";
@@ -2616,13 +2635,13 @@ function renderStockPredictionsUI() {
     const resStr = p.resistance_price != null ? `¥${fmtPrice(p.resistance_price)}` : "--";
 
     dynamicChunks.push(`
-      <div class="pred-card pred-history-card" onclick="openPredictionReport(${p.id})" title="点击查看完整推演过程报告">
+      <div class="pred-card pred-history-card" onclick="openPredictionReport(${p.id})" title="点击查看完整自然周卷宗与历次版本">
         <div class="pred-card-banner ${ratingClass(p.lights_rating)}">
           <div class="pred-card-head">
             <span class="pred-banner-verdict">${esc(p.lights_rating || "--")}</span>
             ${p.confidence != null ? `<span class="pred-card-conf">${p.confidence}%</span>` : ""}
           </div>
-          <div class="pred-card-time">${esc(timeShort || "--")}</div>
+          <div class="pred-card-time">${esc(wkShort ? `${wkShort}${verMeta}${revTag}` : `${timeShort || "--"}${verMeta}`)}</div>
         </div>
 
         <div class="pred-card-content">
@@ -2643,10 +2662,10 @@ function renderStockPredictionsUI() {
           </div>
 
           <div class="pred-card-footer">
-            <button type="button" class="pred-icon-btn" data-tip="周中检查" aria-label="周中检查" onclick="event.stopPropagation(); triggerMidweekCheck(${p.id})">${iconCheck}</button>
-            <button type="button" class="pred-icon-btn warn" data-tip="深度修正" aria-label="深度修正" onclick="event.stopPropagation(); triggerMidweekRevision(${p.id})">${iconRevise}</button>
-            <button type="button" class="pred-icon-btn" data-tip="周末复盘" aria-label="周末复盘" onclick="event.stopPropagation(); triggerWeeklyReview(${p.id})">${iconReview}</button>
-            <button type="button" class="pred-icon-btn warn" data-tip="删除记录" aria-label="删除推演记录" onclick="event.stopPropagation(); deletePrediction(${p.id}, false)">${iconTrash}</button>
+            <button type="button" class="pred-icon-btn" data-tip="周中快检" aria-label="周中快检" onclick="event.stopPropagation(); triggerMidweekCheck(${p.id})">${iconCheck}</button>
+            <button type="button" class="pred-icon-btn warn" data-tip="更新推演" aria-label="更新本周推演" onclick="event.stopPropagation(); triggerUpdateWeekDebate()">${iconRevise}</button>
+            <button type="button" class="pred-icon-btn" data-tip="周末复盘" aria-label="本周全轨迹复盘" onclick="event.stopPropagation(); triggerWeeklyReview(${p.id})">${iconReview}</button>
+            <button type="button" class="pred-icon-btn warn" data-tip="删除此版" aria-label="删除推演记录" onclick="event.stopPropagation(); deletePrediction(${p.id}, false)">${iconTrash}</button>
           </div>
         </div>
       </div>
@@ -3120,17 +3139,17 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
   }
   if (actionsEl) {
     const iconCheck = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`;
-    const iconRevise = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
+    const iconRevise = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`;
     const iconReview = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/></svg>`;
     const iconExport = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`;
     const iconTrash = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>`;
     actionsEl.innerHTML = p.id > 0
       ? `
         <button type="button" class="circle-icon-btn" data-tip="导出 Markdown" aria-label="导出 Markdown 文档" onclick="exportPredictionMarkdown(${p.id})">${iconExport}</button>
-        <button type="button" class="circle-icon-btn" data-tip="周中检查" aria-label="周中检查" onclick="triggerMidweekCheck(${p.id})">${iconCheck}</button>
-        <button type="button" class="circle-icon-btn warn" data-tip="深度修正" aria-label="深度修正" onclick="triggerMidweekRevision(${p.id})">${iconRevise}</button>
-        <button type="button" class="circle-icon-btn" data-tip="周末复盘" aria-label="周末复盘" onclick="triggerWeeklyReview(${p.id})">${iconReview}</button>
-        <button type="button" class="circle-icon-btn warn" data-tip="删除记录" aria-label="删除推演记录" onclick="deletePrediction(${p.id}, true)">${iconTrash}</button>
+        <button type="button" class="circle-icon-btn" data-tip="周中快检" aria-label="周中快检" onclick="triggerMidweekCheck(${p.id})">${iconCheck}</button>
+        <button type="button" class="circle-icon-btn warn" data-tip="更新推演" aria-label="更新本周推演" onclick="triggerUpdateWeekDebate()">${iconRevise}</button>
+        <button type="button" class="circle-icon-btn" data-tip="周末复盘" aria-label="本周全轨迹复盘" onclick="triggerWeeklyReview(${p.id})">${iconReview}</button>
+        <button type="button" class="circle-icon-btn warn" data-tip="删除此版" aria-label="删除推演记录" onclick="deletePrediction(${p.id}, true)">${iconTrash}</button>
       `
       : "";
   }
@@ -3259,7 +3278,25 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
     ? `<div class="report-data-warn">⚠ 本次推演采集时有 <strong>${failedSources.length} 项</strong>基础数据接口因维护或网络原因暂不可用（${esc(failedSources.join("、"))}），相关维度未计入推演，建议待接口恢复后重跑以获取完整结论。</div>`
     : "";
 
+  const versions = Array.isArray(p.versions) ? p.versions : [];
+  const versionSwitcherHtml = versions.length > 1
+    ? `<div class="dossier-version-bar">
+        <span class="dossier-ver-label">本周版本轨迹 (${versions.length})：</span>
+        ${versions
+          .map((v) => {
+            const dtShort = String(v.created_at || "").replace("T", " ").slice(5, 16);
+            const active = Number(v.id) === Number(p.id);
+            return `<button type="button" class="dossier-ver-pill ${active ? "active" : ""}" onclick="openPredictionReport(${v.id}, 'verdict')" title="${esc(v.lights_rating || '')} · ${esc(dtShort)}">v${v.version} · ${esc(v.lights_rating || "--")} <span class="muted">${esc(dtShort.slice(0, 5))}</span></button>`;
+          })
+          .join("")}
+      </div>`
+    : "";
+  const priorAuditHtml = j2.prior_version_audit
+    ? `<div class="prior-audit-box"><strong>较本周前序版本逻辑审计：</strong>${esc(j2.prior_version_audit)}</div>`
+    : "";
+
   bodyEl.innerHTML = `
+    ${versionSwitcherHtml}
     <div class="sub-tabs" id="report-pred-tabs">
       <button class="sub-tab-btn ${initialTab === "verdict" ? "active" : ""}" data-sub="verdict">终审与持仓预案</button>
       <button class="sub-tab-btn ${initialTab === "rounds" ? "active" : ""}" data-sub="rounds">两轮辩论实录</button>
@@ -3286,6 +3323,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
           </div>
         </div>
       </div>
+      ${priorAuditHtml}
 
       ${
         rationaleClaims.length
@@ -3433,20 +3471,32 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
               .map(
                 (c) => `
               <div class="inner-block">
-                <div style="display:flex; justify-content:space-between; margin-bottom:5px;">
-                  <span class="tag-pill ${c.severity === "BLACK_SWAN" ? "tag-up" : c.severity === "WARNING" ? "tag-down" : "tag-neutral"}">${c.severity}</span>
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">
+                  <div style="display:flex; align-items:center; gap:6px;">
+                    <span class="tag-pill ${c.severity === "BLACK_SWAN" ? "tag-up" : c.severity === "WARNING" ? "tag-down" : "tag-neutral"}">${c.severity}</span>
+                    ${
+                      c.recommend_revision
+                        ? `<span class="tag-pill tag-up">建议更新本周推演</span>`
+                        : `<span class="tag-pill tag-neutral">暂无需更新</span>`
+                    }
+                  </div>
                   <span class="muted small">${c.check_time} · 现价 ¥${fmtPrice(c.current_price)} (${fmtPct(c.pct_since_pred)})</span>
                 </div>
-                <div class="small">${esc(c.summary)}</div>
+                <div class="small" style="line-height:1.55;">${esc(c.summary)}</div>
+                ${
+                  c.recommend_revision
+                    ? `<div style="margin-top:8px;"><button type="button" class="pill-btn primary sm" onclick="triggerUpdateWeekDebate()">立即更新本周推演（生成新版）</button></div>`
+                    : ""
+                }
               </div>`
               )
               .join("")
-          : `<div class="muted small" style="margin-bottom:10px;">暂无周中检查记录，可点击右上角「周中检查」发起巡检。</div>`
+          : `<div class="muted small" style="margin-bottom:10px;">暂无周中快检记录，可点击右上角「周中快检」3秒核对是否需要更新推演。</div>`
       }
       ${
         rev
           ? `<div class="inner-block">
-              <h4>周末复盘（实盘 ${fmtPct(rev.actual_pct)} · 多 ${rev.bull_score} / 空 ${rev.bear_score} / 裁判 ${rev.judge_score}）</h4>
+              <h4>本周统一复盘（实盘 ${fmtPct(rev.actual_pct)} · 多 ${rev.bull_score} / 空 ${rev.bear_score} / 裁判 ${rev.judge_score}）</h4>
               <div class="prose-pre">${esc(rev.review_markdown)}</div>
             </div>`
           : ""
@@ -4138,6 +4188,11 @@ window.triggerMidweekCheck = async function (predId) {
   } catch (err) {
     showToast("周中检查失败：" + err.message);
   }
+};
+
+window.triggerUpdateWeekDebate = async function () {
+  closePredictionReportView();
+  await startDebateForSelected();
 };
 
 window.triggerMidweekRevision = async function (predId) {

@@ -180,6 +180,8 @@ def render_prediction_markdown(prediction: dict[str, Any]) -> tuple[str, str]:
     summary = j2.get("verdict_summary") or j2.get("revision_reason") or "--"
     lines.append(f"> **核心结论**：{summary}")
     lines.append("")
+    if j2.get("prior_version_audit"):
+        lines.append(f"- **较本周前序版本逻辑审计**：{j2['prior_version_audit']}")
     if j2.get("bull_score_r2") is not None or j2.get("bear_score_r2") is not None:
         lines.append(
             f"- **二轮辩论评分**：多方 {j2.get('bull_score_r2', '--')} 分 vs 空方 {j2.get('bear_score_r2', '--')} 分"

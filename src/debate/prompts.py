@@ -47,22 +47,37 @@ def _is_unstructured_item(ev: dict[str, Any]) -> bool:
     return False
 
 
-def format_time_context_block(time_ctx: dict[str, str] | None, week_label: str = "") -> str:
-    """Build explicit temporal anchor block injected into System Prompts and shared prefix."""
+def format_time_context_block(time_ctx: dict[str, Any] | None, week_label: str = "") -> str:
+    """Build explicit natural-week temporal anchor block injected into System Prompts and shared prefix."""
     tc = time_ctx or {}
     now_str = tc.get("generated_at") or ""
     close_str = tc.get("latest_close_date") or ""
     start_str = tc.get("start_date") or ""
     end_str = tc.get("end_date") or ""
+    rem_days = int(tc.get("remaining_trading_days") or 5)
     lbl = tc.get("week_label") or week_label or ""
-    parts = [f"目标推演周期：{lbl}"]
+    parts = [f"目标推演周期（自然周）：{lbl}"]
     if start_str and end_str:
-        parts.append(f"推演覆盖交易日：{start_str} 至 {end_str}（未来 5 个交易日）")
+        if rem_days == 5:
+            parts.append(f"推演覆盖交易日：{start_str} 至 {end_str}（整周 5 个交易日）")
+        elif rem_days == 1:
+            parts.append(f"推演覆盖交易日：{start_str}（本周周五收官 1 个交易日）")
+        else:
+            parts.append(f"推演覆盖交易日：{start_str} 至 {end_str}（本周剩余 {rem_days} 个交易日，自然周固定截止本周五）")
     if close_str:
         parts.append(f"最新已收盘交易日：{close_str}")
     if now_str:
         parts.append(f"当前生成时间（北京时间）：{now_str}")
-    return " | ".join(parts) + "\n时间纪律：所有事件（股东大会、解禁、突发催化、交割日等）必须严格按上述【最新已收盘交易日】与【推演覆盖交易日】对齐，绝不可错位到下下周或把尚未发生的事件误判为已落地。"
+    scale_note = (
+        f"\n波幅缩放纪律：本次推演仅覆盖本周剩余 {rem_days} 个交易日（不足整周 5 日），预期涨跌幅区间须按 √({rem_days}/5) 比例收敛，并重点给出次日开盘/日内应对！"
+        if rem_days < 5
+        else ""
+    )
+    return (
+        " | ".join(parts)
+        + "\n时间纪律：所有事件（股东大会、解禁、突发催化、交割日等）必须严格按上述【最新已收盘交易日】与【推演覆盖交易日】对齐，绝不可错位到下下周或把尚未发生的事件误判为已落地。"
+        + scale_note
+    )
 
 
 def format_evidence_text(packet: dict[str, Any], extra_web_items: list[dict[str, str]] | None = None) -> str:
@@ -137,8 +152,9 @@ def build_unstructured_texts_block(
 def build_shared_dossier_prefix(
     packet: dict[str, Any],
     fact_sheet: dict[str, Any],
-    time_ctx: dict[str, str] | None = None,
+    time_ctx: dict[str, Any] | None = None,
     week_label: str = "",
+    prior_week_context: dict[str, Any] | None = None,
 ) -> str:
     """Build a byte-identical, lossless dossier prefix shared by ALL debate & judge stages.
 
@@ -162,12 +178,21 @@ def build_shared_dossier_prefix(
         else ""
     )
 
+    prior_block = ""
+    if prior_week_context:
+        prior_json = json.dumps(prior_week_context, ensure_ascii=False, sort_keys=True)
+        prior_block = (
+            "\n\n【本周前序推演版本锚点与周中快检轨迹（仅供逻辑演变对照，严禁盲目死守旧判；一切以最新45源一手数据为第一权威）】\n"
+            f"{prior_json}"
+        )
+
     fs_json = json.dumps(fact_sheet, ensure_ascii=False, sort_keys=True)
     return (
         f"=== 共享无损投研卷宗（全流程唯一权威底稿，禁止编造卷宗外数字） ===\n"
         f"{time_block}\n\n"
         f"{structured_block}"
-        f"{key_unstruct_block}\n\n"
+        f"{key_unstruct_block}"
+        f"{prior_block}\n\n"
         f"【非结构化舆情提要、风险预警与异常标注（清洗摘要）】\n{fs_json}\n"
         f"=== 共享卷宗结束 ==="
     )
@@ -507,10 +532,12 @@ def build_judge_r2_verdict_prompts(
     week_label: str,
     followup_web_items: list[dict[str, str]] | None = None,
     dispute_fact_check: dict[str, Any] | None = None,
-    time_ctx: dict[str, str] | None = None,
+    time_ctx: dict[str, Any] | None = None,
     shared_prefix: str = "",
+    has_prior_version: bool = False,
 ) -> tuple[str, str]:
     last_price = (packet.get("quote") or {}).get("price") or (packet.get("technicals") or {}).get("last_close")
+    rem_days = int((time_ctx or {}).get("remaining_trading_days") or 5)
     system = build_shared_system_prompt(
         packet, fact_sheet, time_ctx=time_ctx, week_label=week_label, shared_prefix=shared_prefix
     )
@@ -524,11 +551,22 @@ def build_judge_r2_verdict_prompts(
     if dispute_fact_check and dispute_fact_check.get("dispute_verifications"):
         fact_check_txt = f"\n\n【中立争议事实审计核查结论】\n{json.dumps(dispute_fact_check, ensure_ascii=False)}"
 
-    user = f"""【当前角色与任务】你是【独立投研裁判（Judge）】，现在对 {packet['name']}({packet['symbol']}) 下达【最终盲测裁决】（推演周期：{week_label}）。
+    prior_rule = (
+        "\n3. 本次属于同一自然周内的周中版本更新：请在 `prior_version_audit` 中明确对比本周前序版本（v1及上一版），指出前几天实盘走势验证了哪些旧判断、打破了哪些旧假设，为何维持或修正评级与关键位。"
+        if has_prior_version
+        else ""
+    )
+    prior_field = (
+        '\n  "prior_version_audit": "对比本周前序版本：哪些逻辑已被前几天实盘验证、哪些已被打破，因此维持或转向当前判断",'
+        if has_prior_version
+        else ""
+    )
+
+    user = f"""【当前角色与任务】你是【独立投研裁判（Judge）】，现在对 {packet['name']}({packet['symbol']}) 下达【最终盲测裁决】（推演周期：{week_label}，覆盖剩余 {rem_days} 个交易日）。
 当前参考最新价：{last_price} 元。你不知道用户是否持股或成本价，必须给出 100% 客观、刚性、可验证的判断，严禁模棱两可的“进可攻退可守”算命话术！
 区间与日期校准纪律：
-1. 给出 `expected_low_pct` 与 `expected_high_pct` 时，必须参考系统共享无损卷宗中该股的【近52周历史周涨跌幅分位(P10/P50/P90)与推算周自然波幅(ATR)】，避免给出脱离个股真实波动率的拍脑袋区间。
-2. `key_watch_dates` 与 `detailed_rationale` 中的每一个日期与事件（如周一开盘验证、股东大会、交割日、解禁日等），必须严格落在时间锚点的【推演覆盖交易日】内并核对星期几，严禁张冠李戴到其他周！
+1. 给出 `expected_low_pct` 与 `expected_high_pct` 时，必须参考系统共享无损卷宗中该股的【近52周历史周涨跌幅分位(P10/P50/P90)与推算周自然波幅(ATR)】，并严格按本次覆盖的剩余交易日数（{rem_days} 天）合理缩放，避免给出脱离真实波幅的拍脑袋区间。
+2. `key_watch_dates` 与 `detailed_rationale` 中的每一个日期与事件（如次日开盘验证、股东大会、交割日、解禁日等），必须严格落在时间锚点的【推演覆盖交易日】内并核对星期几，严禁张冠李戴到其他周！{prior_rule}
 
 【第1轮：多方】
 {json.dumps(bull_r1, ensure_ascii=False)}
@@ -561,9 +599,9 @@ def build_judge_r2_verdict_prompts(
   ],
   "bull_score_r2": 0到100整数(评估多方本场论据与反驳质量),
   "bear_score_r2": 0到100整数(评估空方本场论据与反驳质量),
-  "winning_side": "BULL | BEAR | DRAW",
+  "winning_side": "BULL | BEAR | DRAW",{prior_field}
   "verdict_summary": "一句话核心终审结论（含明确多空倾角与主要驱动因子）",
-  "detailed_rationale": "300~500字结构化裁判书：为何采信一方、如何权衡大盘情绪与个股筹码/催化、本推演周期节奏预判",
+  "detailed_rationale": "300~500字结构化裁判书：为何采信一方、如何权衡大盘情绪与个股筹码/催化、次日及本周期剩余交易日节奏预判",
   "key_watch_dates": ["本推演周期内需要重点盯盘的具体日期与事件，没有则写空数组"]
 }}"""
     return system, user

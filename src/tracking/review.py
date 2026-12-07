@@ -11,13 +11,14 @@ from src.db import Database, now_iso
 from src.debate.engine import get_prediction_detail
 from src.llm.clients import GeminiClient, build_clients_from_settings, extract_json_object
 
-WEEKLY_REVIEW_SYSTEM = """你是【A股投研复盘教练（Gemini 4 Carbon）】。
-本周交易已经结束，你将拿到：
-1. 本周初（及如有周中 v2 修正）的多方、空方、裁判推演记录；
-2. 本周真实的开/高/低/收盘价与真实涨跌幅，以及客观方向/区间命中结果。
+WEEKLY_REVIEW_SYSTEM = """你是【A股投研复盘教练】。
+本自然周交易已经结束，你将拿到：
+1. 本周初（v1）及周中历次更新（v2/v3…）的完整决策轨迹、多空核心论点与周中快检记录；
+2. 本周真实的开/高/低/收盘价与真实涨跌幅，以及客观方向/区间命中结果（含 v1 周初初判命中对照）。
 
-请你做一次极其诚实、不甩锅、可沉淀的周末复盘：
+请你做一次极其诚实、不甩锅、可沉淀的周末单次全轨迹复盘：
 - 分别给多方、空方、裁判打分（0~100分，结合真实走势与论证逻辑质量）；
+- 若本周存在多版更新（v1→v2→v3…），必须专门点评【周中动态调整轨迹】：每次周中重跑/修正究竟是“关键拐点及时纠偏”，还是“被日内洗盘噪音带偏了方向”；
 - 拆解本周真正主导涨跌的核心因子是什么，推演漏掉了什么；
 - 提炼 1~3 条**高复用价值的经验教训**，供以后再次推演该股或大A时自动注入记忆库！
 
@@ -26,7 +27,7 @@ WEEKLY_REVIEW_SYSTEM = """你是【A股投研复盘教练（Gemini 4 Carbon）�
   "bull_score": 0到100整数,
   "bear_score": 0到100整数,
   "judge_score": 0到100整数,
-  "review_markdown": "结构化中文复盘报告（Markdown，含：一、实盘对照；二、多空裁判表现点评；三、核心归因；四、下周改进建议）",
+  "review_markdown": "结构化中文复盘报告（Markdown，含：一、实盘对照；二、多空裁判与周中版本轨迹点评；三、核心归因；四、下周改进建议）",
   "lessons": [
     {
       "lesson": "一条精炼可执行的经验教训（40~80字）",
@@ -86,13 +87,19 @@ async def run_weekly_review(
     actual_override: dict[str, Any] | None = None,
     gemini_client: GeminiClient | None = None,
 ) -> dict[str, Any]:
-    """Run weekend review against actual trading week performance and store lessons into stock_memories."""
+    """Run ONE unified weekend review across the entire natural-week dossier (v1->v2->v3...) and store lessons."""
     pred = get_prediction_detail(db, prediction_id)
     code = pred["symbol"]
     name = pred["stock_name"]
+    versions = pred.get("versions") or []
+    dossier_ids = [int(v["id"]) for v in versions] or [prediction_id]
+    v1_pred = get_prediction_detail(db, dossier_ids[0]) if dossier_ids[0] != prediction_id else pred
 
     if gemini_client is None:
         gemini_client, _, _ = build_clients_from_settings(db.get_all_settings())
+
+    v1_time_ctx = (v1_pred.get("data_packet") or {}).get("time_ctx") or {}
+    target_days = int(v1_time_ctx.get("remaining_trading_days") or 5)
 
     if actual_override is not None:
         actual = {
@@ -102,20 +109,48 @@ async def run_weekly_review(
             "actual_high": float(actual_override["actual_high"]),
             "actual_low": float(actual_override["actual_low"]),
             "actual_pct": float(actual_override["actual_pct"]),
-            "trading_days": int(actual_override.get("trading_days", 5)),
+            "trading_days": int(actual_override.get("trading_days", target_days)),
         }
     else:
-        review_after_date = resolve_review_after_date(pred)
-        actual = await fetch_actual_week_performance(code, after_date=review_after_date, max_trading_days=5)
+        review_after_date = resolve_review_after_date(v1_pred)
+        actual = await fetch_actual_week_performance(
+            code, after_date=review_after_date, max_trading_days=max(1, min(5, target_days))
+        )
         if actual.get("status") != "ok":
             raise ValueError(actual.get("error") or "无法获取本周真实 K 线行情")
 
     direction_hit, range_hit = evaluate_objective_hit(pred, actual["actual_pct"])
+    v1_dir_hit, v1_rng_hit = evaluate_objective_hit(v1_pred, actual["actual_pct"])
+
+    trajectory = [
+        {
+            "version": v.get("version"),
+            "created_at": str(v.get("created_at") or "")[:16],
+            "week_label": v.get("week_label"),
+            "lights_rating": v.get("lights_rating"),
+            "expected_direction": v.get("expected_direction"),
+            "expected_range_pct": [v.get("expected_low_pct"), v.get("expected_high_pct")],
+            "support_price": v.get("support_price"),
+            "resistance_price": v.get("resistance_price"),
+            "confidence": v.get("confidence"),
+        }
+        for v in versions
+    ]
 
     review_prompt = json.dumps(
         {
             "stock": f"{name}({code})",
             "week_label": pred["week_label"],
+            "iso_week": pred.get("iso_week") or "",
+            "version_trajectory": trajectory,
+            "v1_initial_anchor": {
+                "version": v1_pred["version"],
+                "lights_rating": v1_pred["lights_rating"],
+                "expected_direction": v1_pred["expected_direction"],
+                "expected_range_pct": [v1_pred["expected_low_pct"], v1_pred["expected_high_pct"]],
+                "v1_direction_hit": bool(v1_dir_hit),
+                "v1_range_hit": bool(v1_rng_hit),
+            },
             "prediction": {
                 "version": pred["version"],
                 "lights_rating": pred["lights_rating"],
@@ -135,6 +170,8 @@ async def run_weekly_review(
                 **{k: v for k, v in actual.items() if k != "bars"},
                 "direction_hit": bool(direction_hit),
                 "range_hit": bool(range_hit),
+                "v1_direction_hit": bool(v1_dir_hit),
+                "v1_range_hit": bool(v1_rng_hit),
             },
         },
         ensure_ascii=False,
@@ -157,6 +194,17 @@ async def run_weekly_review(
     ts = now_iso()
 
     with db.connect() as conn:
+        # Enforce 1 unified review per natural-week dossier (replace any previous review in this version chain)
+        ph = ",".join("?" for _ in dossier_ids)
+        old_rv_rows = conn.execute(
+            f"SELECT id FROM weekly_reviews WHERE prediction_id IN ({ph})", dossier_ids
+        ).fetchall()
+        old_rv_ids = [int(r["id"]) for r in old_rv_rows]
+        if old_rv_ids:
+            rv_ph = ",".join("?" for _ in old_rv_ids)
+            conn.execute(f"DELETE FROM stock_memories WHERE source_review_id IN ({rv_ph})", old_rv_ids)
+            conn.execute(f"DELETE FROM weekly_reviews WHERE id IN ({rv_ph})", old_rv_ids)
+
         cur = conn.execute(
             """
             INSERT INTO weekly_reviews (

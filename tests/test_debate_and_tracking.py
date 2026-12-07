@@ -554,13 +554,35 @@ def test_p0_target_week_no_monday_preopen_skip() -> None:
     )
     assert ctx_fri["week_label"] == "2026-W50 (12/07-12/11)"
 
-    # Monday 16:00 after Monday close -> rolling 5 trading days starting Tuesday 12/08
+    # Monday 16:00 after Monday close -> THIS natural week remaining 4 trading days (Tue 12/08 - Fri 12/11)
     ctx_mon_after = infer_target_week_context(
         now_dt=datetime(2026, 12, 7, 16, 0, 0),
         latest_close_date="2026-12-07",
     )
+    assert ctx_mon_after["iso_week"] == "2026-W50"
     assert ctx_mon_after["start_date"] == "2026-12-08"
-    assert ctx_mon_after["end_date"] == "2026-12-14"
+    assert ctx_mon_after["end_date"] == "2026-12-11"
+    assert ctx_mon_after["remaining_trading_days"] == 4
+    assert "本周剩余4日" in ctx_mon_after["week_label"]
+
+    # Thursday 20:00 after close AND Friday 08:30 pre-open -> STILL THIS Friday (1 trading day: 12/11)!
+    for dt_case in (datetime(2026, 12, 10, 20, 0, 0), datetime(2026, 12, 11, 8, 30, 0)):
+        ctx_thu = infer_target_week_context(now_dt=dt_case, latest_close_date="2026-12-10")
+        assert ctx_thu["iso_week"] == "2026-W50"
+        assert ctx_thu["start_date"] == "2026-12-11"
+        assert ctx_thu["end_date"] == "2026-12-11"
+        assert ctx_thu["remaining_trading_days"] == 1
+        assert "周五收官1日" in ctx_thu["week_label"]
+
+    # Friday 16:00 after Friday close -> advances to NEXT natural week 2026-W51 (12/14-12/18)
+    ctx_fri_close = infer_target_week_context(
+        now_dt=datetime(2026, 12, 11, 16, 0, 0),
+        latest_close_date="2026-12-11",
+    )
+    assert ctx_fri_close["iso_week"] == "2026-W51"
+    assert ctx_fri_close["start_date"] == "2026-12-14"
+    assert ctx_fri_close["end_date"] == "2026-12-18"
+    assert ctx_fri_close["remaining_trading_days"] == 5
 
 
 def test_p1_zero_hit_web_gate_blocks_fake_highlights(tmp_path: Path) -> None:
@@ -807,6 +829,91 @@ def test_template_news_reprint_dedupe_and_data_health_endpoint(tmp_path: Path) -
     body = r.json()
     assert body["status"] == "ok"
     assert isinstance(body["checks"], list)
+
+
+def test_natural_week_auto_versioning_and_unified_review(tmp_path: Path) -> None:
+    app = create_app(db_path=tmp_path / "nat_week.db", enable_live_quotes=False)
+    client = TestClient(app)
+    db: Database = app.state.db
+    assert client.post("/api/watchlist", json={"symbol": "601890", "name": "亚星锚链"}).status_code == 201
+
+    mock_gm1 = MockGemini()
+    mock_ds = MockDeepSeek()
+    bocha = BochaSearchClient("")
+
+    # 1st run in 2026-W50 -> v1 (parent_id=None)
+    v1 = asyncio.run(
+        run_weekly_debate(
+            db=db,
+            symbol="601890",
+            week_label="2026-W50 (12/07-12/11)",
+            gemini_client=mock_gm1,
+            deepseek_client=mock_ds,
+            bocha_client=bocha,
+            preloaded_packet=_mock_packet(),
+        )
+    )
+    assert v1["version"] == 1
+    assert v1["parent_id"] is None
+    assert v1["iso_week"] == "2026-W50"
+
+    # Midweek check attaches to dossier
+    chk = asyncio.run(
+        run_midweek_light_check(
+            db=db,
+            prediction_id=v1["id"],
+            deepseek_client=mock_ds,
+            live_quote_override={"price": 7.52, "change_pct": -0.92},
+            skip_external_fetch=True,
+        )
+    )
+    assert chk["recommend_revision"] is True
+
+    # 2nd full run in the SAME natural week 2026-W50 -> auto-chains as v2 under v1!
+    mock_gm2 = MockGemini()
+    v2 = asyncio.run(
+        run_weekly_debate(
+            db=db,
+            symbol="601890",
+            week_label="2026-W50 (12/08-12/11 本周剩余4日)",
+            gemini_client=mock_gm2,
+            deepseek_client=mock_ds,
+            bocha_client=bocha,
+            preloaded_packet=_mock_packet(),
+        )
+    )
+    assert v2["version"] == 2
+    assert v2["parent_id"] == v1["id"]
+    assert len(v2["versions"]) == 2
+    # v2's shared systemInstruction includes prior v1 anchor & midweek check!
+    assert "本周前序推演版本锚点与周中快检轨迹" in mock_gm2.blind_prompts[0][0]
+    # v2 inherits dossier midweek_checks automatically
+    assert len(v2["midweek_checks"]) == 1
+
+    # Weekend unified review: running review on v1 then again on v2 keeps ONLY 1 unified review row (zero redundancy!)
+    rv1 = asyncio.run(
+        run_weekly_review(
+            db=db,
+            prediction_id=v1["id"],
+            actual_override={"actual_open": 7.59, "actual_close": 7.80, "actual_high": 7.90, "actual_low": 7.45, "actual_pct": 2.77},
+            gemini_client=mock_gm2,
+        )
+    )
+    rv2 = asyncio.run(
+        run_weekly_review(
+            db=db,
+            prediction_id=v2["id"],
+            actual_override={"actual_open": 7.59, "actual_close": 7.80, "actual_high": 7.90, "actual_low": 7.45, "actual_pct": 2.77},
+            gemini_client=mock_gm2,
+        )
+    )
+    assert rv2["id"] != rv1["id"]
+    with db.connect() as conn:
+        rv_cnt = conn.execute("SELECT COUNT(*) FROM weekly_reviews WHERE symbol = '601890'").fetchone()[0]
+    assert rv_cnt == 1
+    # Both v1 and v2 detail views see the same unified weekend review
+    assert get_prediction_detail(db, v1["id"])["weekly_review"]["id"] == rv2["id"]
+    assert get_prediction_detail(db, v2["id"])["weekly_review"]["id"] == rv2["id"]
 
 
 

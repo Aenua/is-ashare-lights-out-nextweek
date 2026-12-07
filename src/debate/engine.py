@@ -193,18 +193,23 @@ def _add_trading_weekdays(start: date, steps: int) -> date:
     return cur
 
 
+def extract_iso_week_key(week_label: str) -> str:
+    """Extract canonical ISO week key like '2026-W50' from any week_label string."""
+    m = re.search(r"(\d{4}-W\d{2})", str(week_label or ""))
+    return m.group(1) if m else str(week_label or "").strip()[:16]
+
+
 def infer_target_week_context(
     now_dt: datetime | None = None,
     latest_close_date: str | None = None,
     explicit_week_label: str = "",
-) -> dict[str, str]:
-    """Infer exact A-share target 5-trading-day window from latest close date & Beijing market hours.
+) -> dict[str, Any]:
+    """Infer exact A-share NATURAL-WEEK target window ending on Friday (Mon–Fri).
 
-    Fixes the 'Monday pre-open week-skip' bug:
-    - On Saturday/Sunday OR Monday before 09:30 open (with latest close = previous Friday),
-      the upcoming 5 trading days MUST be THIS Monday–Friday (e.g. 2026-W50 12/07-12/11),
-      never skipping ahead to next-next week (12/14-12/18).
-    - Only after Friday 15:00 close (or explicit week_label) does it advance to the following Monday.
+    Natural-week rules:
+    - Friday >= 15:00, Saturday, Sunday, or Monday < 09:30 -> full Mon–Fri (5 trading days) of upcoming week.
+    - Monday >= 15:00 through Friday < 15:00 (including Thursday evening & Friday pre-open!) ->
+      remaining trading days of THIS natural week ending THIS Friday (1..4 trading days).
     """
     now = now_dt or datetime.now()
     today = now.date()
@@ -219,23 +224,21 @@ def infer_target_week_context(
 
     if close_d is not None:
         if today > close_d:
-            # Weekend, or Monday pre-open (e.g. Mon 03:30 with close_d = Fri), or next morning pre-open
+            # Weekend, Monday pre-open (close_d = Fri), or next morning pre-open (e.g. Tue 00:26 or Fri 08:30)
             start_d = _next_weekday(close_d)
             if today.weekday() < 5 and today > start_d:
                 start_d = today if mins < 15 * 60 else _next_weekday(today)
         elif today == close_d:
-            # Same-day data present: before 15:00 close still covers today; after 15:00 starts next trading day
+            # Same-day data present: before 15:00 covers today; after 15:00 starts next trading day (Thu 16:00 -> Fri; Fri 16:00 -> next Mon)
             start_d = today if mins < 15 * 60 else _next_weekday(today)
         else:
             start_d = _next_weekday(close_d)
     else:
         if today.weekday() >= 5:
             start_d = _next_weekday(today)
-        elif today.weekday() == 0 and mins < 9 * 60 + 30:
-            start_d = today
         elif today.weekday() == 4 and mins >= 15 * 60:
             start_d = _next_weekday(today)
-        elif mins < 9 * 60 + 30:
+        elif mins < 15 * 60:
             start_d = today
         else:
             start_d = _next_weekday(today)
@@ -243,17 +246,25 @@ def infer_target_week_context(
     if close_d is not None and start_d < close_d:
         start_d = _next_weekday(close_d)
 
-    end_d = _add_trading_weekdays(start_d, 4)
+    # Always anchor end_d to Friday of `start_d`'s natural trading week!
+    end_d = start_d + timedelta(days=4 - start_d.weekday())
+    remaining_days = max(1, (end_d - start_d).days + 1)
     iso = start_d.isocalendar()
-    if start_d.weekday() == 0 and end_d.weekday() == 4:
-        inferred_label = f"{iso.year}-W{iso.week:02d} ({start_d.strftime('%m/%d')}-{end_d.strftime('%m/%d')})"
+    iso_week = f"{iso.year}-W{iso.week:02d}"
+    if remaining_days == 5:
+        inferred_label = f"{iso_week} ({start_d.strftime('%m/%d')}-{end_d.strftime('%m/%d')})"
+    elif remaining_days == 1:
+        inferred_label = f"{iso_week} ({start_d.strftime('%m/%d')} 周五收官1日)"
     else:
-        inferred_label = f"{iso.year}-W{iso.week:02d} ({start_d.strftime('%m/%d')}-{end_d.strftime('%m/%d')} 未来5交易日)"
+        inferred_label = f"{iso_week} ({start_d.strftime('%m/%d')}-{end_d.strftime('%m/%d')} 本周剩余{remaining_days}日)"
 
+    final_label = explicit_week_label.strip() or inferred_label
     return {
-        "week_label": explicit_week_label.strip() or inferred_label,
+        "iso_week": extract_iso_week_key(final_label) or iso_week,
+        "week_label": final_label,
         "start_date": start_d.isoformat(),
         "end_date": end_d.isoformat(),
+        "remaining_trading_days": remaining_days,
         "latest_close_date": close_d.isoformat() if close_d else "",
         "generated_at": now.isoformat(timespec="seconds").replace("T", " "),
     }
@@ -734,6 +745,75 @@ async def run_weekly_debate(
         explicit_week_label=week_label,
     )
     target_week = time_ctx["week_label"]
+    iso_week = time_ctx["iso_week"]
+
+    # Natural-Week Dossier: automatically chain same-week re-runs as v2, v3... under the same root_id!
+    root_id: int | None = None
+    next_version = 1
+    prior_week_context: dict[str, Any] | None = None
+    with db.connect() as conn:
+        same_week_rows = conn.execute(
+            """
+            SELECT id, version, parent_id, week_label, lights_rating, expected_direction,
+                   expected_low_pct, expected_high_pct, support_price, resistance_price,
+                   invalidation_triggers_json, judge_r2_json, created_at
+            FROM predictions
+            WHERE symbol = ? AND week_label LIKE ?
+            ORDER BY version ASC, id ASC
+            """,
+            (code, f"{iso_week}%"),
+        ).fetchall()
+        if same_week_rows:
+            first_r = same_week_rows[0]
+            latest_r = same_week_rows[-1]
+            root_id = int(first_r["parent_id"] or first_r["id"])
+            next_version = max(int(r["version"] or 1) for r in same_week_rows) + 1
+            same_ids = [int(r["id"]) for r in same_week_rows]
+            placeholders = ",".join("?" for _ in same_ids)
+            prior_checks_raw = conn.execute(
+                f"SELECT check_time, current_price, severity, trigger_hit, summary, raw_news_json "
+                f"FROM midweek_checks WHERE prediction_id IN ({placeholders}) ORDER BY id DESC LIMIT 5",
+                same_ids,
+            ).fetchall()
+            prior_checks = []
+            for pc in prior_checks_raw:
+                pcd = dict(pc)
+                raw_meta = {}
+                try:
+                    raw_meta = json.loads(pcd.pop("raw_news_json", "") or "{}")
+                except Exception:
+                    raw_meta = {}
+                pcd["recommend_revision"] = bool(raw_meta.get("recommend_revision"))
+                prior_checks.append(pcd)
+
+            def _compact_ver(row_obj: Any) -> dict[str, Any]:
+                try:
+                    j2_old = json.loads(row_obj["judge_r2_json"] or "{}")
+                except Exception:
+                    j2_old = {}
+                try:
+                    trigs = json.loads(row_obj["invalidation_triggers_json"] or "[]")
+                except Exception:
+                    trigs = []
+                return {
+                    "version": row_obj["version"],
+                    "created_at": str(row_obj["created_at"] or "")[:16],
+                    "lights_rating": row_obj["lights_rating"],
+                    "expected_direction": row_obj["expected_direction"],
+                    "expected_range_pct": [row_obj["expected_low_pct"], row_obj["expected_high_pct"]],
+                    "support_price": row_obj["support_price"],
+                    "resistance_price": row_obj["resistance_price"],
+                    "invalidation_triggers": trigs[:3],
+                    "verdict_summary": str(j2_old.get("verdict_summary") or j2_old.get("revision_reason") or "")[:160],
+                }
+
+            prior_week_context = {
+                "iso_week": iso_week,
+                "previous_version_count": len(same_week_rows),
+                "v1_anchor": _compact_ver(first_r),
+                "latest_prior": _compact_ver(latest_r) if latest_r["id"] != first_r["id"] else None,
+                "midweek_checks": prior_checks,
+            }
 
     bocha_shared: list[dict[str, str]] = []
     bocha_bull: list[dict[str, str]] = []
@@ -803,7 +883,13 @@ async def run_weekly_debate(
     )
 
     # Byte-identical lossless dossier prefix shared by ALL 7 downstream stages (zero asymmetry + implicit caching!)
-    shared_prefix = build_shared_dossier_prefix(packet, fact_sheet, time_ctx=time_ctx, week_label=target_week)
+    shared_prefix = build_shared_dossier_prefix(
+        packet,
+        fact_sheet,
+        time_ctx=time_ctx,
+        week_label=target_week,
+        prior_week_context=prior_week_context,
+    )
 
     # Step 3: Round 1 Bull & Bear parallel independent research (strictly blind to user position & each other!)
     use_gemini_google = not bocha_client.enabled
@@ -944,7 +1030,7 @@ async def run_weekly_debate(
     await emit("judge_r2", "裁判终审落槌：计算关灯评级、预期区间、支撑/压力位与证伪线...", None)
     j2_sys, j2_usr = build_judge_r2_verdict_prompts(
         packet, fact_sheet, bull_r1, bear_r1, judge_r1, bull_r2, bear_r2, target_week, followup_web, dispute_fact_check,
-        time_ctx=time_ctx, shared_prefix=shared_prefix,
+        time_ctx=time_ctx, shared_prefix=shared_prefix, has_prior_version=prior_week_context is not None,
     )
     judge_r2, _ = await _call_json_gemini(gemini_client, "judge_r2", j2_sys, j2_usr, tracker, use_google_search=False, temperature=0.2)
 
@@ -999,11 +1085,13 @@ async def run_weekly_debate(
                 lights_rating, expected_direction, expected_low_pct, expected_high_pct,
                 confidence, support_price, resistance_price,
                 invalidation_triggers_json, token_usage_json, created_at
-            ) VALUES (?, ?, 1, NULL, 'COMPLETED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, 'COMPLETED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 code,
                 target_week,
+                next_version,
+                root_id,
                 json.dumps(model_cfg, ensure_ascii=False),
                 json.dumps(stored_packet, ensure_ascii=False),
                 json.dumps(bull_r1, ensure_ascii=False),
@@ -1098,13 +1186,29 @@ def get_prediction_detail(db: Database, prediction_id: int) -> dict[str, Any]:
         ).fetchone()
         if not row:
             raise KeyError(f"未找到推演记录 #{prediction_id}")
+
+        root_id = int(row["parent_id"] or row["id"])
+        iso_wk = extract_iso_week_key(row["week_label"])
+        sibling_rows = conn.execute(
+            """
+            SELECT id, version, parent_id, week_label, status, lights_rating, expected_direction,
+                   expected_low_pct, expected_high_pct, confidence, support_price, resistance_price, created_at
+            FROM predictions
+            WHERE symbol = ? AND (id = ? OR parent_id = ? OR week_label LIKE ?)
+            ORDER BY version ASC, id ASC
+            """,
+            (row["symbol"], root_id, root_id, f"{iso_wk}%"),
+        ).fetchall()
+        dossier_ids = [int(r["id"]) for r in sibling_rows] or [prediction_id]
+        ph = ",".join("?" for _ in dossier_ids)
+
         checks = conn.execute(
-            "SELECT * FROM midweek_checks WHERE prediction_id = ? ORDER BY id DESC",
-            (prediction_id,),
+            f"SELECT * FROM midweek_checks WHERE prediction_id IN ({ph}) ORDER BY id DESC",
+            dossier_ids,
         ).fetchall()
         review = conn.execute(
-            "SELECT * FROM weekly_reviews WHERE prediction_id = ? ORDER BY id DESC LIMIT 1",
-            (prediction_id,),
+            f"SELECT * FROM weekly_reviews WHERE prediction_id IN ({ph}) ORDER BY id DESC LIMIT 1",
+            dossier_ids,
         ).fetchone()
         run_row = conn.execute(
             "SELECT * FROM debate_runs WHERE prediction_id = ? ORDER BY id DESC LIMIT 1",
@@ -1113,7 +1217,21 @@ def get_prediction_detail(db: Database, prediction_id: int) -> dict[str, Any]:
 
     item = _deserialize_prediction_row(row)
     item["stock_name"] = row["stock_name"] or item["symbol"]
-    item["midweek_checks"] = [dict(c) for c in checks]
+    item["iso_week"] = iso_wk
+    item["root_id"] = root_id
+    item["versions"] = [dict(r) for r in sibling_rows]
+    hydrated_checks: list[dict[str, Any]] = []
+    for c in checks:
+        cd = dict(c)
+        try:
+            meta = json.loads(cd.get("raw_news_json") or "{}")
+        except Exception:
+            meta = {}
+        cd["recommend_revision"] = bool(meta.get("recommend_revision"))
+        cd["matched_events"] = meta.get("matched_events") or []
+        cd["price_alerts"] = meta.get("price_alerts") or []
+        hydrated_checks.append(cd)
+    item["midweek_checks"] = hydrated_checks
     item["run_logs"] = _deserialize_debate_run(run_row)["logs"] if run_row else []
     if review:
         rv = dict(review)
@@ -1181,6 +1299,8 @@ def list_predictions(db: Database, symbol: str | None = None, limit: int = 30) -
             triggers = j2.get("invalidation_triggers") or []
         watch_dates = j2.get("key_watch_dates") if isinstance(j2.get("key_watch_dates"), list) else []
 
+        d["iso_week"] = extract_iso_week_key(d.get("week_label") or "")
+        d["root_id"] = int(d.get("parent_id") or d["id"])
         d["verdict_summary"] = str(j2.get("verdict_summary") or j2.get("revision_reason") or "").strip()
         d["invalidation_triggers"] = [str(x).strip() for x in triggers if str(x).strip()]
         d["key_watch_dates"] = [str(x).strip() for x in watch_dates if str(x).strip()]
