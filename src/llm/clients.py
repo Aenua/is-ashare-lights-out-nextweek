@@ -653,7 +653,7 @@ class GeminiSearchClient:
         query: str,
         count: int = 5,
         freshness: str = "oneWeek",
-        timeout: float = 95.0,
+        timeout: float = 180.0,
     ) -> list[dict[str, str]]:
         if not self.enabled:
             return []
@@ -671,7 +671,6 @@ class GeminiSearchClient:
                 use_google_search=True,
                 json_mode=False,
                 timeout=timeout,
-                thinking_budget=1536,
             )
             return self._parse_items(resp, default_bucket="shared", limit=count)
         except Exception as exc:
@@ -685,7 +684,7 @@ class GeminiSearchClient:
         industry: str = "",
         custom_focus: str = "",
         known_context: str = "",
-        timeout: float = 110.0,
+        timeout: float = 180.0,
     ) -> dict[str, Any]:
         """Run 3 parallel Google Search grounded calls (Catalysts/e-Interactive, Dedicated Bear Risk Digging, Industry/Global Chain)."""
         self.last_r1_grounding_sources = []
@@ -740,7 +739,6 @@ class GeminiSearchClient:
                     use_google_search=True,
                     json_mode=False,
                     timeout=timeout,
-                    thinking_budget=1536,
                 )
                 for _, _, _, up in specs
             ),
@@ -788,7 +786,7 @@ class GeminiSearchClient:
         stock_name: str,
         code: str,
         queries: list[tuple[str, str]],
-        timeout: float = 100.0,
+        timeout: float = 180.0,
     ) -> dict[str, Any]:
         """Run 1 dedicated parallel Gemini Google Search call per Judge R1 dispute query (up to 3 parallel calls)."""
         self.last_r2_grounding_sources = []
@@ -816,7 +814,6 @@ class GeminiSearchClient:
                     use_google_search=True,
                     json_mode=False,
                     timeout=timeout,
-                    thinking_budget=1536,
                 )
                 for lbl, q_str in active_queries
             ),
