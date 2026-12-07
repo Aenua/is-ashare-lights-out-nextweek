@@ -222,18 +222,30 @@ async def fetch_market_breadth_and_emotion() -> dict[str, Any]:
             return []
 
     async def _fetch_yzt_board_pct() -> float | None:
-        """Fetch official Eastmoney '昨日涨停' board (BK0815) daily change % (replaces retired getTopicYZTPool)."""
+        """Fetch yesterday limit-up avg change % via Eastmoney BK0815, auto-fallback to CLS emotion API."""
         url = "https://push2.eastmoney.com/api/qt/stock/get"
         params = {"fltt": "2", "invt": "2", "secid": "90.BK0815", "fields": "f57,f58,f43,f170"}
         try:
-            data = await _get_json(url, params=params, timeout=8.0)
+            data = await _get_json(url, params=params, timeout=6.0)
             val = (data.get("data") or {}).get("f170")
             if val not in (None, "-", ""):
                 return round(float(val), 2)
-            return None
+        except Exception:
+            pass
+        # Automatic fallback: Cailianpress official A-share emotion endpoint (`performance` = yesterday limit-up avg %)
+        try:
+            cls_data = await _get_json(
+                "https://x-quote.cls.cn/v2/quote/a/stock/emotion",
+                params={"app": "CailianpressWeb", "os": "web", "sv": "7.7.5"},
+                headers={**DEFAULT_HEADERS, "Referer": "https://www.cls.cn/"},
+                timeout=6.0,
+            )
+            perf = str(((cls_data.get("data") or {}).get("performance")) or "").replace("%", "").strip()
+            if perf:
+                return round(float(perf), 2)
         except Exception as exc:
             errors.append(f"昨日涨停板块:{exc}")
-            return None
+        return None
 
     zt, zb, dt, yzt_avg_pct = await asyncio.gather(
         _fetch_pool("getTopicZTPool", "涨停池"),
@@ -324,14 +336,95 @@ async def fetch_board_fund_flow() -> dict[str, Any]:
                     }
                 )
         if not all_rows:
-            return {"status": "failed", "source": "em_board_fund_flow", "error": "板块资金流返回为空"}
+            # Automatic fallback: CLS industry plates + Sina industry fund flow when Eastmoney push2 is under maintenance
+            cls_headers = {**DEFAULT_HEADERS, "Referer": "https://www.cls.cn/"}
+            sina_headers = {**DEFAULT_HEADERS, "Referer": "https://finance.sina.com.cn/"}
+
+            async def _fetch_cls_ind(pg_num: int) -> list[dict[str, Any]]:
+                try:
+                    d = await _get_json(
+                        "https://x-quote.cls.cn/web_quote/plate/plate_list",
+                        params={
+                            "app": "CailianpressWeb",
+                            "os": "web",
+                            "page": str(pg_num),
+                            "rever": "1",
+                            "sv": "7.7.5",
+                            "type": "industry",
+                            "way": "main_fund_diff",
+                        },
+                        headers=cls_headers,
+                        timeout=6.0,
+                    )
+                    return ((d.get("data") or {}).get("plate_data")) or []
+                except Exception:
+                    return []
+
+            async def _fetch_sina_ind() -> list[dict[str, Any]]:
+                try:
+                    d = await _get_json(
+                        "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/MoneyFlow.ssl_bkzj_bk",
+                        params={"page": "1", "num": "120", "sort": "netamount", "asc": "0", "fenlei": "0"},
+                        headers=sina_headers,
+                        timeout=6.0,
+                    )
+                    return d if isinstance(d, list) else []
+                except Exception:
+                    return []
+
+            cls_pages = await asyncio.gather(*(_fetch_cls_ind(p) for p in range(1, 5)), _fetch_sina_ind())
+            sina_rows = cls_pages[-1]
+            seen_names_fb: set[str] = set()
+            for pg_rows in cls_pages[:-1]:
+                for row in pg_rows:
+                    raw_nm = str(row.get("secu_name") or "").strip()
+                    nm = raw_nm[:-2] if raw_nm.endswith("行业") and len(raw_nm) > 3 else raw_nm
+                    if not nm or nm in seen_names_fb or row.get("main_fund_diff") is None:
+                        continue
+                    seen_names_fb.add(nm)
+                    chg = row.get("change")
+                    all_rows.append(
+                        {
+                            "code": str(row.get("secu_code") or nm),
+                            "name": nm,
+                            "change_pct": round(float(chg) * 100.0, 2) if chg not in (None, "") else None,
+                            "main_net_yi": round(float(row["main_fund_diff"]) / 1e8, 2),
+                            "main_ratio_pct": None,
+                            "change_5d_pct": None,
+                            "main_net_5d_yi": None,
+                        }
+                    )
+            for row in sina_rows:
+                raw_nm = str(row.get("name") or "").strip()
+                nm = raw_nm[:-2] if raw_nm.endswith("行业") and len(raw_nm) > 3 else raw_nm
+                if not nm or nm in seen_names_fb or row.get("netamount") in (None, ""):
+                    continue
+                seen_names_fb.add(nm)
+                chg = row.get("avg_changeratio")
+                rat = row.get("ratioamount")
+                all_rows.append(
+                    {
+                        "code": str(row.get("category") or nm),
+                        "name": nm,
+                        "change_pct": round(float(chg) * 100.0, 2) if chg not in (None, "") else None,
+                        "main_net_yi": round(float(row["netamount"]) / 1e8, 2),
+                        "main_ratio_pct": round(float(rat) * 100.0, 2) if rat not in (None, "") else None,
+                        "change_5d_pct": None,
+                        "main_net_5d_yi": None,
+                    }
+                )
+            if not all_rows:
+                return {"status": "failed", "source": "em_board_fund_flow", "error": "板块资金流主备源均返回为空"}
+            source_used = "cls_sina_board_fund_flow"
+        else:
+            source_used = "em_board_fund_flow"
         # Sort deterministically by 1d net flow descending and assign exact rank 1..N
         all_rows.sort(key=lambda x: x["main_net_yi"], reverse=True)
         for idx, b in enumerate(all_rows, start=1):
             b["rank"] = idx
         return {
             "status": "ok",
-            "source": "em_board_fund_flow",
+            "source": source_used,
             "total_boards": total_boards or len(all_rows),
             "top_inflow": all_rows[:8],
             "top_outflow": list(reversed(all_rows[-8:])),
@@ -380,16 +473,64 @@ async def fetch_concept_fund_flow() -> dict[str, Any]:
 
     try:
         in_data, out_data = await asyncio.gather(
-            _get_json(url, params={**base_params, "po": "1"}, timeout=8.0),
-            _get_json(url, params={**base_params, "po": "0"}, timeout=8.0),
+            _get_json(url, params={**base_params, "po": "1"}, timeout=6.0),
+            _get_json(url, params={**base_params, "po": "0"}, timeout=6.0),
         )
         in_rows = _parse(((in_data.get("data") or {}).get("diff")) or [])
         out_rows = _parse(((out_data.get("data") or {}).get("diff")) or [])
+        if in_rows or out_rows:
+            return {
+                "status": "ok",
+                "source": "em_concept_fund_flow",
+                "top_inflow": in_rows[:6],
+                "top_outflow": out_rows[:5],
+            }
+    except Exception:
+        pass
+
+    # Automatic fallback: CLS concept plates sorted by main_fund_diff (inflow & outflow)
+    try:
+        cls_headers = {**DEFAULT_HEADERS, "Referer": "https://www.cls.cn/"}
+        cls_in, cls_out = await asyncio.gather(
+            _get_json(
+                "https://x-quote.cls.cn/web_quote/plate/plate_list",
+                params={"app": "CailianpressWeb", "os": "web", "page": "1", "rever": "1", "sv": "7.7.5", "type": "concept", "way": "main_fund_diff"},
+                headers=cls_headers,
+                timeout=6.0,
+            ),
+            _get_json(
+                "https://x-quote.cls.cn/web_quote/plate/plate_list",
+                params={"app": "CailianpressWeb", "os": "web", "page": "1", "rever": "0", "sv": "7.7.5", "type": "concept", "way": "main_fund_diff"},
+                headers=cls_headers,
+                timeout=6.0,
+            ),
+        )
+
+        def _parse_cls(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            out = []
+            for r in rows:
+                nm = str(r.get("secu_name") or "").strip()
+                if not nm or r.get("main_fund_diff") is None or any(skip in nm for skip in skip_words):
+                    continue
+                chg = r.get("change")
+                out.append(
+                    {
+                        "name": nm,
+                        "change_pct": round(float(chg) * 100.0, 2) if chg not in (None, "") else None,
+                        "main_net_yi": round(float(r["main_fund_diff"]) / 1e8, 2),
+                        "change_5d_pct": None,
+                        "main_net_5d_yi": None,
+                    }
+                )
+            return out
+
+        in_rows = _parse_cls(((cls_in.get("data") or {}).get("plate_data")) or [])
+        out_rows = _parse_cls(((cls_out.get("data") or {}).get("plate_data")) or [])
         if not in_rows and not out_rows:
-            return {"status": "failed", "source": "em_concept_fund_flow", "error": "概念板块资金流为空"}
+            return {"status": "failed", "source": "em_concept_fund_flow", "error": "概念板块资金流主备源均为空"}
         return {
             "status": "ok",
-            "source": "em_concept_fund_flow",
+            "source": "cls_concept_fund_flow",
             "top_inflow": in_rows[:6],
             "top_outflow": out_rows[:5],
         }
@@ -398,50 +539,81 @@ async def fetch_concept_fund_flow() -> dict[str, Any]:
 
 
 async def fetch_style_indices() -> dict[str, Any]:
-    """Fetch size-style benchmark indices (SSE50, CSI300, CSI500, CSI1000, CNI2000, BSE50)."""
-    url = "https://push2.eastmoney.com/api/qt/ulist.np/get"
-    params = {
-        "fltt": "2",
-        "fields": "f12,f14,f2,f3,f6",
-        "secids": "1.000016,1.000300,1.000905,1.000852,0.399303,0.899050",
-    }
+    """Fetch size-style benchmark indices (SSE50, CSI300, CSI500, CSI1000, CNI2000, BSE50) via Tencent primary + EM fallback."""
+    tx_specs = [
+        ("sh000016", "000016", "上证50"),
+        ("sh000300", "000300", "沪深300"),
+        ("sh000905", "000905", "中证500"),
+        ("sh000852", "000852", "中证1000"),
+        ("sz399303", "399303", "国证2000"),
+        ("bj899050", "899050", "北证50"),
+    ]
+    items: list[dict[str, Any]] = []
+    by_code: dict[str, dict[str, Any]] = {}
+    source_used = "tx_style_indices"
+
     try:
-        data = await _get_json(url, params=params, timeout=8.0)
-        diff = ((data.get("data") or {}).get("diff")) or []
-        items = []
-        by_code: dict[str, dict[str, Any]] = {}
-        for r in diff:
-            code_i = str(r.get("f12") or "")
+        quotes = await asyncio.to_thread(fetch_tencent_quotes, [c for c, _, _ in tx_specs], 6.0)
+        for tx_c, pure_c, fallback_nm in tx_specs:
+            q = quotes.get(tx_c) or quotes.get(pure_c)
+            if not q:
+                continue
             item = {
-                "code": code_i,
-                "name": str(r.get("f14") or ""),
-                "price": float(r["f2"]) if r.get("f2") not in (None, "-", "") else None,
-                "change_pct": float(r["f3"]) if r.get("f3") not in (None, "-", "") else None,
-                "amount_yi": round(float(r["f6"]) / 1e8, 1) if r.get("f6") not in (None, "-", "") else None,
+                "code": pure_c,
+                "name": str(q.get("name") or fallback_nm),
+                "price": float(q["price"]) if q.get("price") is not None else None,
+                "change_pct": float(q["change_pct"]) if q.get("change_pct") is not None else None,
+                "amount_yi": round(float(q["amount_wan"]) / 1e4, 1) if q.get("amount_wan") is not None else None,
             }
             items.append(item)
-            by_code[code_i] = item
-        if not items:
-            return {"status": "failed", "source": "em_style_indices", "error": "大小盘风格指数为空"}
-        sz50 = (by_code.get("000016") or {}).get("change_pct")
-        zz1000 = (by_code.get("000852") or {}).get("change_pct")
-        spread = round(zz1000 - sz50, 2) if (sz50 is not None and zz1000 is not None) else None
-        style_label = "大小盘均衡"
-        if spread is not None:
-            if spread >= 1.0:
-                style_label = "中小盘明显占优"
-            elif spread <= -1.0:
-                style_label = "大盘权重明显占优"
-        return {
-            "status": "ok",
-            "source": "em_style_indices",
-            "items": items,
-            "by_code": by_code,
-            "small_minus_large_pct": spread,
-            "style_label": style_label,
+            by_code[pure_c] = item
+    except Exception:
+        items = []
+
+    if not items:
+        source_used = "em_style_indices"
+        url = "https://push2.eastmoney.com/api/qt/ulist.np/get"
+        params = {
+            "fltt": "2",
+            "fields": "f12,f14,f2,f3,f6",
+            "secids": "1.000016,1.000300,1.000905,1.000852,0.399303,0.899050",
         }
-    except Exception as exc:
-        return {"status": "failed", "source": "em_style_indices", "error": str(exc)}
+        try:
+            data = await _get_json(url, params=params, timeout=6.0)
+            diff = ((data.get("data") or {}).get("diff")) or []
+            for r in diff:
+                code_i = str(r.get("f12") or "")
+                item = {
+                    "code": code_i,
+                    "name": str(r.get("f14") or ""),
+                    "price": float(r["f2"]) if r.get("f2") not in (None, "-", "") else None,
+                    "change_pct": float(r["f3"]) if r.get("f3") not in (None, "-", "") else None,
+                    "amount_yi": round(float(r["f6"]) / 1e8, 1) if r.get("f6") not in (None, "-", "") else None,
+                }
+                items.append(item)
+                by_code[code_i] = item
+        except Exception as exc:
+            return {"status": "failed", "source": "em_style_indices", "error": str(exc)}
+
+    if not items:
+        return {"status": "failed", "source": source_used, "error": "大小盘风格指数为空"}
+    sz50 = (by_code.get("000016") or {}).get("change_pct")
+    zz1000 = (by_code.get("000852") or {}).get("change_pct")
+    spread = round(zz1000 - sz50, 2) if (sz50 is not None and zz1000 is not None) else None
+    style_label = "大小盘均衡"
+    if spread is not None:
+        if spread >= 1.0:
+            style_label = "中小盘明显占优"
+        elif spread <= -1.0:
+            style_label = "大盘权重明显占优"
+    return {
+        "status": "ok",
+        "source": source_used,
+        "items": items,
+        "by_code": by_code,
+        "small_minus_large_pct": spread,
+        "style_label": style_label,
+    }
 
 
 async def fetch_index_futures_basis(style_res: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -654,11 +826,65 @@ async def fetch_market_breadth_turnover() -> dict[str, Any]:
         down_count = _i(sh, "f105") + _i(sz, "f105")
         flat_count = _i(sh, "f106") + _i(sz, "f106")
         total_stocks = up_count + down_count + flat_count
+        if total_amt_yi > 0 or total_stocks > 0:
+            return {
+                "status": "ok",
+                "source": "em_market_breadth",
+                "data": {
+                    "total_amount_yi": total_amt_yi,
+                    "sh_amount_yi": sh_amt_yi,
+                    "sz_amount_yi": sz_amt_yi,
+                    "up_count": up_count,
+                    "down_count": down_count,
+                    "flat_count": flat_count,
+                    "up_ratio_pct": round((up_count / total_stocks) * 100.0, 1) if total_stocks > 0 else None,
+                    "cyb_up": _i(cyb, "f104"),
+                    "cyb_down": _i(cyb, "f105"),
+                    "cyb_amount_yi": round(_f(cyb, "f6") / 1e8, 1),
+                    "kc50_up": _i(kc, "f104"),
+                    "kc50_down": _i(kc, "f105"),
+                },
+            }
+    except Exception:
+        pass
+
+    # Automatic fallback: Tencent turnover + CLS full-market breadth & board up/down counts
+    try:
+        cls_headers = {**DEFAULT_HEADERS, "Referer": "https://www.cls.cn/"}
+        tx_q, cls_emo, cls_home = await asyncio.gather(
+            asyncio.to_thread(fetch_tencent_quotes, ["sh000001", "sz399001", "sz399006"], 6.0),
+            _get_json(
+                "https://x-quote.cls.cn/v2/quote/a/stock/emotion",
+                params={"app": "CailianpressWeb", "os": "web", "sv": "7.7.5"},
+                headers=cls_headers,
+                timeout=6.0,
+            ),
+            _get_json(
+                "https://x-quote.cls.cn/quote/index/home",
+                params={"app": "CailianpressWeb", "os": "web", "sv": "7.7.5"},
+                headers=cls_headers,
+                timeout=6.0,
+            ),
+        )
+        sh_amt_yi = round(float((tx_q.get("sh000001") or {}).get("amount_wan") or 0.0) / 1e4, 1)
+        sz_amt_yi = round(float((tx_q.get("sz399001") or {}).get("amount_wan") or 0.0) / 1e4, 1)
+        cyb_amt_yi = round(float((tx_q.get("sz399006") or {}).get("amount_wan") or 0.0) / 1e4, 1)
+        total_amt_yi = round(sh_amt_yi + sz_amt_yi, 1)
+
+        dis = ((cls_emo.get("data") or {}).get("up_down_dis")) or {}
+        up_count = int(dis.get("rise_num") or 0)
+        down_count = int(dis.get("fall_num") or 0)
+        flat_count = int(dis.get("flat_num") or 0)
+        total_stocks = up_count + down_count + flat_count
+
+        home_map = {str(x.get("secu_code") or ""): x for x in ((cls_home.get("data") or {}).get("index_quote") or [])}
+        cyb_h = home_map.get("sz399006") or {}
+        kc_h = home_map.get("sh000688") or {}
         if total_amt_yi <= 0 and total_stocks == 0:
-            return {"status": "failed", "source": "em_market_breadth", "error": "两市成交额与涨跌家数为空"}
+            return {"status": "failed", "source": "em_market_breadth", "error": "两市成交额与涨跌家数主备源均为空"}
         return {
             "status": "ok",
-            "source": "em_market_breadth",
+            "source": "cls_tx_market_breadth",
             "data": {
                 "total_amount_yi": total_amt_yi,
                 "sh_amount_yi": sh_amt_yi,
@@ -667,11 +893,11 @@ async def fetch_market_breadth_turnover() -> dict[str, Any]:
                 "down_count": down_count,
                 "flat_count": flat_count,
                 "up_ratio_pct": round((up_count / total_stocks) * 100.0, 1) if total_stocks > 0 else None,
-                "cyb_up": _i(cyb, "f104"),
-                "cyb_down": _i(cyb, "f105"),
-                "cyb_amount_yi": round(_f(cyb, "f6") / 1e8, 1),
-                "kc50_up": _i(kc, "f104"),
-                "kc50_down": _i(kc, "f105"),
+                "cyb_up": int(cyb_h.get("up_num") or 0),
+                "cyb_down": int(cyb_h.get("down_num") or 0),
+                "cyb_amount_yi": cyb_amt_yi,
+                "kc50_up": int(kc_h.get("up_num") or 0),
+                "kc50_down": int(kc_h.get("down_num") or 0),
             },
         }
     except Exception as exc:
@@ -719,7 +945,7 @@ async def fetch_global_macro_commodities() -> dict[str, Any]:
 
 async def fetch_market_context(db: Database | None = None, use_cache: bool = True) -> dict[str, Any]:
     """Fetch or return cached market-wide A-share context shared across watchlist stocks."""
-    cache_key = "market_context_v4"
+    cache_key = "market_context_v5"
     if use_cache:
         cached = _cache_get(db, cache_key)
         if cached:
@@ -805,13 +1031,61 @@ async def fetch_stock_fund_flow(code: str, market: str, days: int = 15) -> dict[
                         "change_pct": float(p[12]),
                     }
                 )
+        if rows:
+            net_5d = round(sum(r["main_net_wan"] for r in rows[-5:]), 1)
+            net_10d = round(sum(r["main_net_wan"] for r in rows[-10:]), 1)
+            return {
+                "status": "ok",
+                "source": "em_fund_flow",
+                "summary": {
+                    "main_net_5d_wan": net_5d,
+                    "main_net_10d_wan": net_10d,
+                    "latest_day": rows[-1],
+                },
+                "recent_days": rows[-10:],
+            }
+    except Exception:
+        pass
+
+    # Automatic fallback: Sina MoneyFlow historical daily super/large/medium/small net inflow
+    try:
+        sina_symbol = f"{market}{code}"
+        sina_rows = await _get_json(
+            "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/MoneyFlow.ssl_qsfx_lscjfb",
+            params={"page": "1", "num": str(max(10, days)), "sort": "opendate", "asc": "0", "daima": sina_symbol},
+            headers={**DEFAULT_HEADERS, "Referer": "https://finance.sina.com.cn/"},
+            timeout=8.0,
+        )
+        rows = []
+        for item in reversed(sina_rows if isinstance(sina_rows, list) else []):
+            dt = str(item.get("opendate") or "")[:10]
+            if not dt:
+                continue
+            r0_n = float(item.get("r0_net") or 0.0)
+            r1_n = float(item.get("r1_net") or 0.0)
+            r2_n = float(item.get("r2_net") or 0.0)
+            r3_n = float(item.get("r3_net") or 0.0)
+            main_n = r0_n + r1_n  # Standard A-share definition: 主力 = 超大单(r0) + 大单(r1)
+            rows.append(
+                {
+                    "date": dt,
+                    "main_net_wan": round(main_n / 1e4, 1),
+                    "small_net_wan": round(r3_n / 1e4, 1),
+                    "medium_net_wan": round(r2_n / 1e4, 1),
+                    "large_net_wan": round(r1_n / 1e4, 1),
+                    "super_net_wan": round(r0_n / 1e4, 1),
+                    "main_ratio_pct": round(float(item.get("ratioamount") or 0.0) * 100.0, 2),
+                    "close": float(item.get("trade") or 0.0),
+                    "change_pct": round(float(item.get("changeratio") or 0.0) * 100.0, 2),
+                }
+            )
         if not rows:
-            return {"status": "failed", "source": "em_fund_flow", "error": "个股资金流返回为空"}
+            return {"status": "failed", "source": "em_fund_flow", "error": "个股资金流主备源均返回为空"}
         net_5d = round(sum(r["main_net_wan"] for r in rows[-5:]), 1)
         net_10d = round(sum(r["main_net_wan"] for r in rows[-10:]), 1)
         return {
             "status": "ok",
-            "source": "em_fund_flow",
+            "source": "sina_fund_flow",
             "summary": {
                 "main_net_5d_wan": net_5d,
                 "main_net_10d_wan": net_10d,
@@ -2296,6 +2570,40 @@ async def build_stock_evidence_packet(
     broker_rep_res = ops_cal_res["broker_reports"]
     major_events_res = ops_cal_res["major_events"]
 
+    # Automatic F10 fallback for `em_stock_info` when Eastmoney push2 is under maintenance
+    if profile_res.get("status") != "ok":
+        fin0 = (fin_res.get("periods") or [None])[0] if fin_res.get("status") == "ok" else None
+        ind_fb = (
+            str((org_res.get("consensus") or {}).get("industry_board") or "").strip()
+            or (str((major_events_res.get("stock_boards") or [{}])[0].get("name") or "").strip() if major_events_res.get("stock_boards") else "")
+            or (str((themes_res.get("items") or [{}])[0].get("board_name") or "").strip() if themes_res.get("items") else "")
+        )
+        if fin0 or ind_fb:
+            net_m = (fin0 or {}).get("net_margin_pct")
+            if net_m is None and fin0 and fin0.get("net_profit_yi") is not None and fin0.get("revenue_yi"):
+                try:
+                    net_m = round((float(fin0["net_profit_yi"]) / float(fin0["revenue_yi"])) * 100.0, 2)
+                except (TypeError, ValueError, ZeroDivisionError):
+                    net_m = None
+            profile_res = {
+                "status": "ok",
+                "source": "em_stock_info_f10_fallback",
+                "data": {
+                    "name": resolved_name,
+                    "industry": ind_fb or "--",
+                    "region": "--",
+                    "total_mv_yi": (quote or {}).get("total_mv_yi"),
+                    "circ_mv_yi": (quote or {}).get("circ_mv_yi"),
+                    "pe_ttm": (quote or {}).get("pe_ttm"),
+                    "pb": (quote or {}).get("pb"),
+                    "roe_pct": (fin0 or {}).get("roe_pct"),
+                    "gross_margin_pct": (fin0 or {}).get("gross_margin_pct"),
+                    "net_margin_pct": net_m if net_m is not None else "--",
+                    "revenue_yoy_pct": (fin0 or {}).get("revenue_yoy_pct"),
+                    "net_profit_yoy_pct": (fin0 or {}).get("net_profit_yoy_pct"),
+                },
+            }
+
     bars = kline_res.get("bars") or []
     technicals = compute_technical_indicators(bars) if bars else {"status": "failed", "error": kline_res.get("error")}
     chips = compute_chip_distribution(bars) if bars else {"status": "failed", "error": kline_res.get("error")}
@@ -2793,10 +3101,14 @@ async def build_stock_evidence_packet(
         )
         own_ind_txt = ""
         if matched_boards:
-            seg_txts = [
-                f"[{b['name']}] 排名{b['rank']}/{total_b}(当日{b['change_pct']}%, 主力{b['main_net_yi']:+.2f}亿; 5日{b['change_5d_pct']}%, 5日主力{b['main_net_5d_yi']}亿)"
-                for b in matched_boards
-            ]
+            seg_txts = []
+            for b in matched_boards:
+                chg_5d = b.get("change_5d_pct")
+                net_5d = b.get("main_net_5d_yi")
+                tail_5d = f"; 5日{chg_5d}%, 5日主力{net_5d}亿" if (chg_5d is not None or net_5d is not None) else ""
+                seg_txts.append(
+                    f"[{b['name']}] 排名{b['rank']}/{total_b}(当日{b['change_pct']}%, 主力{b['main_net_yi']:+.2f}亿{tail_5d})"
+                )
             own_ind_txt = " 本股多维所属行业对照：" + "；".join(seg_txts) + "。"
         _add_ev("M", "行业板块资金流", f"主力净流入前五：{top_in}；净流出前五：{top_out}。{own_ind_txt}", "em_board_fund_flow")
     cf_res = market_ctx.get("concept_fund_flow") or {}

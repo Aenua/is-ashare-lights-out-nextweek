@@ -3964,3 +3964,86 @@ body.watchlist-dragging * {
   font-size: 12.5px;
   line-height: 1.5;
 }
+
+/* Sleek Pre-Debate Data Health Check Dialog */
+.health-dialog-sub {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  margin-bottom: 10px;
+  line-height: 1.5;
+}
+
+.health-check-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.health-check-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 11px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border-subtle);
+  font-size: 12.5px;
+}
+
+.health-check-row.fail {
+  background: rgba(245, 158, 11, 0.09);
+  border-color: rgba(245, 158, 11, 0.32);
+}
+
+.health-check-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.health-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #34d399;
+  flex-shrink: 0;
+}
+
+.health-check-row.warn .health-dot {
+  background: #fbbf24;
+}
+
+.health-check-row.fail .health-dot {
+  background: #f87171;
+}
+
+.health-name {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.health-badge {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(52, 211, 153, 0.14);
+  color: #6ee7b7;
+}
+
+.health-check-row.warn .health-badge {
+  background: rgba(251, 191, 36, 0.16);
+  color: #fde68a;
+}
+
+.health-check-row.fail .health-badge {
+  background: rgba(248, 113, 113, 0.16);
+  color: #fca5a5;
+}
+
+.health-impact {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  padding: 0 4px 2px 18px;
+  line-height: 1.45;
+}

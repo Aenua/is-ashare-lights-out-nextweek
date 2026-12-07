@@ -134,7 +134,7 @@ function resolveConfirmDialog(result) {
   }
 }
 
-function showConfirmDialog({ title = "确认操作", message = "", confirmText = "确认", danger = true, options = null } = {}) {
+function showConfirmDialog({ title = "确认操作", message = "", html = "", confirmText = "确认", cancelText = "取消", danger = true, options = null } = {}) {
   return new Promise((resolve) => {
     if (_confirmResolver) resolveConfirmDialog(false);
     const hasOpts = Array.isArray(options) && options.length > 0;
@@ -144,8 +144,16 @@ function showConfirmDialog({ title = "确认操作", message = "", confirmText =
     const msgEl = document.getElementById("confirm-modal-msg");
     const optsEl = document.getElementById("confirm-modal-options");
     const okBtn = document.getElementById("btn-confirm-ok");
+    const cancelBtn = document.getElementById("btn-confirm-cancel");
     if (titleEl) titleEl.textContent = title;
-    if (msgEl) msgEl.textContent = message;
+    if (msgEl) {
+      if (html) {
+        msgEl.innerHTML = html;
+      } else {
+        msgEl.textContent = message;
+      }
+    }
+    if (cancelBtn) cancelBtn.textContent = cancelText;
     if (optsEl) {
       if (hasOpts) {
         optsEl.innerHTML = options
@@ -3594,13 +3602,35 @@ async function startDebateForSelected() {
       preStatusEl.textContent = "";
       preStatusEl.style.display = "none";
     }
+    const checkRows = (health.checks || [])
+      .map((c) => {
+        const cls = c.ok ? (c.mode === "fallback" ? "warn" : "ok") : "fail";
+        const badge = c.ok ? (c.mode === "fallback" ? "备用源" : "正常") : "暂不可用";
+        return `
+          <div class="health-check-row ${cls}">
+            <div class="health-check-left">
+              <span class="health-dot"></span>
+              <span class="health-name">${esc(c.name)}</span>
+            </div>
+            <span class="health-badge">${esc(badge)}</span>
+          </div>
+          ${!c.ok && c.impact ? `<div class="health-impact">受影响：${esc(c.impact)}</div>` : ""}
+        `;
+      })
+      .join("");
     const proceed = await showConfirmDialog({
-      title: "基础数据接口维护提醒",
-      message: `${health.message}\n\n如果现在继续推演，缺失的资金流/板块数据将不参与分析，是否仍要继续？`,
-      confirmText: "忽略并继续推演",
+      title: "部分数据接口暂不可用",
+      html: `
+        <div class="health-dialog-sub">检测到上游行情接口维护中，继续推演将缺失异常项数据。</div>
+        <div class="health-check-list">${checkRows}</div>
+      `,
+      cancelText: "稍后再试",
+      confirmText: "仍要继续",
       danger: false,
     });
     if (!proceed) return;
+  } else if (health?.fallback_active && health?.fallback_note) {
+    showToast("东财主源维护中，已自动切换新浪/财联社备用源");
   }
 
   state.debateRunning = true;

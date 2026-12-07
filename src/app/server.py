@@ -182,10 +182,12 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
 
     @app.get("/api/market/data-health")
     async def market_data_health(fresh: bool = Query(default=False)) -> dict[str, Any]:
-        """Lightweight upstream data-source health probe to warn users during Eastmoney/Tencent maintenance."""
+        """Lightweight primary + backup upstream data-source health probe."""
         if not app.state.enable_live_quotes:
             return {
                 "status": "ok",
+                "fallback_active": False,
+                "fallback_note": "",
                 "checked_at": now_iso(),
                 "degraded_modules": [],
                 "message": "",
@@ -201,33 +203,70 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
         import httpx
         from src.data.market_intel import EM_HEADERS
 
-        async def _probe_em_push2() -> dict[str, Any]:
-            urls = [
+        async def _probe_flow_and_breadth() -> dict[str, Any]:
+            # Primary: Eastmoney push2
+            last_err = ""
+            for u in (
                 "https://push2.eastmoney.com/api/qt/stock/get?fltt=2&invt=2&secid=90.BK0815&fields=f57,f170",
                 "https://push2delay.eastmoney.com/api/qt/stock/get?fltt=2&invt=2&secid=90.BK0815&fields=f57,f170",
-            ]
-            last_err = ""
-            for u in urls:
+            ):
                 try:
-                    async with httpx.AsyncClient(timeout=5.0, trust_env=False, follow_redirects=True, headers=EM_HEADERS) as client:
+                    async with httpx.AsyncClient(timeout=4.5, trust_env=False, follow_redirects=True, headers=EM_HEADERS) as client:
                         resp = await client.get(u)
                         if resp.status_code == 200 and (resp.json().get("data") is not None):
                             return {
-                                "id": "em_push2",
-                                "name": "东方财富行情与资金流接口（push2）",
-                                "impact": "个股资金流、行业/概念板块资金流、两市广度、大小盘风格、昨日涨停情绪",
+                                "id": "flow_breadth",
+                                "name": "资金流与板块广度",
+                                "impact": "个股资金流、板块资金流、两市广度、昨日涨停情绪",
                                 "ok": True,
-                                "detail": "正常",
+                                "mode": "ok",
+                                "detail": "东财主源正常",
                             }
                         last_err = f"HTTP {resp.status_code}"
                 except Exception as exc:
                     last_err = type(exc).__name__
+
+            # Automatic failover check: CLS + Sina backup
+            cls_ok = False
+            sina_ok = False
+            try:
+                async with httpx.AsyncClient(timeout=4.5, trust_env=False) as client:
+                    r_cls, r_sina = await asyncio.gather(
+                        client.get(
+                            "https://x-quote.cls.cn/v2/quote/a/stock/emotion",
+                            params={"app": "CailianpressWeb", "os": "web", "sv": "7.7.5"},
+                            headers={"User-Agent": EM_HEADERS["User-Agent"], "Referer": "https://www.cls.cn/"},
+                        ),
+                        client.get(
+                            "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/MoneyFlow.ssl_bkzj_bk",
+                            params={"page": "1", "num": "3", "sort": "netamount", "asc": "0", "fenlei": "0"},
+                            headers={"User-Agent": EM_HEADERS["User-Agent"], "Referer": "https://finance.sina.com.cn/"},
+                        ),
+                        return_exceptions=True,
+                    )
+                    if not isinstance(r_cls, Exception) and r_cls.status_code == 200 and (r_cls.json().get("data") is not None):
+                        cls_ok = True
+                    if not isinstance(r_sina, Exception) and r_sina.status_code == 200 and isinstance(r_sina.json(), list):
+                        sina_ok = True
+            except Exception:
+                pass
+
+            if cls_ok and sina_ok:
+                return {
+                    "id": "flow_breadth",
+                    "name": "资金流与板块广度",
+                    "impact": "个股资金流、板块资金流、两市广度、昨日涨停情绪",
+                    "ok": True,
+                    "mode": "fallback",
+                    "detail": f"东财主源维护({last_err})，已自动切换新浪/财联社备用源",
+                }
             return {
-                "id": "em_push2",
-                "name": "东方财富行情与资金流接口（push2）",
-                "impact": "个股资金流、行业/概念板块资金流、两市广度、大小盘风格、昨日涨停情绪",
+                "id": "flow_breadth",
+                "name": "资金流与板块广度",
+                "impact": "个股资金流、板块资金流、两市广度、昨日涨停情绪",
                 "ok": False,
-                "detail": last_err or "连接异常",
+                "mode": "failed",
+                "detail": f"主备源均暂不可用({last_err or '连接异常'})",
             }
 
         async def _probe_em_datacenter() -> dict[str, Any]:
@@ -239,63 +278,70 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
                 "pageNumber": "1",
             }
             try:
-                async with httpx.AsyncClient(timeout=5.0, trust_env=False, headers=EM_HEADERS) as client:
+                async with httpx.AsyncClient(timeout=4.5, trust_env=False, headers=EM_HEADERS) as client:
                     resp = await client.get(url, params=params)
                     ok = resp.status_code == 200 and bool((resp.json().get("result") or {}).get("data"))
                     return {
                         "id": "em_datacenter",
-                        "name": "东方财富财报与数据中心",
+                        "name": "财报与估值数据",
                         "impact": "财报指标、合同负债、股东户数、大宗交易、两融",
                         "ok": ok,
+                        "mode": "ok" if ok else "failed",
                         "detail": "正常" if ok else f"HTTP {resp.status_code}",
                     }
             except Exception as exc:
                 return {
                     "id": "em_datacenter",
-                    "name": "东方财富财报与数据中心",
+                    "name": "财报与估值数据",
                     "impact": "财报指标、合同负债、股东户数、大宗交易、两融",
                     "ok": False,
+                    "mode": "failed",
                     "detail": type(exc).__name__,
                 }
 
         async def _probe_tencent() -> dict[str, Any]:
             try:
-                quotes = await asyncio.to_thread(fetch_tencent_quotes, ["sh000001"], 5.0)
+                quotes = await asyncio.to_thread(fetch_tencent_quotes, ["sh000001"], 4.5)
                 ok = bool(quotes.get("sh000001"))
                 return {
                     "id": "tencent",
-                    "name": "腾讯行情与 K 线接口",
+                    "name": "行情与 K 线数据",
                     "impact": "实时股价、日/周/月 K 线、技术指标、筹码分布",
                     "ok": ok,
+                    "mode": "ok" if ok else "failed",
                     "detail": "正常" if ok else "返回为空",
                 }
             except Exception as exc:
                 return {
                     "id": "tencent",
-                    "name": "腾讯行情与 K 线接口",
+                    "name": "行情与 K 线数据",
                     "impact": "实时股价、日/周/月 K 线、技术指标、筹码分布",
                     "ok": False,
+                    "mode": "failed",
                     "detail": type(exc).__name__,
                 }
 
-        checks = list(await asyncio.gather(_probe_em_push2(), _probe_em_datacenter(), _probe_tencent()))
+        checks = list(await asyncio.gather(_probe_flow_and_breadth(), _probe_em_datacenter(), _probe_tencent()))
         failed = [c for c in checks if not c["ok"]]
-        degraded_modules = [f"{c['name']}（{c['detail']}）：影响 {c['impact']}" for c in failed]
+        fallbacks = [c for c in checks if c.get("mode") == "fallback"]
+        degraded_modules = [f"{c['name']}（{c['detail']}）" for c in failed]
+        fallback_note = "；".join(c["detail"] for c in fallbacks)
         if failed:
-            names = "、".join(f"{c['name']}（{c['detail']}）" for c in failed)
-            impacts = "、".join(c["impact"] for c in failed)
-            msg = f"上游基础数据接口正在维护或暂不可用：{names}。受影响数据：{impacts}。建议待接口恢复后再启动完整推演。"
+            names = "、".join(c["name"] for c in failed)
+            msg = f"{names} 暂不可用，继续推演将缺失对应维度数据。"
         else:
             msg = ""
 
         payload = {
             "status": "degraded" if failed else "ok",
+            "fallback_active": len(fallbacks) > 0,
+            "fallback_note": fallback_note,
             "checked_at": now_iso(),
             "degraded_modules": degraded_modules,
             "message": msg,
             "checks": checks,
         }
-        _mem_set(cache_key, payload, ttl_sec=60.0)
+        _mem_set(cache_key, payload, ttl_sec=45.0)
         return payload
 
     @app.get("/api/stocks/search")
