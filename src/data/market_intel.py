@@ -434,12 +434,28 @@ async def fetch_board_fund_flow() -> dict[str, Any]:
         return {"status": "failed", "source": "em_board_fund_flow", "error": str(exc)}
 
 
+_CONCEPT_SKIP_WORDS = (
+    "昨日", "百元", "破净", "破发", "破增发", "高股息", "含可转债", "标准普尔", "标普", "富时罗素", "富时", "MSCI",
+    "沪股通", "深股通", "融资融券", "转融券", "基金重仓", "基金减仓", "基金增仓", "机构重仓", "证金持股", "央视50",
+    "HS300", "上证", "深证", "深成", "中证", "创业板", "科创", "板块", "预盈", "预增", "预减",
+    "大盘股", "中盘股", "小盘股", "微盘股", "低价股", "高价股", "超跌", "高市盈率", "低市盈率",
+    "风格", "回购", "首亏", "扭亏", "续亏", "近期新高", "近期新低", "中报", "三季报", "一季报", "年报", "股权激励",
+    "百日", "趋势股", "参股", "AB股", "AH股", "注册制", "次新", "ST", "退市",
+)
+
+
+def _is_pseudo_concept_name(name: str) -> bool:
+    """Return True if an Eastmoney concept label is actually an index/style/statistical meta-tag rather than a theme."""
+    nm = (name or "").strip()
+    return not nm or any(skip in nm for skip in _CONCEPT_SKIP_WORDS)
+
+
 async def fetch_concept_fund_flow() -> dict[str, Any]:
     """Fetch Eastmoney hot concept theme 1d & 5d net main fund flow ranking (both top inflow & top outflow)."""
     url = "https://push2.eastmoney.com/api/qt/clist/get"
     base_params = {
         "pn": "1",
-        "pz": "80",
+        "pz": "120",
         "np": "1",
         "fltt": "2",
         "invt": "2",
@@ -447,18 +463,12 @@ async def fetch_concept_fund_flow() -> dict[str, Any]:
         "fs": "m:90+t:3",
         "fields": "f12,f14,f3,f62,f109,f164",
     }
-    skip_words = (
-        "昨日", "百元", "破净", "高股息", "含可转债", "标准普尔", "富时罗素", "MSCI",
-        "沪股通", "深股通", "融资融券", "转融券", "基金重仓", "机构重仓", "证金持股",
-        "HS300", "上证", "深证", "中证", "创业板", "科创", "板块", "预盈", "预增", "预减",
-        "百日", "趋势股", "参股", "AB股", "AH股", "注册制", "次新", "ST", "退市",
-    )
 
     def _parse(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         out = []
         for row in rows:
             name = str(row.get("f14") or "").strip()
-            if not name or row.get("f62") in (None, "-") or any(skip in name for skip in skip_words):
+            if _is_pseudo_concept_name(name) or row.get("f62") in (None, "-"):
                 continue
             out.append(
                 {
@@ -510,7 +520,7 @@ async def fetch_concept_fund_flow() -> dict[str, Any]:
             out = []
             for r in rows:
                 nm = str(r.get("secu_name") or "").strip()
-                if not nm or r.get("main_fund_diff") is None or any(skip in nm for skip in skip_words):
+                if _is_pseudo_concept_name(nm) or r.get("main_fund_diff") is None:
                     continue
                 chg = r.get("change")
                 out.append(
@@ -1326,8 +1336,11 @@ _ETF_ROBO_MARKERS = (
 _TAPE_RECAP_ROBO_RE = re.compile(
     r"(主力资金净买入|主力资金净卖出|主力资金净流入|主力资金净流出|"
     r"融资净买入|融资净偿还|融券净卖出|龙虎榜快报|龙虎榜数据|"
-    r"站上五日均线|跌破五日均线|盘中快速反弹|盘中快速回调|主力资金监控)"
+    r"站上五日均线|跌破五日均线|盘中快速反弹|盘中快速回调|主力资金监控|"
+    r"资金流出榜|资金流入榜|附名单|附股|\d+家公司获机构调研|\d+股筹码连续.*集中)"
 )
+
+_A_SHARE_CODE_IN_TEXT_RE = re.compile(r"(?<!\d)(?:00|30|60|68)\d{4}(?!\d)")
 
 
 def _is_etf_robo_news(title: str, snippet: str, stock_name: str = "") -> bool:
@@ -1344,8 +1357,12 @@ def _is_etf_robo_news(title: str, snippet: str, stock_name: str = "") -> bool:
 
 
 def _is_tape_recap_robo_news(title: str, snippet: str = "") -> bool:
-    """Detect machine-generated intraday/capital-flow recap filler that merely echoes [C6]/[C7]/[T3]."""
-    return bool(_TAPE_RECAP_ROBO_RE.search(title or ""))
+    """Detect machine-generated intraday/capital-flow recap & multi-stock table-dump filler."""
+    if _TAPE_RECAP_ROBO_RE.search(title or ""):
+        return True
+    if snippet and len(set(_A_SHARE_CODE_IN_TEXT_RE.findall(snippet))) >= 3:
+        return True
+    return False
 
 
 def _months_since(date_str: str, ref_dt: datetime | None = None) -> float | None:
@@ -2123,18 +2140,29 @@ async def fetch_stock_f10_ops_and_calendar(code: str, market: str) -> dict[str, 
                 continue
             bk_code = b_code_raw if b_code_raw.startswith("BK") else f"BK{b_code_raw.zfill(4)}"
             stock_boards.append({"code": bk_code, "name": b_name})
-        for r in (d.get("ybzy") or [])[:4]:
+        seen_rep_keys: set[tuple[str, str]] = set()
+        for r in (d.get("ybzy") or [])[:8]:
+            org_nm = str(r.get("source") or "").strip()
+            rep_title = str(r.get("title") or "").strip()
+            norm_rep_t = re.sub(r"[\s\W_]+", "", rep_title.lower())[:28]
+            rep_key = (org_nm.lower(), norm_rep_t)
+            if norm_rep_t and rep_key in seen_rep_keys:
+                continue
+            if norm_rep_t:
+                seen_rep_keys.add(rep_key)
             raw_content = str(r.get("content") or "").replace("\u3000", " ").replace("\r", " ").replace("\n", " ").strip()
             reports.append(
                 {
                     "date": str(r.get("publish_time") or "")[:10],
-                    "org": str(r.get("source") or "").strip(),
+                    "org": org_nm,
                     "rating": str(r.get("s_rating_name") or r.get("em_rating_name") or "").strip(),
                     "aim_price": str(r.get("aim_price") or "").strip(),
-                    "title": str(r.get("title") or "").strip(),
+                    "title": rep_title,
                     "summary": raw_content[:260],
                 }
             )
+            if len(reports) >= 3:
+                break
         dstx_groups = (d.get("dstx") or {}).get("data") or []
         for grp in dstx_groups:
             items_in_grp = grp if isinstance(grp, list) else [grp]

@@ -1246,6 +1246,42 @@ def test_gemini_search_provider_wiring_and_anti_spam_routing() -> None:
     assert any("[权威一手]" in x["title"] for x in prov)
 
 
+def test_pseudo_concept_filter_and_multi_stock_table_news_drop() -> None:
+    from src.data.market_intel import _filter_and_cap_stock_news, _is_pseudo_concept_name
+
+    # 1. Non-concept statistical/style meta-tags are filtered out; real themes pass
+    for bad in ("基金减仓", "深成500", "大盘股", "回购计划", "2026中报首亏", "消费风格", "近期新高"):
+        assert _is_pseudo_concept_name(bad) is True
+    for good in ("培育钻石", "商业航天", "芯片产业链", "人形机器人", "低空经济"):
+        assert _is_pseudo_concept_name(good) is False
+
+    # 2. Multi-stock table-dump robo-news are dropped while genuine stock news survives
+    rows = [
+        {
+            "date": "2026-12-07 16:55",
+            "mediaName": "证券时报网",
+            "title": "国防军工行业资金流出榜：华丰科技、光启技术等净流出资金居前",
+            "content": "4083.86 002389 航天彩虹 -7.79 600967 内蒙一机 -5.35 688297 中无人机 -8.33 000519 中兵红箭",
+        },
+        {
+            "date": "2026-12-07 09:40",
+            "mediaName": "证券时报网",
+            "title": "183家公司获机构调研（附名单）",
+            "content": "300781 因赛集团 301156 美农生物 000725 京东方A 000519 中兵红箭",
+        },
+        {
+            "date": "2026-12-07 23:53",
+            "mediaName": "每日经济新闻",
+            "title": "直击2026年珠海航展：航天彩虹“彩虹家族”携多款新机参展",
+            "content": "在航天彩虹展区，彩虹家族携多款新机与新一代机载弹药盛大参展。",
+        },
+    ]
+    kept = _filter_and_cap_stock_news(rows, stock_name="航天彩虹", limit=8)
+    assert len(kept) == 1
+    assert "珠海航展" in kept[0]["title"]
+
+
+
 
 
 
