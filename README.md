@@ -10,126 +10,77 @@
 
 ## English
 
-A local desktop application for weekly (5-trading-day) A-share market analysis and personal trading-logic archival.
+A local-first Windows desktop application for **natural-week A-share market reasoning, adversarial multi-agent debate, and personal trading-logic archival**.
 
 ### Design Philosophy
 
-This project is not intended to replace human investment judgment. Its core purpose is **tiered multi-AI collaboration—anchoring analysis on deterministic first-hand market data, then letting a high-capability reasoning model coordinate lower-cost models and targeted web search through structured bull/bear adversarial debate, helping users articulate, record, and review their own trading logic**.
+This project is not intended to replace human investment judgment. Its goal is to **anchor analysis on 45 deterministic first-hand A-share data sources with multi-provider automatic failover, run a lossless multi-agent Bull/Bear/Judge adversarial debate with shared prefix caching, and organize every stock's weekly decisions into a single auditable Natural-Week Dossier (`v1 → v2 → v3…`) with one unified weekend trajectory review**.
 
-Single-model prompting tends to mirror user bias, rely on noisy secondary articles, and understate downside risk. This system enforces four structural safeguards:
+Single-model prompting tends to mirror user bias, drop numerical details during summarization, or rely on noisy secondary articles. This system enforces five structural safeguards:
 
-1. **First-Hand Data Priority & Anti-Noise Retrieval**
-   - Before any LLM runs, the backend concurrently gathers **45 deterministic first-hand sources** (33 stock-specific + 12 market-wide shared, all via free public endpoints plus local quantitative computation).
-   - Open web search is strictly positioned as an **incremental blind-spot complement** rather than a primary data feed: **4 targeted Round-1 queries** cover only what structured tables cannot capture (recent contract wins/price hikes, contrarian community/competitor risks, exchange IR Q&A replies, and breaking 7-day industry policy), followed by **2 Round-2 dispute-verification queries** authored by the Judge. All web results pass strict stock-relevance filtering and deduplication. When a dedicated Chinese search provider (Bocha/Tavily/Serper) is configured, Gemini's unfiltered Google Search is disabled in Round 1 to avoid duplicate noise.
-   - **Evidence Authority Hierarchy**: Whenever secondary web articles conflict with the 45 official first-hand sources on financials, capital flow, or valuation figures, official first-hand figures unconditionally take precedence.
-2. **Tiered Multi-AI Collaboration & Neutral Fact-Checking**
-   - **Data Cleaning & Dispute Verification (Low-Cost Model, e.g., DeepSeek)**: Compresses the 45-source evidence packet and incremental web clues into a neutral *Fact Sheet* (`16–24` indexed facts). Between Round 1 and Round 2, a dedicated neutral **Dispute Fact-Checker** cross-checks every Judge-identified dispute against first-hand data and Round-2 verification results (`Supported / Partially Supported / Unverified / Refuted`) without taking a directional stance.
-   - **Adversarial Reasoning & Verdict (Flagship Reasoning Model, e.g., Gemini)**: Plays three roles—**Bull Researcher**, **Bear Risk Officer**, and **Independent Judge**—across two rounds. The Judge stays strictly neutral in Round 1 (no early verdict), issues targeted cross-examination questions, and delivers the final decisive verdict only after Round-2 rebuttals, calibrating the expected weekly return range against the stock's actual 52-week weekly return quantiles (`P10/P50/P90`) and weekly ATR.
-3. **Blind-Test Position Isolation**
-   - Throughout the debate and final verdict, models have zero visibility into the user's holdings or cost basis. Position-specific action plans are generated separately only after the objective verdict is locked.
-4. **Auditable Trading Logic, Full Export & Review Loop**
-   - Every run persists the user's focus, numbered evidence packet, cleaned Fact Sheet, two-round claims/rebuttals, Judge audit, fact-check table, expected range, support/resistance levels, invalidation triggers, and step-by-step execution logs locally, with **one-click full-process Markdown export**.
-   - Mid-week checks and deep revisions preserve original versions (`v1`) while creating new versions (`v2`); weekend reviews compare forecasts against actual weekly market performance and distill lessons into local memory.
-
----
-
-### 45 First-Hand Data Sources
-
-All 45 sources are gathered concurrently via free public endpoints (Tencent Finance, Eastmoney Datacenter / F10 / Push2, Sina Finance) and deterministic local calculation (`trust_env=False`, no API key required for market data). The 12 market-wide sources are cached locally in SQLite (10-minute TTL) and shared across watchlist stocks.
-
-#### A. Price, Technicals & Multi-Timeframe Structure (5 Sources)
-
-| Source Key | Category | Coverage |
-| :--- | :--- | :--- |
-| `tencent_quote` | Live Quote | Real-time price, % change, turnover rate, amount, PE(TTM), PB, float market cap |
-| `tencent_kline` | Historical Bars | 260 trading days of forward-adjusted (`qfq`) daily OHLCV bars |
-| `technicals` | Daily Technicals (Local) | MA5/10/20/60/120 alignment, MACD, RSI(6/14), KDJ, BOLL, ATR(14), 5d/20d/60d return & 60d drawdown |
-| `chip_distribution` | Chip Cost (Local CYQ) | Estimated profit ratio %, average market cost, 90% chip cost range & concentration |
-| `weekly_structure` | Weekly Structure (Local) | ISO-weekly MA5/10/20 & weekly MACD, 52-week weekly return quantiles (`P10/P50/P90`), weekly win rate, weekly natural volatility (ATR), 5-day volume 1-year percentile |
-
-#### B. Valuation, Peer Comparison & Analyst Expectations (5 Sources)
-
-| Source Key | Category | Coverage |
-| :--- | :--- | :--- |
-| `em_valuation_hist` | Historical Valuation Percentile | ~500 trading days (~2Y) daily `PE_TTM`, `PB_MRQ`, `PS_TTM` exact percentile, min/median/max |
-| `em_peer_compare` | Peer & Excess Return | Industry median/average PE/PB/PS/PEG, top comparable peers, 1M/3M/6M excess return vs CSI300 |
-| `em_org_consensus` | Consensus & Surveys | Secondary industry classification, institutional survey cadence/headcount, broker rating coverage, consensus EPS |
-| `em_profit_revision` | Earnings Revision Momentum | Current vs prior-month consensus EPS revision % (upgrades/downgrades) + 3-year revenue, net profit & ROE forecast |
-| `em_broker_reports` | Broker Report Abstracts | Latest 3 sell-side research reports with institution, rating, target price, and report body abstract |
-
-#### C. Fundamentals, Business Mix & Risk Screening (11 Sources)
-
-| Source Key | Category | Coverage |
-| :--- | :--- | :--- |
-| `em_stock_info` | Basic Profile | Industry, region, ROE, gross/net margin, revenue & net profit YoY |
-| `em_financials` | Multi-Period Financials | Latest 4 periods: revenue, net & deducted profit YoY, single-quarter YoY/QoQ, operating cash flow & net-cash ratio, debt ratio, AR turnover days |
-| `em_balance_sheet` | Balance Sheet Risk | Cash, accounts receivable, inventory, contract liabilities, goodwill-to-equity %, short-term loans & YoY with automatic high-risk flagging |
-| `em_main_business` | Business Breakdown | Revenue share % and gross margin % by product / operating segment |
-| `earnings_forecast` | Earnings Guidance | Official earnings preview / profit guidance announcements |
-| `em_core_themes` | Official Themes | Core board/concept classification and official inclusion rationale |
-| `em_dividend` | Dividend Records | Recent cash dividend plans, ex-dividend dates, implementation status, and yield |
-| `em_lockup` | Lock-up Expirations | Upcoming 90-day restricted share unlock schedule, shares, and % of total equity |
-| `em_pledge` | Share Pledge | CSDC weekly share pledge ratio % and pledge deal count (flags ≥30% risk) |
-| `em_insider_trades` | Executive Trades | Director/executive buy/sell disclosures with exact date, shares, avg price, and reason |
-| `em_major_holder_plan` | 5%+ Shareholder Plans | Major shareholder increase/decrease announcements over the past year |
-
-#### D. Ownership, Capital Flow, Desks & Derivatives (8 Sources)
-
-| Source Key | Category | Coverage |
-| :--- | :--- | :--- |
-| `em_fund_flow` | Stock Capital Flow | 5d/10d cumulative net main inflow + 5-day daily breakdown (main / super-large / small orders) |
-| `em_margin` | Stock Margin Trading | Latest financing balance, daily net margin buy, securities lending balance, and 6-day balance delta |
-| `em_holder_num` | Shareholder Count | Official shareholder count trend across recent periods & average shares per holder |
-| `em_top_holders_inst` | Top 10 & Institutions | Top 10 tradable shareholder movements (`New / Add / Reduce`) + fund/institution holding ratios |
-| `em_dragon_tiger` | Dragon-Tiger Summary | Recent 45-day Dragon-Tiger list appearances, reason, and net buy amount |
-| `em_lhb_desks` | Dragon-Tiger Desk Details | Top-5 buy/sell broker desks with explicit tally of `机构专用` (Institutional) & Northbound net amounts |
-| `em_block_trades` | Block Trades | Recent block trade price, discount/premium %, amount, and buyer/seller desks |
-| `em_convertible_bond` | Convertible Bond Linkage | Active convertible bond code, conversion value, premium %, issue scale, and redemption/put trigger prices (omitted silently if none) |
-
-#### E. Official Filings, Management Q&A & Events (4 Sources)
-
-| Source Key | Category | Coverage |
-| :--- | :--- | :--- |
-| `em_announcements` | Exchange Filings | Latest 12 official announcements with risk-keyword highlighting |
-| `em_survey_qa` | Management Q&A Transcript | Official management & investor Q&A transcript from recent earnings briefings / institutional surveys |
-| `em_major_events` | Events & Earnings Calendar | Upcoming major corporate events (e.g., shareholder meetings) + official earnings disclosure appointment date |
-| `em_stock_news` | Stock News | Latest stock-specific financial news headlines and snippets |
-
-#### F. Market-Wide Liquidity, Style, Derivatives & Macro (12 Shared Sources)
-
-| Source Key | Category | Coverage |
-| :--- | :--- | :--- |
-| `benchmarks` | Global Benchmarks | SSE, SZSE, ChiNext, CSI300, STAR50, Hang Seng, Hang Seng Tech, Dow Jones, Nasdaq |
-| `a50_and_fx` | Futures & FX | FTSE China A50 futures & USD/CNH offshore exchange rate |
-| `market_breadth` | Turnover & Breadth | Combined SH+SZ total turnover, ChiNext turnover, and market-wide advance/decline/flat counts |
-| `shortline_emotion` | Short-Term Sentiment | Limit-up count, broken-board rate %, limit-down count, max consecutive boards, yesterday limit-up avg return |
-| `board_fund_flow` | Industry Flow & Own Rank | Dual-side (top inflow & true top outflow) industry rankings + exact rank and 1d/5d flow of the stock's own industry |
-| `concept_fund_flow` | Concept Theme Flow | Top inflow and top outflow concept themes (with noisy technical tags filtered out) |
-| `style_indices` | Size-Style Spread | SSE50, CSI300, CSI500, CSI1000, CNI2000, BSE50 performance + small-minus-large spread |
-| `index_futures_basis` | Index Futures Basis | Continuous `IF / IH / IC / IM` futures vs spot basis points & premium/discount % |
-| `market_margin_total` | Market Margin Leverage | Total A-share financing balance, % of float market cap, and 1d/3d/5d/10d net leverage inflow |
-| `global_macro` | Commodities & Global Barometers | COMEX Gold, WTI Crude, LME Copper, Philadelphia Semiconductor Index (`SOX`), US Dollar Index (`DXY`) |
-| `macro_rates_pmi` | Rates & Macro Data | China 10Y & US 10Y Treasury yields, CN-US spread (bp), official China PMI (Mfg/Non-Mfg) & CPI YoY |
-| `cls_telegraph` | 7x24 Flash News | Real-time A-share and global macro flash news stream |
+1. **45 First-Hand Data Sources + 7-Module Automatic Failover**
+   - Before any LLM runs, the backend concurrently gathers **45 deterministic first-hand sources** (33 stock-specific + 12 shared market-wide, all via free public endpoints plus local quantitative computation; `trust_env=False` so LLM proxies never interfere with domestic feeds).
+   - **Zero-Downtime Multi-Source Failover**: Whenever Eastmoney's `push2` cluster enters off-hours maintenance (`HTTP 502`), all 7 dependent modules automatically fail over in milliseconds to **Tencent Finance (`qt.gtimg.cn`)**, **Cailianpress (`x-quote.cls.cn`)**, **Sina MoneyFlow (`vip.stock.finance.sina.com.cn`)**, and **Eastmoney F10 (`emweb`)**—keeping the full **45/45** packet intact.
+   - **Data Hygiene & Financial Sanity Rules**:
+     - Enriches balance sheets via Eastmoney F10 `zcfzbAjaxNew` to capture modern CAS-14 **Contract Liabilities (`合同负债`) & Short-Term Loans YoY** alongside Inventory.
+     - Matches **2–4 exact industry comparison sectors** across all ~496 boards using official F10 `BK` codes (eliminating loose substring mis-mapping such as shipping → port, and ensuring dual-attribute stocks compare e.g. `国防军工` / `军工电子Ⅱ` alongside `电子`).
+     - Automatically cross-checks `em_dividend` splits against historical broker target prices, block trades, and insider trades, tagging pre-split figures with `[除权前未复权价，折算现口径≈…]`.
+     - Semantically splits management Q&A transcripts (`em_survey_qa`, up to 2,000 chars on complete Q&A boundaries), collapses repetitive ETF template news & cross-site announcement reprints, and relevance-filters `cls_telegraph` flashes.
+2. **Lossless Structured Dossier + Cross-Stage Prefix Caching + Unified Gemini Stack**
+   - **Zero-Loss Structured Assembly**: All structured official tables (quotes, daily/weekly technicals incl. `KDJ`, CYQ chips, daily main/super/small order flow, margin, financials, balance sheet, valuation percentiles, peers, EPS revisions, holders, desks, market breadth/style/futures basis) are assembled deterministically in Python—**never lossily compressed by an LLM**.
+   - **Unified Gemini Stack (Optional DeepSeek / OpenAI-Compat Fallback)**:
+     - **Data Cleaning & Midweek Fast Check (`Gemini 4 Neon`, default)**: Digests *unstructured* texts only (filings, broker summaries, Q&A transcripts, news, web extracts), flags financial magnitude anomalies (`anomaly_warnings`), and runs 3-second midweek fast checks (`NORMAL / WARNING / BLACK_SWAN` + explicit `recommend_revision` verdict). Automatically shares the same Gemini API key in Settings.
+     - **Adversarial Debate, Neutral Fact-Check & Verdict (`Gemini 4 Carbon`, default)**: Runs all 7 blind stages—**Bull R1**, **Bear R1**, **Judge R1** (neutral cross-examination), **Neutral Dispute Fact-Checker** (cross-auditing every dispute against lossless raw IDs), **Bull R2**, **Bear R2**, and **Judge R2** (final decisive verdict)—plus **Decoupled Position Advice** and **Weekend Review**.
+   - **True Cross-Stage Implicit Prefix Caching**: All 7 blind stages share ONE **100% byte-identical `systemInstruction`** starting from token 0 (containing safety rules, temporal anchors, lossless structured tables, verbatim key filings/Q&A, and unstructured digest). This eliminates cross-stage information asymmetry AND unlocks automatic provider prefix caching, with `cachedContentTokenCount` tracked and billed at discounted rates in the cost widget and exported reports.
+3. **Anti-Noise 4+2 Web Research with Zero-Hit Gate**
+   - Open web search (Bocha / Tavily / Serper) is strictly an incremental complement: **4 concise Round-1 queries** (with automatic 2-query relaxed fallback on 0 hits) plus **2 Round-2 dispute queries** authored by Judge R1, deduplicated against already-fetched company announcements.
+   - **Code + Rendering Anti-Hallucination Gate**: When external `web_sources` is empty, `search_highlights` is forcibly cleared so models can never disguise built-in `F/N/W` evidence as web search findings.
+4. **Blind-Test Position Isolation**
+   - Throughout both debate rounds, fact-checking, and final verdict, models have zero visibility into user holdings or cost basis. Position-specific action plans are generated separately only after the objective verdict is locked.
+5. **Natural-Week Dossier (`v1 → v2 → v3…`) & Unified Trajectory Review**
+   - **Natural-Week Calendar (Mon–Fri)**: Runs from Friday 15:00 through Monday 09:30 target the full upcoming Mon–Fri week (5 trading days); midweek re-runs from Monday 15:00 through Friday 15:00 (including Thursday evening & Friday pre-open) target the remaining trading days through THIS Friday, automatically scaling expected volatility by $\sqrt{\text{remaining\_days}/5}$.
+   - **Automatic Version Chaining**: Re-running a full debate for the same stock within the same natural week automatically appends `v2`, `v3`… under that week's single dossier card (preserving `v1` untouched), injects prior-version anchors and midweek checks, and requires Judge R2 to output a `prior_version_audit`.
+   - **One Unified Weekend Review per Week**: Regardless of how many midweek versions (`v1→v2→v3`) were created, each `(stock, natural_week)` runs **one** unified weekend review that grades `v1` against actual weekly K-line returns, audits whether midweek updates helped or got shaken out by noise, and saves distilled lessons into `stock_memories` (`[MEM*]`) for future weeks.
 
 ---
 
-### Core Capabilities
+### Model Routing Overview (Default Unified Gemini Stack)
 
-- **Structured 2-Round Debate, Fact-Checking & Full Markdown Export**
-  - Outputs decisive rating, confidence, calibrated weekly range, support/resistance levels, invalidation triggers, numbered claims/evidence, neutral dispute fact-check verdicts, and decoupled position advice.
-  - Supports exporting any completed prediction (or run log) to a local `.md` file covering the full audit trail from the 45-source evidence packet and Fact Sheet through both debate rounds, reviews, execution logs, and token usage.
-  - Every run's step-by-step logs and error tracebacks are persisted locally (`debate_runs`), backed by automatic LLM retry and SSE keepalive.
-- **Intraday, K-Line & Multi-Timezone Index Tracking**
-  - Supports up to 30 trading days of intraday trends (1-minute resolution for the most recent 5 days, 5-minute resolution further back) with live A-share trading-hours updates, plus daily/weekly/monthly K-lines (`qfq/hfq/unadjusted`) and MA overlays.
-  - Automatically overlays the latest prediction's support and resistance lines on the chart.
-  - Global top-bar indices refresh automatically using independent IANA timezone schedules for A-shares (`Asia/Shanghai`), Hong Kong (`Asia/Hong_Kong`), and US markets (`America/New_York`, DST-aware).
-- **Watchlist, Portfolio Ledger & Cost Visibility**
-  - Automatically selects the first watchlist stock on startup; supports stock search, trade logging (Buy, Sell, Initial Position, Dividend, Bonus) with customizable brokerage fees, and automatic cost-basis / PnL calculation.
-  - Removing a stock from the watchlist preserves its historical trades and prediction archive; re-adding restores them automatically.
-  - Tracks per-run and cumulative API token usage and estimated cost across reasoning, cleaning, and search providers.
-- **Local-First Architecture**
-  - Runs locally via `FastAPI + PyWebView`. All watchlist items, trades, prediction archives, run logs, and API keys stay strictly inside local `data/app.db`.
+| Stage | Module / Role | Default Engine | Purpose |
+| :--- | :--- | :--- | :--- |
+| 1. Data Collection | `market_intel.py` | Pure Python (45 Sources + Failover) | Deterministic official feeds, F10 contract liabilities, multi-sector flow, ex-rights notes, semantic Q&A, news/telegraph filtering |
+| 2. Web Research | Round 1 (4+fallback) & Round 2 (2) | Bocha / Tavily / Serper | Incremental blind-spot & dispute search with cross-site announcement reprint dedupe |
+| 3. Lossless Prefix | `build_shared_system_prompt` | Pure Python | Byte-identical `systemInstruction` shared across all 7 blind stages (0% compression loss + Prefix Caching) |
+| 4. Unstructured Digest | `fact_sheet` | `gemini-4-neon` *(configurable)* | Digests announcements/reports/Q&A/news + flags financial magnitude anomalies |
+| 5. Adversarial Debate & Audit | `bull_r1/r2`, `bear_r1/r2`, `judge_r1/r2`, `dispute_fact_check` | `gemini-4-carbon` *(configurable)* | 2-round blind adversarial debate, neutral fact-checking & calibrated decisive verdict |
+| 6. Position Strategy | `position_advice` | `gemini-4-carbon` | Decoupled Stage-B action plan mapped to actual shares & 4-decimal cost basis |
+| 7. Midweek Fast Check | `run_midweek_light_check` | `gemini-4-neon` | 3-second check outputting `NORMAL / WARNING / BLACK_SWAN` + `recommend_revision` |
+| 8. Weekend Review | `run_weekly_review` | `gemini-4-carbon` | Single full-trajectory review (`v1→v2→v3`) + lesson distillation into `stock_memories` |
+
+---
+
+### 45 First-Hand Data Sources (with Automatic Failover)
+
+All 45 sources use free public endpoints (Tencent Finance, Eastmoney Datacenter / F10 / Push2, Sina Finance, Cailianpress) plus deterministic local calculation (no market-data API key required). The 12 market-wide sources are cached locally in SQLite (10-minute TTL).
+
+| Group | Count | Highlights |
+| :--- | :---: | :--- |
+| **A. Price, Technicals & Weekly Structure** | 5 | Live quote, 260d `qfq` daily bars, MA/MACD/RSI/KDJ/BOLL/ATR, local CYQ chip cost, ISO weekly structure + 52-week `P10/P50/P90` return quantiles |
+| **B. Valuation, Peers & Analyst Expectations** | 5 | 500-day `PE/PB/PS` percentiles, peer compare & 1/3/6M excess return vs CSI300, deduplicated consensus/surveys, EPS revision momentum, broker report abstracts (with pre-split annotations) |
+| **C. Fundamentals, Business Mix & Risk** | 11 | Profile (auto F10 fallback), 4-period financials & cash flow, balance sheet with **F10 Contract Liabilities & Short-Term Loans YoY**, segment mix, guidance, themes, dividends/splits, 90d lock-up, pledge, insider trades, 5%+ holder plans |
+| **D. Ownership, Capital Flow & Derivatives** | 8 | 5d/10d daily main/super/small order flow (**Sina MoneyFlow auto-failover**), stock margin, shareholder count, top 10 & institutional holdings, Dragon-Tiger & desk details, block trades (with pre-split notes), convertible bonds |
+| **E. Official Filings, Management Q&A & Events** | 4 | Exchange filings, **semantically split** management Q&A transcripts (up to 2,000 chars), corporate events & earnings calendar, **template-deduplicated** stock news |
+| **F. Market Liquidity, Style, Futures & Macro** | 12 | Global benchmarks, FTSE A50 & USD/CNH, market turnover & breadth (**Tencent + CLS failover**), shortline emotion & yesterday limit-up return (**`BK0815` + CLS failover**), **full ~496-board multi-sector industry flow** (**CLS + Sina failover**), concept flow (**CLS failover**), size-style spread (**Tencent primary**), `IF/IH/IC/IM` futures basis, total A-share margin leverage, global macro (`Gold/WTI/Copper/SOX/DXY`), CN/US 10Y yields & PMI/CPI, relevance-filtered `cls_telegraph` |
+
+---
+
+### Core Desktop Capabilities
+
+- **Natural-Week Dossier & Full Markdown Export**: One clean card per `(stock, natural_week)` with clickable `v1 / v2 / v3` version switcher, `prior_version_audit` callout, on-demand pre-debate upstream data health check (only interrupting if both primary & backup feeds fail), persisted `debate_runs` telemetry logs, and one-click full-process `.md` export with dynamic Chinese chapter numbering and cache-hit token stats.
+- **Instant Watchlist Switching & Drag-to-Reorder**: Decoupled 3-pipeline loading with in-memory TTL caches and background prewarming; **long-press drag-and-drop** watchlist reordering persisted in SQLite (`sort_order`).
+- **Accurate Intraday & Multi-Period Charts**: Up to 30 trading days of intraday trends (1m for last 5 days, 5m further back) with auto-calibrated STAR Market (`688xxx`) share-unit VWAP, daily/weekly/monthly K-lines (`qfq/hfq/none`), MA overlays, and latest support/resistance guide lines. Multi-timezone top-bar indices (`Asia/Shanghai`, `Asia/Hong_Kong`, `America/New_York`).
+- **Portfolio Ledger & Cost Transparency**: Supports 4-decimal cost basis precision, customizable brokerage fees, selective trade/debate cleanup checkboxes when removing a stock, and top-bar token + discounted-cache cost tracking.
+- **100% Local-First**: Runs via `FastAPI + PyWebView`; all watchlist items, trades, predictions, memories, logs, and API keys stay strictly inside local `data/app.db`.
 
 For architecture details, see [docs/architecture.md](docs/architecture.md).
 
@@ -140,16 +91,14 @@ For architecture details, see [docs/architecture.md](docs/architecture.md).
 python -m venv .venv
 .\.venv\Scripts\pip install -r requirements.txt
 
-# 2. Launch the desktop app (or run 启动大A下周关灯吗.bat)
+# 2. Launch the desktop app (or double-click 启动大A下周关灯吗.bat)
 .\.venv\Scripts\python run_desktop.py
 ```
 
-On first launch, open Settings in the top-right corner to configure the three service roles (connectivity is verified automatically on save):
-- **Reasoning & Verdict**: Gemini (optional proxy and Google Search) or any OpenAI-compatible reasoning model
-- **Data Cleaning & Fact-Checking**: DeepSeek or another OpenAI-compatible model
-- **Incremental Web Search**: Bocha, Tavily, or Serper
-
-Brokerage fee rates can be configured separately from the Settings menu.
+On first launch, open **Settings** in the top-right corner (connectivity is verified automatically on save):
+- **Reasoning & Verdict**: `Gemini` (`gemini-4-carbon` recommended, optional proxy & Google Search) or any OpenAI-compatible reasoning model
+- **Data Cleaning & Midweek Fast Check**: Defaults to `Gemini` (`gemini-4-neon`, auto-synced with the Gemini API key above; `DeepSeek` and OpenAI-compatible options remain available)
+- **Incremental Web Search**: `Bocha`, `Tavily`, or `Serper`
 
 ### Running Tests
 
@@ -167,127 +116,79 @@ Brokerage fee rates can be configured separately from the Settings menu.
 
 ## 中文
 
-一款运行在本地的 A 股周度行情推演与交易逻辑记录桌面工具。
+一款运行在本地的 **A 股自然周行情推演、多智能体对抗辩论与个人交易逻辑留档** 桌面工具。
 
 ### 设计理念
 
-本项目并非用于替代人工做买卖决策，核心目的是：**以高纯度的官方一手数据为底座，由能力最强的推理模型带队，协调低成本模型与增量搜索引擎分工协作，通过多 Agent 多空对抗辩论与中立事实核查，帮助用户在交易前梳理、记录并留存自己的交易逻辑，并在行情走完后进行客观复盘。**
+本项目并非用于替代人工做买卖决策，核心目的是：**以 45 项官方一手数据（内置多源自动容灾）为无损底座，由统一 Gemini 模型栈通过共享前缀缓存驱动多空对抗辩论与中立事实审计，并以「一票一周一本卷宗（`v1 → v2 → v3…`）」组织周度推演、周中快检与周末全轨迹复盘，帮助投资者在交易前厘清逻辑、在盘中理性修正、在周末诚实复盘。**
 
-传统单模型问答容易受提问倾向影响，也容易被互联网二手自媒体文章误导。本系统通过四项机制约束分析过程：
+系统通过五项工程机制保障分析质量与使用体验：
 
-1. **45 源官方一手数据优先 + 抗噪增量检索**
-   - 在调用任何大模型之前，后端先并发直连采集 **45 项免费官方一手信源**（33 项个股专属 + 12 项全市场共享，外加本地量化计算），覆盖行情、周/日量价波幅、历史估值分位、同行对比、盈利预测修正、财报与资产负债表排雷、管理层调研问答原文、席位/股东/可转债与大盘风格/期指基差/宏观利率。
-   - 联网搜索严格定位为**“纯增量补盲”**而非主信源：第 1 轮仅执行 **4 维增量检索**（突发中标订单与涨价、反共识社区/竞品负面、深/上交所互动易最新董秘回复、近 7 天行业政策与产业链动态），去掉已被官方数据覆盖且噪声最大的泛搜；裁判一审后再按其提炼的精准检索词执行 **2 次争议追证**（共 `4+2=6` 次）。所有网页结果均经过标的硬相关性过滤与去重；当已配置博查/Tavily/Serper 时，第 1 轮自动关闭 Gemini 重复的 Google Search，避免双重搜索绕过过滤。
-   - **信源优先级铁律**：一旦联网二手文章中的财务、资金或估值数字与 45 源官方一手数据冲突，一律以官方一手数据为准。
-2. **分级协作与中立争议事实核查**
-   - **数据清洗与事实核查（低成本模型，如 DeepSeek）**：将 45 源一手证据与增量线索清洗压缩为中立《事实资料包》（精选 16~24 条核心事实）；在第 1 轮与第 2 轮之间新增独立的 **中立争议事实核查员**，逐条对照一手数据与追加检索对裁判提炼的争议焦点做客观核验（标注 `支持 / 部分成立 / 缺乏证据 / 证伪`），不站队、不预测涨跌，防止二轮辩论各说各话。
-   - **深度推理与对抗裁决（旗舰推理模型，如 Gemini）**：分别担任 **多方研究员、空方风控官、独立裁判** 进行两轮对抗。裁判首轮不提前站队，仅归纳争议、提出质证问题与精准追查词；二轮交叉反驳后再结合近 52 周历史周涨跌幅分位（`P10/P50/P90`）与推算周自然波幅（ATR）校准预期区间，给出明确终审结论。
-3. **持仓盲测隔离**
-   - 辩论与终审阶段不向模型提供用户的持仓数量与成本价，避免盈亏立场干扰客观判断。客观结论锁定后，再由独立的仓位模块结合真实持仓生成应对预案。
-4. **交易逻辑留档、全流程导出与复盘闭环**
-   - 每次推演均持久化保存关注焦点、45 源原始证据、清洗资料包、两轮论点与反驳、中立核查结论、预期区间、支撑/压力位、证伪条件与完整执行日志，支持**一键导出全过程 Markdown 文档**至本地。
-   - 交易周内支持巡检与深度修订（修订生成新版本 `v2` 并完整保留原判 `v1`）；周末基于真实行情自动核算方向与区间命中率，将复盘结论沉淀为可复用的经验记忆。
-
----
-
-### 45 项官方一手信源明细
-
-全部 45 项信源均通过免费公开接口（腾讯行情、东方财富数据中心 / F10 / Push2、新浪行情）并发直连及本地确定性计算获取（直连不走代理，无需额外行情 API Key）。其中 12 项全市场共享信源内置本地 SQLite 10 分钟缓存，跨自选股复用以降低延迟。
-
-#### 一、行情、技术指标与多周期结构（5 源）
-
-| 信源标识 | 维度 | 核心内容 |
-| :--- | :--- | :--- |
-| `tencent_quote` | 实时盘口 | 最新价、涨跌幅、换手率、成交额、PE(TTM)、PB、流通市值 |
-| `tencent_kline` | 历史日 K | 近 260 个交易日前复权（`qfq`）日线 OHLCV |
-| `technicals` | 日线技术指标（本地） | MA5/10/20/60/120 排列、MACD、RSI(6/14)、KDJ、BOLL、ATR(14)、5/20/60 日涨跌与 60 日回撤 |
-| `chip_distribution` | 筹码分布（本地 CYQ） | 估算获利盘比例、市场平均成本、现价偏离度、90% 筹码区间与集中度 |
-| `weekly_structure` | 周线与波动统计（本地） | ISO 周线 MA5/10/20 与周 MACD、近 52 周涨跌幅 `P10/P50/P90` 分位与周胜率、日 ATR(14) 推算周自然波幅、近 5 日量能处近一年分位 |
-
-#### 二、估值分位、同行对比与卖方预期（5 源）
-
-| 信源标识 | 维度 | 核心内容 |
-| :--- | :--- | :--- |
-| `em_valuation_hist` | 历史估值分位 | 近 500 个交易日（约 2 年）日频 `PE_TTM`、`PB_MRQ`、`PS_TTM` 精确百分位、区间极值与中位数 |
-| `em_peer_compare` | 同行对比与超额收益 | 行业估值中值/均值（PE/PB/PS/PEG）、主要可比同行估值、近 1/3/6 月相对沪深 300 超额收益 |
-| `em_org_consensus` | 机构覆盖与调研频次 | 二级行业归属、近期机构调研时间/方式/接待家数、卖方评级覆盖统计与一致 EPS |
-| `em_profit_revision` | 盈利预测修正动量 | 当月与上月一致预期 EPS 对比（量化识别卖方近期上调/下调动量）+ 未来 3 年营收、归母净利与 ROE 预测 |
-| `em_broker_reports` | 卖方研报摘要与目标价 | 最新 3 篇券商研报的机构名、评级、目标价与核心正文摘要 |
-
-#### 三、基本面、业务构成与排雷指标（11 源）
-
-| 信源标识 | 维度 | 核心内容 |
-| :--- | :--- | :--- |
-| `em_stock_info` | 基本面概况 | 所属行业、地域、ROE、毛利率、净利率、营收与净利润同比 |
-| `em_financials` | 多期核心财报 | 近 4 期营收/归母净利/扣非净利同比、单季同比与环比、经营性现金流与净现比、资产负债率、应收周转天数 |
-| `em_balance_sheet` | 资产负债表风控 | 货币资金、应收账款、存货、合同负债/预收款、商誉及占净资产比、短期借款与同比，对高应收增速/高商誉自动标红预警 |
-| `em_main_business` | 主营业务构成 | 分产品/分行业营收金额、营收占比与分项毛利率 |
-| `earnings_forecast` | 业绩预告 | 官方披露的业绩预告类型、变动区间与原因摘要 |
-| `em_core_themes` | 官方核心题材 | 核心归属概念板块及官方入选要点说明 |
-| `em_dividend` | 分红送转记录 | 近期分红方案、除权除息日、实施进度与股息率 |
-| `em_lockup` | 限售解禁排期 | 未来 90 天限售解禁日期、解禁股数、占总股本比例与股份类型 |
-| `em_pledge` | 股权质押 | 中登周度全市场质押比例与质押笔数（≥30% 自动预警） |
-| `em_insider_trades` | 高管增减持明细 | 董监高变动日期、人员、变动股数、成交均价、金额与原因 |
-| `em_major_holder_plan` | 大股东增减持计划 | 近一年 5% 以上重要股东增减持公告记录与变动比例 |
-
-#### 四、筹码结构、资金流向、席位与衍生品（8 源）
-
-| 信源标识 | 维度 | 核心内容 |
-| :--- | :--- | :--- |
-| `em_fund_flow` | 个股主力资金流 | 近 5/10 日主力净流入汇总 + 近 5 个交易日逐日主力/超大单/小单净额明细 |
-| `em_margin` | 个股融资融券 | 最新融资余额、当日融资净买入、融券余额及近 6 个交易日融资余额变化 |
-| `em_holder_num` | 官方股东户数 | 近 3~4 期股东户数、较上期变动率与户均持股 |
-| `em_top_holders_inst` | 十大流通股东与机构持仓 | 公募基金/外资等机构持股家数与占流通股比，以及前十大流通股东新进/增减持动向 |
-| `em_dragon_tiger` | 龙虎榜摘要 | 近 45 日上榜日期、上榜原因、涨跌幅与龙虎榜净买额 |
-| `em_lhb_desks` | 龙虎榜前五席位 | 买卖前五营业部明细，单独汇总“机构专用”与沪深股通席位买卖净额 |
-| `em_block_trades` | 大宗交易 | 近期成交价、折溢价率、成交额及买卖方营业部 |
-| `em_convertible_bond` | 可转债联动博弈 | 若标的含存续可转债，提取转债代码、转股价值、溢价率、规模及强赎/回售触发价（无转债静默跳过） |
-
-#### 五、官方公告、管理层调研原文与事件日历（4 源）
-
-| 信源标识 | 维度 | 核心内容 |
-| :--- | :--- | :--- |
-| `em_announcements` | 公司公告 | 最新 12 条交易所正式公告标题，自动标记减持/问询/诉讼/担保等风险词 |
-| `em_survey_qa` | 管理层调研问答纪要 | 业绩说明会与机构调研完整问答原文，剔除客套话提炼高密度核心回复 |
-| `em_major_events` | 大事提醒与财报排期 | 临近股东大会、增发等公司事件日历 + 最新财报预约/实际披露日期 |
-| `em_stock_news` | 个股资讯 | 近期标的直属财经新闻与摘要 |
-
-#### 六、全市场流动性、风格、期指基差与宏观（12 源，本地缓存共享）
-
-| 信源标识 | 维度 | 核心内容 |
-| :--- | :--- | :--- |
-| `benchmarks` | 全球基准指数 | 上证、深证、创业板、沪深 300、科创 50、恒生、恒生科技、道指、纳指 |
-| `a50_and_fx` | 夜盘与汇率 | 富时中国 A50 期货与离岸人民币（USD/CNH） |
-| `market_breadth` | 两市成交额与广度 | 沪深两市总成交额、创业板成交额及全市场上涨/下跌/平盘家数与上涨占比 |
-| `shortline_emotion` | 短线情绪生态 | 涨停家数、炸板率、跌停家数、最高连板高度、昨日涨停股今日平均涨幅与主线方向 |
-| `board_fund_flow` | 行业资金流与本股行业排名 | 双向拉取真实主力净流入前五与净流出前五行业，并自动匹配标的自属行业排名与 1/5 日表现 |
-| `concept_fund_flow` | 热门概念题材资金流 | 概念板块主力净流入前五与净流出前四（过滤干扰标签） |
-| `style_indices` | 大小盘风格分化 | 上证 50 / 沪深 300 / 中证 500 / 中证 1000 / 国证 2000 / 北证 50 涨跌及风格差 |
-| `index_futures_basis` | 股指期货升贴水基差 | `IF / IH / IC / IM` 主力连续合约相对对应现货指数的基差点数与升贴水率 |
-| `market_margin_total` | 全市场两融杠杆水位 | 沪深两市融资总余额、占流通市值比及近 1/3/5/10 日两市融资净买入额 |
-| `global_macro` | 全球商品与科技风向标 | 纽约黄金、WTI 原油、伦铜、费城半导体指数（`SOX`）、美元指数（`DXY`） |
-| `macro_rates_pmi` | 宏观利率与实体景气 | 中债 10Y / 美债 10Y 收益率、中美利差（bp）、中国官方制造业/非制造业 PMI 与 CPI 同比 |
-| `cls_telegraph` | 7x24 市场电报 | A 股与全球宏观实时快讯 |
+1. **45 源官方一手数据 + 7 模块多源自动容灾**
+   - 在调用任何大模型前，后端并发直连采集 **45 项免费官方一手信源**（33 项个股专属 + 12 项全市场共享，直连不走代理，无需额外行情 Key）。
+   - **上游维护零中断容灾**：当东方财富 `push2` 行情集群夜间维护（如返回 `HTTP 502`）时，受影响的 7 个模块会在毫秒级自动切换至 **腾讯行情（`qt.gtimg.cn`）+ 财联社（`x-quote.cls.cn`）+ 新浪资金流（`vip.stock.finance.sina.com.cn`）+ 东财 F10（`emweb`）** 兜底，依然保持 **45/45** 完整数据包；每次启动推演前实时执行一次接口健康检查，仅在主备源均不可用时弹出简洁状态确认窗。
+   - **深度数据清洗与金融风控规则**：
+     - 资产负债表接入东财 F10 `zcfzbAjaxNew`，补齐新会计准则 **合同负债（预收账款）与短期借款同比**，直接与存货配对验证“订单备货 vs 滞销积压”；
+     - 行业资金流拉取全量 5 页（约 496 个板块），结合 F10 `ssbk` 官方 `BK` 代码精确匹配 **2~4 个细分对照板块**（根治“航运错配港口”与缺失“国防军工/军工电子Ⅱ”横向对照问题）；
+     - 自动比对 `em_dividend` 送转除权日，对除权日前的研报目标价、大宗交易价、高管增减持价自动附注 `[除权前未复权价，折算现口径≈…]`；
+     - 管理层调研问答（`em_survey_qa`）按完整问答块语义切分（上限 2,000 字不断句）；自动折叠同质化 ETF 模板新闻与多站转载公告，并对财联社电报执行个股/宏观相关性降噪过滤。
+2. **无损结构化卷宗 + 真正跨阶段前缀缓存 + 统一 Gemini 模型栈**
+   - **结构化数据 0 压缩丢失**：行情、日/周技术指标（含完整 `KDJ`）、CYQ 筹码、逐日主力/超大单/小单资金流、两融、财报、资产负债表、估值分位、同行对比、盈利修正、席位股东、大盘风格与期指基差全部由确定性 Python 无损拼装，彻底杜绝 LLM 摘要丢数据导致的“裁判误杀真实一手数据”。
+   - **统一 Gemini 分级协作（保留 DeepSeek / OpenAI 兼容备选）**：
+     - **非结构化文本清洗与周中快检（默认 `Gemini 4 Neon`）**：仅消化公告、研报、调研问答、新闻与网文，输出要点、缺口与**金融数量级异常预警**（`anomaly_warnings`）；周中 3 秒快检输出 `NORMAL / WARNING / BLACK_SWAN` 及明确的 `recommend_revision`（是否建议更新推演）。设置页选择 Gemini 时自动同步填入与上方一致的 API Key。
+     - **对抗辩论、中立争议审计与终审（默认 `Gemini 4 Carbon`）**：承担多方、空方、裁判与**升级后的中立争议事实审计核查员**，全链路共 7 个盲审阶段 + 解耦持仓预案 + 周末复盘。
+   - **真正跨 7 轮命中的隐式前缀缓存（Prefix Caching）**：全部 7 个盲审节点共享从第 1 个 Token 起 **100% 字节一致的 `systemInstruction`**（安全规则 + 时间锚点 + 无损官方结构化总表 + 关键公告/研报/调研原文 + 清洗摘要），既根治上下游信息不对称，又自动触发前缀缓存降本提速；系统精确采集 `usageMetadata.cachedContentTokenCount`，在顶部费用条与导出报告中展示缓存命中量与折后预估费用。
+3. **抗噪 4+2 增量联网检索与 0 命中防冒充门控**
+   - 外部联网检索（博查 / Tavily / Serper）定位为纯增量补盲：首轮 **4 维简洁查询**（0 命中自动触发 2 次放宽降级检索）+ 裁判一审后 **2 次定向追证**，自动剔除与已收录公司公告重合的多站转载，并在运行日志中记录每条 Query 的召回明细。
+   - **代码层 + 渲染层双重门控**：外部网页收录为 0 时强制清空 `search_highlights`，严禁模型把内置 `F/N/W` 证据包装成联网检索成果。
+4. **严格持仓盲测隔离**
+   - 两轮辩论、争议审计与终审裁决全程屏蔽用户持仓股数与成本价；客观评级与关键位锁定后，再由阶段 B 结合真实持仓与 4 位小数成本价生成个性化操作预案。
+5. **自然周卷宗（`v1 → v2 → v3…` 自动版本链）与周末单次全轨迹复盘**
+   - **自然周交易日历（周一～周五）**：周五 15:00 后至周一 09:30 前锁定即将开盘的整周 5 个交易日（彻底修复周一凌晨跳周 Bug）；周一收盘后至周五 15:00 前（含周四晚与周五开盘前）锚定**本周剩余交易日（截止本周五）**，并按 $\sqrt{\text{剩余天数}/5}$ 缩放预期波幅、聚焦次日操作。
+   - **同周重跑自动串成版本链**：同一只股票在同一自然周内随时可以重跑完整推演，系统自动归并进同一张卷宗卡记为 `v2`、`v3`（完好保留 `v1`），自动带入本周前序版本锚点与快检记录，裁判终审输出 **《较本周前序版本逻辑审计》**，告别“该点深度修正还是重新推演”的纠结。
+   - **一周仅复盘 1 次（全轨迹审计）**：周末复盘针对同一自然周卷宗只保留 1 份统一报告，一次性对照 `v1 → v2 → v3` 整条轨迹与本周真实 K 线，既考核 `v1` 初判准度，也专门点评周中每次重跑究竟是“及时纠偏”还是“被噪音洗下车”，提炼 1~3 条经验沉淀至 `stock_memories`（`[MEM*]`）供下周自动注入。
 
 ---
 
-### 核心功能
+### 各环节模型分工总览（默认统一 Gemini 栈）
 
-- **两轮三角色推演、事实核查与全流程 Markdown 导出**
-  - 结构化输出评级、置信度、经 52 周波动校准的预期区间、支撑/压力位、核心证伪条件、编号论点与论据、中立争议核查表及独立持仓预案。
-  - 支持在推演详情页右上角一键导出本地 `.md` 文档，完整留存从 45 源原始资料包、清洗事实表、两轮辩论、争议核查、复盘记录到执行日志与 Token 消耗的全部过程。
-  - 每次推演的过程日志与异常栈均持久化保存至本地数据库（`debate_runs`），内置 API 重试与 SSE 流式保活机制。
-- **分时、K 线图表与跨时区指数刷新**
-  - 支持最高 30 个交易日的分时走势（近 5 日为 1 分钟精度，更早区间为 5 分钟精度），A 股交易时段自动更新盘口与分时；支持日/周/月 K 线及复权切换与均线叠加，自动标注最新推演的压力位与支撑位参考线。
-  - 顶部全球指数栏按 A 股（`Asia/Shanghai`）、港股（`Asia/Hong_Kong`）、美股（`America/New_York`，自动适配夏令时/冬令时）各自开盘时段独立自动刷新。
-- **自选股、持仓账本与费用透明**
-  - 启动时若已有自选股则自动选中首个标的并加载右侧面板；支持股票联想搜索、交易流水记录（买入、卖出、期初、现金分红、送转）与自定义交易费率，自动核算成本与盈亏。
-  - 将标的移出自选时保留其历史交易流水与推演档案，重新加入后自动恢复。
-  - 内置模型调用 Token 与预估费用统计（区分最近一次推演与历史累计），实时掌握 API 消耗。
-- **本地运行与数据隔离**
-  - 基于 `FastAPI + PyWebView` 在本地独立窗口运行，所有自选股、流水、推演记录及 API Key 仅存储在本地 `data/app.db`，不经过任何第三方中转服务。
+| 环节 | 代码模块 / 阶段 | 默认引擎 / 模型 | 核心职责 |
+| :--- | :--- | :--- | :--- |
+| 1. 一手数据采集 | `market_intel.py` | 纯 Python（45 源 + 多源容灾） | 并发直连采集、F10 合同负债、全量多维板块对照、除权前折算标注、语义问答切分与资讯/电报降噪 |
+| 2. 增量联网检索 | 首轮 4 维（+降级）& 二轮 2 维 | 博查 / Tavily / Serper | 补盲突发催化/负面/互动易/政策与裁判追证，自动过滤多站转载公告 |
+| 3. 无损共享前缀 | `build_shared_system_prompt` | 纯 Python | 拼装 7 轮字节一致的 `systemInstruction`（0 压缩丢失 + 自动命中隐式前缀缓存） |
+| 4. 非结构化清洗 | `fact_sheet` | `gemini-4-neon` *(可配)* | 仅提炼公告/研报/调研问答/新闻要点，并输出数量级异常预警 `anomaly_warnings` |
+| 5. 对抗辩论与审计 | `bull_r1/r2`、`bear_r1/r2`、`judge_r1/r2`、`dispute_fact_check` | `gemini-4-carbon` *(可配)* | 两轮多空盲测辩论、中立争议事实审计、波幅缩放校准终审与前序版本逻辑审计 |
+| 6. 持仓应对预案 | `position_advice` | `gemini-4-carbon` | 解耦解锁真实持仓与 4 位小数成本，生成次日及本周剩余交易日风控预案 |
+| 7. 周中快检 | `run_midweek_light_check` | `gemini-4-neon` | 3 秒核对最新价、公告与降噪快讯，返回风险等级及是否建议更新推演 |
+| 8. 周末统一复盘 | `run_weekly_review` | `gemini-4-carbon` | 一票一周单次全轨迹复盘，沉淀高复用经验入库供下周推演自动引用 |
 
-详细技术架构与数据接口设计见 [docs/architecture.md](docs/architecture.md)。
+---
+
+### 45 项官方一手信源与自动容灾一览
+
+全部 45 项信源均由免费公开接口（腾讯行情、东方财富数据中心 / F10 / Push2、新浪行情、财联社）与本地确定性计算获取（直连不走代理，无需行情 API Key）；12 项全市场共享信源内置本地 SQLite 10 分钟缓存。
+
+| 分类 | 数量 | 核心覆盖与容灾机制 |
+| :--- | :---: | :--- |
+| **一、行情、技术与周线结构** | 5 源 | 实时盘口、260 日前复权 K 线、MA/MACD/RSI/KDJ/BOLL/ATR、本地 CYQ 筹码分布、ISO 周线结构与近 52 周 `P10/P50/P90` 涨跌幅分位 |
+| **二、估值分位与卖方预期** | 5 源 | 近 500 交易日 `PE/PB/PS` 精确分位、同行估值与 1/3/6 月相对沪深 300 超额、去重机构调研与一致 EPS、EPS 修正动量、卖方研报摘要（自动附除权前标注） |
+| **三、基本面与财报排雷** | 11 源 | 个股概况（东财 F10 自动兜底）、近 4 期财报与现金流、**资产负债表（F10 补齐合同负债与短期借款同比）**、主营构成、业绩预告、核心题材、分红送转、90 天解禁、质押、高管增减持、5%+ 大股东减持计划 |
+| **四、筹码、资金流与席位** | 8 源 | 近 5/10 日逐日主力/超大单/小单资金流（**新浪资金流自动容灾**）、个股两融、股东户数、十大流通股东与机构持仓、龙虎榜及前五营业部/机构席位、大宗交易（含除权标注）、可转债联动 |
+| **五、公告、调研原文与事件** | 4 源 | 交易所公告风险标红、**按完整问答语义切分**的管理层调研纪要（2,000 字）、大事提醒与财报排期、**模板去重后**的个股直属资讯 |
+| **六、全市场流动性与宏观** | 12 源 | 全球基准指数、富时 A50/汇率、两市成交额与涨跌广度（**腾讯+财联社容灾**）、短线涨停与昨日涨停表现（**`BK0815`+财联社容灾**）、**全量 ~496 行业板块多维对照资金流**（**财联社+新浪容灾**）、概念资金流（**财联社容灾**）、大小盘风格差（**腾讯主源**）、`IF/IH/IC/IM` 期指基差、全市场两融水位、全球商品/SOX/DXY、中美 10Y 利差与 PMI/CPI、相关性降噪财联社电报 |
+
+---
+
+### 核心桌面端体验
+
+- **自然周卷宗与全流程 Markdown 导出**：每只自选股每个自然周收拢为 1 张干净卷宗卡，报告内支持 `v1 / v2 / v3` 顶部一键切换、展示《较本周前序版本逻辑审计》与缺失数据源预警条；一键导出带动态顺序章节号、完整证据链、日志与缓存命中统计的本地 `.md` 报告。
+- **丝滑自选切换与长按拖拽排序**：三管线异步解耦加载 + 内存 TTL 缓存 + 后台预热实现切股零卡顿；支持**鼠标长按自由拖拽排序**并持久化至 SQLite（`sort_order`）。
+- **精准分时与 K 线图表**：支持最高 30 日分时（近 5 日 1 分钟精度，更早 5 分钟精度），自动校准科创板（`688xxx`）按股计价的分时均价线（VWAP）；支持日/周/月 K 线及复权切换、均线与最新支撑/压力参考线叠加；顶部多时区指数栏按 A 股/港股/美股各自交易时段独立刷新。
+- **持仓账本与费用透明**：成本价保留 4 位小数精度，支持买卖/期初/分红/送转流水与自定义券商费率；移出自选时可自由勾选是否同步清理历史流水或推演档案；顶部费用条实时统计推理、清理、搜索及前缀缓存折后成本。
+- **100% 本地运行与隐私隔离**：基于 `FastAPI + PyWebView` 本地桌面窗口运行，自选股、交易流水、推演卷宗、复盘记忆与 API Key 全部仅存本地 `data/app.db`。
+
+详细架构与接口说明见 [docs/architecture.md](docs/architecture.md)。
 
 ### 快速启动（Windows）
 
@@ -296,16 +197,16 @@ Brokerage fee rates can be configured separately from the Settings menu.
 python -m venv .venv
 .\.venv\Scripts\pip install -r requirements.txt
 
-# 2. 启动桌面客户端（或直接运行根目录的 启动大A下周关灯吗.bat）
+# 2. 启动桌面客户端（或直接双击根目录 启动大A下周关灯吗.bat）
 .\.venv\Scripts\python run_desktop.py
 ```
 
-首次启动后，在右上角设置中配置以下三类服务（保存时自动校验连通性）：
-- **推理与评估**：Gemini（可选独立代理与 Google Search）或其他 OpenAI 兼容推理模型
-- **数据清理与核查**：DeepSeek 或其他 OpenAI 兼容模型
-- **增量搜索资料**：博查（Bocha）、Tavily 或 Serper
+首次启动后，点击右上角设置配置以下三类服务（保存时自动校验连通性）：
+- **推理与评估**：推荐 `Gemini`（默认 `gemini-4-carbon`，可选代理与 Google Search），亦支持其他 OpenAI 兼容推理模型
+- **数据清理与快检**：默认 `Gemini`（`gemini-4-neon`，与上方同为 Gemini 时自动填入相同 API Key），同时完整保留 `DeepSeek` 及其他 OpenAI 兼容模型选项
+- **增量搜索资料**：`博查（Bocha）`、`Tavily` 或 `Serper`
 
-交易费率可在设置菜单中按实际券商标准独立配置。
+交易费率可在设置菜单右上角独立配置。
 
 ### 运行测试
 
