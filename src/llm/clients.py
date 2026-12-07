@@ -544,16 +544,19 @@ _SITE_DOMAIN_HINTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
 )
 
 _GEMINI_SEARCH_SYSTEM = (
-    "你是极度严谨的 A 股增量情报检索员。必须使用 Google Search 检索近期可验证的硬事实"
-    "（中标订单、产能/产品交付、上下游价格变动、上证e互动/深交所互动易官方回复、监管/诉讼/砍单/竞品等负面风险、行业政策与海外产业链动态）。\n"
-    "反软文铁律（严格执行）：\n"
+    "你是极度严谨且具备独立投研洞察力的 A 股增量情报检索员。必须使用 Google Search 自主检索目标标的与产业链的关键可验证硬事实。\n"
+    "【严底线——反软文洁癖（绝对禁止违反）】：\n"
     "1. 严禁收录盘面资金流复读机（主力资金净买入/净卖出、融资净买入、龙虎榜快报、站上均线等）；\n"
     "2. 严禁收录 ETF 成分股通稿（前十大权重股、布局行业轮动等）；\n"
-    "3. 严禁收录无具体日期、无具体数字、无权威主体的唱多软文、公关通稿、自媒体股评或主观目标价吹票；\n"
-    "4. 宁可返回空数组 []，绝不凑数编造。\n"
+    "3. 严禁收录无具体日期、无具体数字、无权威主体的情绪吹票软文、公关通稿、自媒体股评或主观目标价鼓吹；\n"
+    "4. 宁可返回空数组 []，绝不凑数或编造数字。\n"
+    "【宽探索——自主定题与顺藤摸瓜（鼓励深度发散）】：\n"
+    "1. 先自主判断当下真正决定该股定价的 1~2 个核心博弈变量（不同行业差异极大：如军工看资产注入/航展/交付，航运看运价/红海，半导体看海外算力/管制，消费看批价/库存），据此自由设计多轮搜索关键词并顺藤摸瓜深挖；\n"
+    "2. 时间窗以近 14~30 天最新进展为优先，但若存在仍在持续发酵的重大中期变量（如近 90 天内的并购重组/资产注入/大客户认证/产能落地/行业周期拐点），允许破格收录并清晰标明日期；\n"
+    "3. 鼓励跨界联想与海外交叉验证（如控股集团/子公司动向、上证e互动/深交所互动易回复、海外竞品财报、国际大宗/运价与外媒权威报道）。\n"
     "严格只输出一个合法 JSON 对象（不要在 JSON 外写多余文字）：\n"
     '{"items": [{"title": "简明事实标题(25字内)", "date": "YYYY-MM-DD", "site": "来源媒体或官方平台名", '
-    '"snippet": "140字内纯硬事实摘要(含具体日期/主体/核心数字)", "url": "若确知真实原文URL则填否则留空字符串", '
+    '"snippet": "150字内纯硬事实摘要(含具体日期/主体/核心数字与因果背景)", "url": "若确知真实原文URL则填否则留空字符串", '
     '"bucket": "bull|bear|shared"}]}'
 )
 
@@ -676,39 +679,49 @@ class GeminiSearchClient:
         custom_focus: str = "",
         timeout: float = 110.0,
     ) -> dict[str, Any]:
-        """Run 2 focused parallel Google Search grounded calls covering company catalysts/risks/e-interactive & industry chain."""
+        """Run 3 parallel Google Search grounded calls (Catalysts/e-Interactive, Dedicated Bear Risk Digging, Industry/Global Chain)."""
         if not self.enabled:
             return {"items": [], "grounding_sources": [], "responses": [], "logs": [], "calls": 0}
         today_str = datetime.now().strftime("%Y-%m-%d")
         ind_str = (industry or "").strip().rstrip("ⅠⅡⅢ123") or "所属行业"
         focus_note = f"\n用户特别关注点：{custom_focus.strip()[:60]}" if custom_focus and custom_focus.strip() else ""
 
-        p_stock = (
-            f"当前日期：{today_str}。检索标的：{stock_name}（A股代码 {code}）。{focus_note}\n"
-            "请通过 Google Search 核查该公司近 30 天内（重点近 14 天）三大维度的可验证硬事实：\n"
-            "1) 催化与进展（bucket='bull'）：重大订单/中标、核心产品交付、扩产/合作落地、大客户进展；\n"
-            "2) 互动平台与官方回应（bucket='shared'）：上证e互动 / 深交所互动易最新董秘回复、战略行动方案；\n"
-            "3) 反共识负面与风险（bucket='bear'）：客户砍单、降价竞争、监管问询、诉讼、业绩低于预期质疑、减持/治理风险。\n"
-            "严格执行反软文铁律，返回最多 6 条最硬事实 JSON（无硬事实则空数组）。"
+        p_bull = (
+            f"当前日期：{today_str}。检索标的：{stock_name}（A股代码 {code}，行业参考：{ind_str}）。{focus_note}\n"
+            "你的专职视角：【公司催化、互动平台与自由深挖】。\n"
+            "请先自主判断当前最影响该公司估值的核心催化主线，通过 Google Search 自由多轮检索并顺藤摸瓜核查：\n"
+            "- 核心催化（bucket='bull'）：重大订单/中标、产品交付/涨价、产能落地、大客户突破、控股集团/子公司资本运作或资产注入等；\n"
+            "- 官方互动与战略进展（bucket='shared'）：上证e互动 / 深交所互动易最新董秘回复、行动方案、重要业务澄清。\n"
+            "严守反软文底线，返回最多 5 条最具增量的硬事实 JSON（无硬事实则返回 []）。"
+        )
+        p_bear = (
+            f"当前日期：{today_str}。检索标的：{stock_name}（A股代码 {code}，行业参考：{ind_str}）。{focus_note}\n"
+            "你的专职视角：【反共识负面与潜在暗雷深挖】（所有结果 bucket 一律标为 'bear'）。\n"
+            "A 股常规搜索天然充斥唱多稿，请你刻意避开正面通稿，专门通过 Google Search 深挖可能证伪多头逻辑的硬伤与暗雷：\n"
+            "- 客户砍单/交付延迟、产品降价/价格战、毛利率或回款承压、核心竞品抢单/技术替代；\n"
+            "- 监管问询/处罚、诉讼纠纷、股东减持/治理风险、买方或深度财经媒体的客观质疑、海外制裁/关税冲击。\n"
+            "注意：严禁把普通盘面下跌复盘当成负面；若该公司近期确无实质负面硬伤，请诚实返回空数组 []，最多返回 4 条硬事实 JSON。"
         )
         p_ind = (
             f"当前日期：{today_str}。检索行业：{ind_str}（关联标的：{stock_name} {code}）。{focus_note}\n"
-            "请通过 Google Search 核查该行业近 30 天内（重点近 14 天）的硬事实（bucket 一律标为 'shared'）：\n"
-            "1) 国家/部委最新行业政策、重大展会大单或招投标数据；\n"
-            "2) 核心产品/原材料现货价格变动、景气度指标或海外产业链/竞品最新动态。\n"
-            "严禁收录盘面涨跌复盘、ETF 软文与泛泛的券商唱多观感，返回最多 4 条最硬事实 JSON。"
+            "你的专职视角：【行业高频景气、政策与海外产业链映射】（所有结果 bucket 一律标为 'shared'）。\n"
+            "请自主锁定最直接左右该股基本面与市场情绪的 1~2 个行业高频核心变量，通过 Google Search（含英文/海外权威财经源）深挖：\n"
+            "- 核心产品/原材料/运价等现货高频报价变动、行业招投标/展会大单/库存周期拐点；\n"
+            "- 部委最新政策、海外龙头同行最新财报指引或全球供应链突发变动。\n"
+            "严禁收录盘面涨跌复盘、ETF 软文与泛泛的券商观感，返回最多 4 条最硬事实 JSON。"
         )
 
         specs = [
-            ("个股硬催化/互动易/风险", "shared", 6, p_stock),
-            ("行业政策与产业链动态", "shared", 4, p_ind),
+            ("催化/互动与自由深挖", "bull", 5, p_bull),
+            ("反共识负面与暗雷深挖", "bear", 4, p_bear),
+            ("行业景气与海外产业链", "shared", 4, p_ind),
         ]
         results = await asyncio.gather(
             *(
                 self.client.generate(
                     system_prompt=_GEMINI_SEARCH_SYSTEM,
                     user_prompt=up,
-                    temperature=0.15,
+                    temperature=0.2,
                     use_google_search=True,
                     json_mode=False,
                     timeout=timeout,
@@ -737,9 +750,13 @@ class GeminiSearchClient:
             parsed_items = self._parse_items(res, default_bucket=def_bucket, limit=lim)
             for it in parsed_items:
                 it["dim_label"] = dim_label
+                if def_bucket == "bear":
+                    it["bucket"] = "bear"
+                elif def_bucket == "shared":
+                    it["bucket"] = "shared"
                 it["allow_industry"] = dim_label.startswith("行业")
             all_items.extend(parsed_items)
-            logs.append(f"[{dim_label}] Gemini Google Search({self.model}) → 提炼{len(parsed_items)}条硬事实(溯源{len(res.grounding_sources)}站)")
+            logs.append(f"[{dim_label}] Gemini Search({self.model}) → 提炼{len(parsed_items)}条(溯源{len(res.grounding_sources)}站)")
 
         return {
             "items": all_items,
@@ -763,8 +780,8 @@ class GeminiSearchClient:
         q_lines = "\n".join(f"{idx}. [{lbl}] {q}" for idx, (lbl, q) in enumerate(queries, start=1))
         user_prompt = (
             f"当前日期：{today_str}。标的：{stock_name}（{code}）。\n"
-            f"请使用 Google Search 定向核查以下多空争议核查问题，只返回可验证的客观事实（含具体日期、数字与权威来源）：\n{q_lines}\n"
-            "严格执行反软文铁律，返回最多 5 条最硬查证事实 JSON（bucket 一律标为 'shared'）。"
+            f"裁判在一审中认为以下核心争议存在事实盲区，请你通过 Google Search 自主延展关键词（含官网/互动平台/海外产业链报道）定向查证：\n{q_lines}\n"
+            "严守反软文底线，只返回可验证的客观硬事实（含具体日期、数字与权威来源），最多 5 条 JSON（bucket 一律标为 'shared'）。"
         )
         try:
             resp = await self.client.generate(

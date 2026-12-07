@@ -1156,6 +1156,33 @@ def test_gemini_search_provider_wiring_and_anti_spam_routing() -> None:
     assert any(c["stage"] == "gemini_search_r1" for c in tracker.calls)
     assert any(c["stage"] == "gemini_search_r2" for c in tracker.calls)
 
+    # 3. On-demand Round-2 skip: when Judge R1 explicitly outputs followup_queries=[], skip R2 cleanly (0 calls!)
+    from src.debate.engine import _extract_dispute_queries
+
+    assert _extract_dispute_queries(
+        "中航机载",
+        "600372",
+        {"followup_queries": [], "key_disputes": [{"topic": "估值分位"}]},
+    ) == []
+    # Legacy fallback still works when followup_queries key is omitted
+    assert len(
+        _extract_dispute_queries("中航机载", "600372", {"key_disputes": [{"topic": "C919配套交付"}]})
+    ) == 1
+    # Verify real GeminiSearchClient.research_stock_round1 dispatches 3 parallel specialized lenses
+    gs_real = GeminiSearchClient(api_key="test-key", model="gemini-4-neon")
+    captured_prompts: list[str] = []
+
+    async def _fake_gen(system_prompt: str, user_prompt: str, **kwargs):
+        captured_prompts.append(user_prompt)
+        return LLMResponse(text='{"items": []}', provider="gemini", model="gemini-4-neon")
+
+    gs_real.client.generate = _fake_gen  # type: ignore[method-assign]
+    r1_real = asyncio.run(gs_real.research_stock_round1("中航机载", "600372", "国防军工"))
+    assert r1_real["calls"] == 3
+    assert len(captured_prompts) == 3
+    assert any("反共识负面与潜在暗雷深挖" in p for p in captured_prompts)
+    assert any("行业高频景气" in p for p in captured_prompts)
+
 
 
 

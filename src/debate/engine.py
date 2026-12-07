@@ -731,18 +731,20 @@ def _extract_dispute_queries(stock_name: str, code: str, judge_r1: dict[str, Any
             seen_q.add(q_final.lower())
             queries.append((label, q_final))
 
-    # 1. Preferred: structured concise queries authored directly by Judge R1
-    raw_fq = judge_r1.get("followup_queries")
-    if isinstance(raw_fq, list):
+    # 1. Preferred: structured concise queries authored directly by Judge R1.
+    # If Judge R1 explicitly returned an empty list `[]`, respect it (no factual blind spots -> skip R2 search!).
+    if "followup_queries" in judge_r1 and isinstance(judge_r1.get("followup_queries"), list):
+        raw_fq = judge_r1["followup_queries"]
         for q_item in raw_fq:
-            if len(queries) >= 2:
+            if len(queries) >= 3:
                 break
             q_str = str(q_item or "").strip()
             if q_str:
                 short_lbl = q_str.replace(clean_stock, "").strip()[:10] or "争议核查"
                 _add_query(f"争议核查:{short_lbl}", q_str)
+        return queries[:3]
 
-    # 2. Fallback: compact keyword extraction from key_disputes
+    # 2. Legacy fallback (only when Judge R1 omitted `followup_queries` entirely)
     if len(queries) < 2:
         disputes = judge_r1.get("key_disputes") or []
         for d in disputes:
@@ -998,7 +1000,7 @@ async def run_weekly_debate(
         if isinstance(bocha_client, GeminiSearchClient):
             await emit(
                 "bocha_search",
-                f"正在通过 Gemini Search ({bocha_client.model} · Google 降噪检索) 并行核查个股催化/互动易/负面风险与行业动态...",
+                f"正在通过 Gemini Search ({bocha_client.model} · 3 路并行 Google 降噪探索) 分别深挖个股催化/互动、反共识暗雷与行业海外链...",
                 None,
             )
         else:
@@ -1133,28 +1135,32 @@ async def run_weekly_debate(
     )
     judge_r1, _ = await _call_json_gemini(gemini_client, "judge_r1", j1_sys, j1_usr, tracker, use_google_search=False, temperature=0.25)
 
-    # Step 4.5: Round 2 targeted verification searches driven by Judge's concise queries
+    # Step 4.5: Round 2 targeted verification searches (on-demand: skipped if Judge R1 reports no factual blind spots!)
     followup_web: list[dict[str, str]] = []
     if bocha_client.enabled:
-        r2_msg = (
-            f"第 2 轮定向查证：通过 Gemini Search ({bocha_client.model}) 核实裁判争议问题..."
-            if isinstance(bocha_client, GeminiSearchClient)
-            else "第 2 轮定向查证：按裁判精准检索词追加 2 次联网核查并过滤杂讯..."
-        )
-        await emit("bocha_followup", r2_msg, None)
-        followup_web, r2_calls, r2_qlogs = await _run_round2_dispute_research(
-            bocha_client, packet["name"], code, judge_r1, seen_urls, seen_titles, industry=stock_industry, tracker=tracker
-        )
-        if r2_calls > 0:
-            tracker.add_search(calls=r2_calls, provider=search_provider_name)
-        if r2_qlogs:
-            await emit("bocha_followup", f"第 2 轮追证明细：{'；'.join(r2_qlogs)}", None)
-        if followup_web:
-            judge_r1["followup_web_sources"] = [
-                {"title": x["title"], "url": x.get("url", ""), "site": x.get("site", ""), "dim_label": x.get("dim_label", "争议核查")}
-                for x in followup_web
-                if x.get("url") or x.get("title")
-            ]
+        pending_r2_queries = _extract_dispute_queries(packet["name"], code, judge_r1)
+        if not pending_r2_queries:
+            await emit("bocha_followup", "第 2 轮定向查证：裁判判定卷宗与首轮检索已充分覆盖核心事实，按需跳过二次联网检索。", None)
+        else:
+            r2_msg = (
+                f"第 2 轮定向查证：通过 Gemini Search ({bocha_client.model}) 核实裁判提出的 {len(pending_r2_queries)} 项事实盲区..."
+                if isinstance(bocha_client, GeminiSearchClient)
+                else f"第 2 轮定向查证：按裁判精准检索词追加 {len(pending_r2_queries)} 次联网核查并过滤杂讯..."
+            )
+            await emit("bocha_followup", r2_msg, None)
+            followup_web, r2_calls, r2_qlogs = await _run_round2_dispute_research(
+                bocha_client, packet["name"], code, judge_r1, seen_urls, seen_titles, industry=stock_industry, tracker=tracker
+            )
+            if r2_calls > 0:
+                tracker.add_search(calls=r2_calls, provider=search_provider_name)
+            if r2_qlogs:
+                await emit("bocha_followup", f"第 2 轮追证明细：{'；'.join(r2_qlogs)}", None)
+            if followup_web:
+                judge_r1["followup_web_sources"] = [
+                    {"title": x["title"], "url": x.get("url", ""), "site": x.get("site", ""), "dim_label": x.get("dim_label", "争议核查")}
+                    for x in followup_web
+                    if x.get("url") or x.get("title")
+                ]
 
     # Step 4.6: Upgraded flagship-reasoning neutral dispute fact-checker before Round 2
     dispute_fact_check: dict[str, Any] = {}
