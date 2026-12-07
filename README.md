@@ -25,16 +25,19 @@ Single-model prompting tends to mirror user bias, drop numerical details during 
      - Enriches balance sheets via Eastmoney F10 `zcfzbAjaxNew` to capture modern CAS-14 **Contract Liabilities (`合同负债`) & Short-Term Loans YoY** alongside Inventory.
      - Matches **2–4 exact industry comparison sectors** across all ~496 boards using official F10 `BK` codes (eliminating loose substring mis-mapping such as shipping → port, and ensuring dual-attribute stocks compare e.g. `国防军工` / `军工电子Ⅱ` alongside `电子`).
      - Automatically cross-checks `em_dividend` splits against historical broker target prices, block trades, and insider trades, tagging pre-split figures with `[除权前未复权价，折算现口径≈…]`.
-     - Semantically splits management Q&A transcripts (`em_survey_qa`, up to 2,000 chars on complete Q&A boundaries), collapses repetitive ETF template news & cross-site announcement reprints, and relevance-filters `cls_telegraph` flashes.
+     - Semantically splits management Q&A transcripts (`em_survey_qa`, up to 2,000 chars on complete Q&A boundaries), folds stale historical records (`>18m` insider trades/pledge, `>15m` earnings forecasts, `>12m` Q&A) to prevent outdated fiscal-year pollution, skips redundant `股东户数` event dupes and empty `None%` dividend yields, caps cross-ETF constituent robo-articles to `≤1`, drops capital-flow recap bots, and relevance-filters `cls_telegraph` flashes.
 2. **Lossless Structured Dossier + Cross-Stage Prefix Caching + Unified Gemini Stack**
-   - **Zero-Loss Structured Assembly**: All structured official tables (quotes, daily/weekly technicals incl. `KDJ`, CYQ chips, daily main/super/small order flow, margin, financials, balance sheet, valuation percentiles, peers, EPS revisions, holders, desks, market breadth/style/futures basis) are assembled deterministically in Python—**never lossily compressed by an LLM**.
-   - **Unified Gemini Stack (Optional DeepSeek / OpenAI-Compat Fallback)**:
-     - **Data Cleaning & Midweek Fast Check (`Gemini 4 Neon`, default)**: Digests *unstructured* texts only (filings, broker summaries, Q&A transcripts, news, web extracts), flags financial magnitude anomalies (`anomaly_warnings`), and runs 3-second midweek fast checks (`NORMAL / WARNING / BLACK_SWAN` + explicit `recommend_revision` verdict). Automatically shares the same Gemini API key in Settings.
-     - **Adversarial Debate, Neutral Fact-Check & Verdict (`Gemini 4 Carbon`, default)**: Runs all 7 blind stages—**Bull R1**, **Bear R1**, **Judge R1** (neutral cross-examination), **Neutral Dispute Fact-Checker** (cross-auditing every dispute against lossless raw IDs), **Bull R2**, **Bear R2**, and **Judge R2** (final decisive verdict)—plus **Decoupled Position Advice** and **Weekend Review**.
-   - **True Cross-Stage Implicit Prefix Caching**: All 7 blind stages share ONE **100% byte-identical `systemInstruction`** starting from token 0 (containing safety rules, temporal anchors, lossless structured tables, verbatim key filings/Q&A, and unstructured digest). This eliminates cross-stage information asymmetry AND unlocks automatic provider prefix caching, with `cachedContentTokenCount` tracked and billed at discounted rates in the cost widget and exported reports.
-3. **Anti-Noise 4+2 Web Research with Zero-Hit Gate**
-   - Open web search (Bocha / Tavily / Serper) is strictly an incremental complement: **4 concise Round-1 queries** (with automatic 2-query relaxed fallback on 0 hits) plus **2 Round-2 dispute queries** authored by Judge R1, deduplicated against already-fetched company announcements.
-   - **Code + Rendering Anti-Hallucination Gate**: When external `web_sources` is empty, `search_highlights` is forcibly cleared so models can never disguise built-in `F/N/W` evidence as web search findings.
+   - **Zero-Loss Structured Assembly**: All structured official tables (quotes, daily/weekly technicals incl. `KDJ`, CYQ chips, daily main/super/small order flow, margin, financials, balance sheet, valuation percentiles, peers, EPS revisions, holders, desks, market breadth/style/futures basis) AND all Round-1 verified web facts (`[G1]~[Gn]`) are assembled deterministically in Python—**never lossily compressed by an LLM**.
+   - **Unified Gemini Stack (Optional DeepSeek / Bocha / Tavily / Serper / OpenAI-Compat Fallbacks)**:
+     - **Incremental Google Search, Data Cleaning & Midweek Fast Check (`Gemini 4 Neon`, default)**: Powers native Google Search Grounding (unconstrained deep thinking & chained sub-queries with 180s per-call headroom), digests *unstructured* texts only (filings, broker summaries, Q&A transcripts, news, web extracts), flags financial magnitude anomalies (`anomaly_warnings`), and runs 3-second midweek fast checks (`NORMAL / WARNING / BLACK_SWAN` + explicit `recommend_revision` verdict). Automatically shares the same Gemini API key in Settings.
+     - **Adversarial Debate, Neutral Fact-Check & Verdict (`Gemini 4 Carbon`, default)**: Runs all 7 blind stages—**Bull R1**, **Bear R1**, **Judge R1** (neutral cross-examination), **Neutral Dispute Fact-Checker** (cross-auditing every dispute against lossless raw IDs & `[G#]` facts), **Bull R2**, **Bear R2**, and **Judge R2** (final decisive verdict)—plus **Decoupled Position Advice** and **Weekend Review**.
+   - **True Cross-Stage Implicit Prefix Caching**: All 7 blind stages share ONE **100% byte-identical `systemInstruction`** starting from token 0 (containing safety & anti-advertorial rules, temporal anchors, lossless structured tables, verbatim key filings/Q&A, verbatim Round-1 `[G#]` external facts, and unstructured digest). This eliminates cross-stage information asymmetry AND unlocks automatic provider prefix caching, with `cachedContentTokenCount` tracked and billed at discounted rates in the cost widget and exported reports.
+3. **Anti-Advertorial Gemini Search ("Strict Floor, Open Ceiling" 3 + On-Demand 0–3 Parallel Architecture)**
+   - **Default `Gemini Search` (`gemini-4-neon` + Native Google Search)** (with `Bocha`, `Tavily`, and `Serper` still selectable in Settings):
+     - **45-Source Context Priming**: Before searching, a compact brief of core themes, financial/balance-sheet anomalies, and already-fetched announcement titles is injected into Neon so it skips known filings and probes genuine incremental catalysts & financial red flags.
+     - **Round-1 Three-Way Parallel Open Exploration**: Runs **3 parallel Neon calls**—① **Catalysts, e-Interactive & Open Discovery**, ② **Dedicated Counter-Consensus Bear Risk Digging** (isolated quota so bullish headlines never crowd out risk digging), and ③ **Industry High-Frequency Indicators & Global Supply Chain** (including overseas English financial sources). Each call runs unconstrained multi-step Google drill-downs, then merges all verified hard facts verbatim into the shared dossier as `[G1]~[Gn]` so Bull, Bear, and Judge all debate from the exact same evidence pool.
+     - **Judge R1 On-Demand 1-to-1 Parallel Verification (`0–3` calls)**: If Judge R1 confirms no external blind spots remain (`followup_queries: []`), Round-2 search is automatically skipped (0 calls); if 1–3 unresolved disputes remain, each full natural-language question dispatches its own dedicated parallel Neon call.
+   - **Dual Anti-Advertorial & Anti-Hallucination Guardrails**: Python rules strip capital-flow bots (`主力资金净买入/净卖出`), ETF constituent boilerplate, and PR clickbait; every surviving web item is tagged and sorted by source tier (**`[权威一手]` → `[主流财经]` → `[一般网媒/需甄别软文]`**), full Google grounding provenance links are archived, and zero external web hits forcibly clears `search_highlights`.
 4. **Blind-Test Position Isolation**
    - Throughout both debate rounds, fact-checking, and final verdict, models have zero visibility into user holdings or cost basis. Position-specific action plans are generated separately only after the objective verdict is locked.
 5. **Natural-Week Dossier (`v1 → v2 → v3…`) & Unified Trajectory Review**
@@ -48,9 +51,9 @@ Single-model prompting tends to mirror user bias, drop numerical details during 
 
 | Stage | Module / Role | Default Engine | Purpose |
 | :--- | :--- | :--- | :--- |
-| 1. Data Collection | `market_intel.py` | Pure Python (45 Sources + Failover) | Deterministic official feeds, F10 contract liabilities, multi-sector flow, ex-rights notes, semantic Q&A, news/telegraph filtering |
-| 2. Web Research | Round 1 (4+fallback) & Round 2 (2) | Bocha / Tavily / Serper | Incremental blind-spot & dispute search with cross-site announcement reprint dedupe |
-| 3. Lossless Prefix | `build_shared_system_prompt` | Pure Python | Byte-identical `systemInstruction` shared across all 7 blind stages (0% compression loss + Prefix Caching) |
+| 1. Data Collection | `market_intel.py` | Pure Python (45 Sources + Failover) | Deterministic official feeds, F10 contract liabilities, multi-sector flow, ex-rights notes, staleness folding, ETF news cap & telegraph filtering |
+| 2. Web Research | R1 (3-way parallel) + R2 (0–3 parallel on-demand) | **Gemini Search (`gemini-4-neon`, default)** *(or Bocha / Tavily / Serper)* | 45-source-primed Google Search (Catalysts / Dedicated Bear Digging / Global Industry) + Judge R1 1-to-1 dispute verification + source-tiering & anti-spam filter |
+| 3. Lossless Prefix | `build_shared_system_prompt` | Pure Python | Byte-identical `systemInstruction` shared across all 7 blind stages (official tables + filings/Q&A + R1 `[G#]` web facts + Prefix Caching) |
 | 4. Unstructured Digest | `fact_sheet` | `gemini-4-neon` *(configurable)* | Digests announcements/reports/Q&A/news + flags financial magnitude anomalies |
 | 5. Adversarial Debate & Audit | `bull_r1/r2`, `bear_r1/r2`, `judge_r1/r2`, `dispute_fact_check` | `gemini-4-carbon` *(configurable)* | 2-round blind adversarial debate, neutral fact-checking & calibrated decisive verdict |
 | 6. Position Strategy | `position_advice` | `gemini-4-carbon` | Decoupled Stage-B action plan mapped to actual shares & 4-decimal cost basis |
@@ -96,9 +99,9 @@ python -m venv .venv
 ```
 
 On first launch, open **Settings** in the top-right corner (connectivity is verified automatically on save):
-- **Reasoning & Verdict**: `Gemini` (`gemini-4-carbon` recommended, optional proxy & Google Search) or any OpenAI-compatible reasoning model
+- **Reasoning & Verdict**: `Gemini` (`gemini-4-carbon` recommended, optional proxy) or any OpenAI-compatible reasoning model
 - **Data Cleaning & Midweek Fast Check**: Defaults to `Gemini` (`gemini-4-neon`, auto-synced with the Gemini API key above; `DeepSeek` and OpenAI-compatible options remain available)
-- **Incremental Web Search**: `Bocha`, `Tavily`, or `Serper`
+- **Incremental Web Search**: Defaults to **`Gemini Search`** (`gemini-4-neon` + native Google Search, auto-synced with the Gemini API key above; `Bocha`, `Tavily`, and `Serper` remain available)
 
 ### Running Tests
 
@@ -131,16 +134,19 @@ On first launch, open **Settings** in the top-right corner (connectivity is veri
      - 资产负债表接入东财 F10 `zcfzbAjaxNew`，补齐新会计准则 **合同负债（预收账款）与短期借款同比**，直接与存货配对验证“订单备货 vs 滞销积压”；
      - 行业资金流拉取全量 5 页（约 496 个板块），结合 F10 `ssbk` 官方 `BK` 代码精确匹配 **2~4 个细分对照板块**（根治“航运错配港口”与缺失“国防军工/军工电子Ⅱ”横向对照问题）；
      - 自动比对 `em_dividend` 送转除权日，对除权日前的研报目标价、大宗交易价、高管增减持价自动附注 `[除权前未复权价，折算现口径≈…]`；
-     - 管理层调研问答（`em_survey_qa`）按完整问答块语义切分（上限 2,000 字不断句）；自动折叠同质化 ETF 模板新闻与多站转载公告，并对财联社电报执行个股/宏观相关性降噪过滤。
+     - 管理层调研问答（`em_survey_qa`）按完整问答块语义切分（上限 2,000 字不断句）；自动折叠古早历史记录（`>18个月` 高管增减持/质押、`>15个月` 业绩预告、`>12个月` 调研纪要）防旧财年污染；过滤重复 `股东户数` 大事提醒与 `股息率None%`；跨 ETF 成分股通稿封顶 `≤1` 篇、拦截盘面资金流复读机，并对财联社电报执行个股/宏观相关性降噪过滤。
 2. **无损结构化卷宗 + 真正跨阶段前缀缓存 + 统一 Gemini 模型栈**
-   - **结构化数据 0 压缩丢失**：行情、日/周技术指标（含完整 `KDJ`）、CYQ 筹码、逐日主力/超大单/小单资金流、两融、财报、资产负债表、估值分位、同行对比、盈利修正、席位股东、大盘风格与期指基差全部由确定性 Python 无损拼装，彻底杜绝 LLM 摘要丢数据导致的“裁判误杀真实一手数据”。
-   - **统一 Gemini 分级协作（保留 DeepSeek / OpenAI 兼容备选）**：
-     - **非结构化文本清洗与周中快检（默认 `Gemini 4 Neon`）**：仅消化公告、研报、调研问答、新闻与网文，输出要点、缺口与**金融数量级异常预警**（`anomaly_warnings`）；周中 3 秒快检输出 `NORMAL / WARNING / BLACK_SWAN` 及明确的 `recommend_revision`（是否建议更新推演）。设置页选择 Gemini 时自动同步填入与上方一致的 API Key。
-     - **对抗辩论、中立争议审计与终审（默认 `Gemini 4 Carbon`）**：承担多方、空方、裁判与**升级后的中立争议事实审计核查员**，全链路共 7 个盲审阶段 + 解耦持仓预案 + 周末复盘。
-   - **真正跨 7 轮命中的隐式前缀缓存（Prefix Caching）**：全部 7 个盲审节点共享从第 1 个 Token 起 **100% 字节一致的 `systemInstruction`**（安全规则 + 时间锚点 + 无损官方结构化总表 + 关键公告/研报/调研原文 + 清洗摘要），既根治上下游信息不对称，又自动触发前缀缓存降本提速；系统精确采集 `usageMetadata.cachedContentTokenCount`，在顶部费用条与导出报告中展示缓存命中量与折后预估费用。
-3. **抗噪 4+2 增量联网检索与 0 命中防冒充门控**
-   - 外部联网检索（博查 / Tavily / Serper）定位为纯增量补盲：首轮 **4 维简洁查询**（0 命中自动触发 2 次放宽降级检索）+ 裁判一审后 **2 次定向追证**，自动剔除与已收录公司公告重合的多站转载，并在运行日志中记录每条 Query 的召回明细。
-   - **代码层 + 渲染层双重门控**：外部网页收录为 0 时强制清空 `search_highlights`，严禁模型把内置 `F/N/W` 证据包装成联网检索成果。
+   - **结构化数据与首轮网文 0 压缩丢失**：行情、日/周技术指标（含完整 `KDJ`）、CYQ 筹码、逐日主力/超大单/小单资金流、两融、财报、资产负债表、估值分位、同行对比、盈利修正、席位股东、大盘风格、期指基差，以及第 1 轮经反软文过滤的外部联网硬事实 **`[G1]~[Gn]`**，全部由确定性 Python 无损拼装进全员共享卷宗，彻底杜绝上下游信息断层与“裁判误杀真实一手数据”。
+   - **统一 Gemini 分级协作（保留 DeepSeek / 博查 / Tavily / Serper / OpenAI 兼容备选）**：
+     - **Google 降噪检索、非结构化清洗与周中快检（默认 `Gemini 4 Neon`）**：承载原生 Google Search Grounding（不设思考上限、支持多轮链式追查与 180 秒单路超时裕度）、仅消化公告/研报/调研问答/新闻/网文并输出**金融数量级异常预警**（`anomaly_warnings`）；周中 3 秒快检输出 `NORMAL / WARNING / BLACK_SWAN` 及明确的 `recommend_revision`（是否建议更新推演）。设置页自动同步填入与上方一致的 Gemini API Key。
+     - **对抗辩论、中立争议审计与终审（默认 `Gemini 4 Carbon`）**：承担多方、空方、裁判与**升级后的中立争议事实审计核查员**，全链路共 7 个盲审阶段 + 解耦持仓预案 + 周末复盘（7 阶段全程关搜索，专注推理并命中缓存）。
+   - **真正跨 7 轮命中的隐式前缀缓存（Prefix Caching）**：全部 7 个盲审节点共享从第 1 个 Token 起 **100% 字节一致的 `systemInstruction`**（安全与反软文规则 + 时间锚点 + 无损官方结构化总表 + 关键公告/研报/调研原文 + 首轮联网增量 `[G#]` 原文 + 清洗摘要），既消除信息不对称，又自动触发前缀缓存降本提速；系统精确采集 `usageMetadata.cachedContentTokenCount`，在顶部费用条与导出报告中展示缓存命中量与折后预估费用。
+3. **「严底线 + 宽探索」Gemini Search 抗软文联网架构（开辩前 3 路 + 一审后按需 0~3 路并行）**
+   - **默认 `Gemini Search`（`gemini-4-neon` 原生 Google Search，保留博查 / Tavily / Serper 可切）**：
+     - **45 源底牌前置喂入（告别盲搜）**：开搜前自动将核心题材、最新财报/资产负债异动及已拉取公告清单注入 Neon，明确要求跳过已有公告、顺着真实财报疑点深挖增量；
+     - **第 1 轮 3 路并行自由深挖**：固定 3 路并行——① **催化/互动与自由深挖**、② **反共识负面与暗雷深挖**（独立配额防止被正面通稿挤掉）、③ **行业高频景气与海外产业链映射**（鼓励交叉查证海外英文权威报道与大宗/运价数据）。3 路结果合并编号 `[G1]~[Gn]` 进入全员共享卷宗；
+     - **第 2 轮裁判一审按需「1 问 1 路并行」（0~3 次）**：若裁判一审判定 45 源卷宗与 `[G#]` 已无外部事实盲区，返回 `[]` 直接跳过二次检索（0 次）；若存在 1~3 个核心争议，完整保留自然语言核查问题（不截断），按 **1 问 1 路** 并行独立深挖后交由中立审计、第 2 轮多空与终审裁判共享。
+   - **双层反软文与防幻觉门控**：Python 硬规则二次拦截盘面资金流复读机（`主力资金净买入/净卖出`）、ETF 成分股水文与营销引流，按域名/信源自动分级排序（**`[权威一手]` → `[主流财经]` → `[一般网媒/需甄别软文]`**）并归档 Google 原始溯源链接；外部收录为 0 时强制清空 `search_highlights`，严禁把内置 `F/N/W` 数据冒充联网成果。
 4. **严格持仓盲测隔离**
    - 两轮辩论、争议审计与终审裁决全程屏蔽用户持仓股数与成本价；客观评级与关键位锁定后，再由阶段 B 结合真实持仓与 4 位小数成本价生成个性化操作预案。
 5. **自然周卷宗（`v1 → v2 → v3…` 自动版本链）与周末单次全轨迹复盘**
@@ -154,9 +160,9 @@ On first launch, open **Settings** in the top-right corner (connectivity is veri
 
 | 环节 | 代码模块 / 阶段 | 默认引擎 / 模型 | 核心职责 |
 | :--- | :--- | :--- | :--- |
-| 1. 一手数据采集 | `market_intel.py` | 纯 Python（45 源 + 多源容灾） | 并发直连采集、F10 合同负债、全量多维板块对照、除权前折算标注、语义问答切分与资讯/电报降噪 |
-| 2. 增量联网检索 | 首轮 4 维（+降级）& 二轮 2 维 | 博查 / Tavily / Serper | 补盲突发催化/负面/互动易/政策与裁判追证，自动过滤多站转载公告 |
-| 3. 无损共享前缀 | `build_shared_system_prompt` | 纯 Python | 拼装 7 轮字节一致的 `systemInstruction`（0 压缩丢失 + 自动命中隐式前缀缓存） |
+| 1. 一手数据采集 | `market_intel.py` | 纯 Python（45 源 + 多源容灾） | 并发直连采集、F10 合同负债、全量多维板块对照、除权标注、古早记录折叠、ETF 软文封顶与电报降噪 |
+| 2. 增量联网检索 | 首轮 3 路并行 & 二轮 0~3 路并行 | **Gemini Search（`gemini-4-neon` 默认）** *(可选博查/Tavily/Serper)* | 45 源底牌喂入 + 催化/反共识暗雷/行业海外链 3 路深挖 + 裁判一审 1 问 1 路按需追证 + 信源分级反软文 |
+| 3. 无损共享前缀 | `build_shared_system_prompt` | 纯 Python | 拼装 7 轮字节一致的 `systemInstruction`（官方总表 + 公告/研报/调研 + 首轮 `[G#]` 网文 + 自动命中前缀缓存） |
 | 4. 非结构化清洗 | `fact_sheet` | `gemini-4-neon` *(可配)* | 仅提炼公告/研报/调研问答/新闻要点，并输出数量级异常预警 `anomaly_warnings` |
 | 5. 对抗辩论与审计 | `bull_r1/r2`、`bear_r1/r2`、`judge_r1/r2`、`dispute_fact_check` | `gemini-4-carbon` *(可配)* | 两轮多空盲测辩论、中立争议事实审计、波幅缩放校准终审与前序版本逻辑审计 |
 | 6. 持仓应对预案 | `position_advice` | `gemini-4-carbon` | 解耦解锁真实持仓与 4 位小数成本，生成次日及本周剩余交易日风控预案 |
@@ -202,9 +208,9 @@ python -m venv .venv
 ```
 
 首次启动后，点击右上角设置配置以下三类服务（保存时自动校验连通性）：
-- **推理与评估**：推荐 `Gemini`（默认 `gemini-4-carbon`，可选代理与 Google Search），亦支持其他 OpenAI 兼容推理模型
+- **推理与评估**：推荐 `Gemini`（默认 `gemini-4-carbon`，可选代理），亦支持其他 OpenAI 兼容推理模型
 - **数据清理与快检**：默认 `Gemini`（`gemini-4-neon`，与上方同为 Gemini 时自动填入相同 API Key），同时完整保留 `DeepSeek` 及其他 OpenAI 兼容模型选项
-- **增量搜索资料**：`博查（Bocha）`、`Tavily` 或 `Serper`
+- **增量搜索资料**：默认 **`Gemini Search`**（`gemini-4-neon` + 原生 Google 降噪检索，自动同步上方 Gemini API Key），同时保留 `博查（Bocha）`、`Tavily` 与 `Serper` 选项
 
 交易费率可在设置菜单右上角独立配置。
 
