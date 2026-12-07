@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import datetime
 from typing import Any
 
 from src.data.market_intel import (
+    _filter_telegraph_for_stock,
     build_stock_evidence_packet,
     fetch_cls_telegraph,
     fetch_stock_announcements,
@@ -15,7 +17,7 @@ from src.data.market_intel import (
 from src.data.quotes import fetch_tencent_quotes
 from src.data.symbols import normalize_a_share_symbol
 from src.db import Database, now_iso
-from src.debate.engine import TokenTracker, _safe_float, _safe_int, get_prediction_detail
+from src.debate.engine import TokenTracker, _safe_float, _safe_int, get_prediction_detail, infer_target_week_context
 from src.debate.prompts import SAFETY_RULE, build_position_advice_prompts, format_evidence_text
 from src.llm.clients import (
     DeepSeekClient,
@@ -25,7 +27,7 @@ from src.llm.clients import (
 )
 from src.portfolio import compute_position
 
-LIGHT_CHECK_SYSTEM = f"""你是 A 股周中轻量巡检员（DeepSeek）。
+LIGHT_CHECK_SYSTEM = f"""你是 A 股周中轻量巡检员。
 你的任务是快速核对目标股票的最新股价、新增公告、个股新闻和财联社快讯，判断本周初的推演结论是否依然有效、是否触发了证伪条件或黑天鹅事件。
 {SAFETY_RULE}
 严格输出 JSON 对象：
@@ -95,7 +97,13 @@ async def run_midweek_light_check(
         )
         ann_items = ann_res.get("items") or []
         news_items = news_res.get("items") or []
-        cls_items = cls_res.get("items") or []
+        stock_ind = str(((pred.get("data_packet") or {}).get("profile") or {}).get("industry") or "")
+        cls_items = _filter_telegraph_for_stock(
+            cls_res.get("items") or [],
+            stock_name=name,
+            stock_keywords=[stock_ind] if stock_ind else [],
+            max_items=6,
+        )
 
     base_price = ((pred.get("data_packet") or {}).get("quote") or {}).get("price") or (
         (pred.get("data_packet") or {}).get("technicals") or {}
@@ -196,6 +204,7 @@ async def run_midweek_light_check(
         "id": check_id,
         "prediction_id": prediction_id,
         "symbol": code,
+        "model": getattr(deepseek_client, "model", ""),
         "check_time": ts,
         "current_price": curr_price,
         "pct_since_pred": pct_since_pred,
@@ -263,9 +272,22 @@ async def run_midweek_revision(
         ).fetchone()
     next_version = int((max_ver_row["mv"] if max_ver_row and max_ver_row["mv"] else orig["version"]) + 1)
 
+    latest_close_date = (
+        str((packet.get("technicals") or {}).get("as_of_date") or "").strip()
+        or str((packet.get("quote") or {}).get("quote_time") or "")[:8]
+    )
+    if len(latest_close_date) == 8 and latest_close_date.isdigit():
+        latest_close_date = f"{latest_close_date[:4]}-{latest_close_date[4:6]}-{latest_close_date[6:8]}"
+    time_ctx = infer_target_week_context(
+        now_dt=datetime.now(),
+        latest_close_date=latest_close_date or None,
+        explicit_week_label=str(orig.get("week_label") or ""),
+    )
+
     last_price = (packet.get("quote") or {}).get("price") or (packet.get("technicals") or {}).get("last_close")
     pos_snapshot = compute_position(code, [dict(r) for r in trade_rows]).with_market_price(last_price)
-    pa_sys, pa_usr = build_position_advice_prompts(packet, revised_verdict, pos_snapshot)
+    pos_snapshot["market_price"] = last_price
+    pa_sys, pa_usr = build_position_advice_prompts(packet, revised_verdict, pos_snapshot, time_ctx=time_ctx)
     pa_resp = await gemini_client.generate(
         system_prompt=pa_sys,
         user_prompt=pa_usr,
@@ -282,6 +304,7 @@ async def run_midweek_revision(
         "symbol": packet["symbol"],
         "name": packet["name"],
         "as_of": packet["as_of"],
+        "time_ctx": time_ctx,
         "quote": packet.get("quote"),
         "technicals": packet.get("technicals"),
         "chips": packet.get("chips"),

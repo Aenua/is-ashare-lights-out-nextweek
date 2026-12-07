@@ -1167,7 +1167,7 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
         settings = db.get_all_settings()
         summary["active_providers"] = {
             "reasoning": settings.get("reasoning_provider", "gemini"),
-            "cleaning": settings.get("cleaning_provider", "deepseek"),
+            "cleaning": settings.get("cleaning_provider", "gemini"),
             "search": settings.get("search_provider", "bocha"),
         }
         return summary

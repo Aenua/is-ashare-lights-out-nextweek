@@ -47,11 +47,15 @@ def estimate_llm_cost_cny(
     completion_tokens: int,
     model: str = "",
     provider: str = "",
+    cached_tokens: int = 0,
 ) -> float:
     in_price, out_price = get_token_unit_prices_cny(model, provider)
-    cost = (max(0, int(prompt_tokens)) / 1_000_000.0) * in_price + (
-        max(0, int(completion_tokens)) / 1_000_000.0
-    ) * out_price
+    pt = max(0, int(prompt_tokens))
+    ct = max(0, int(completion_tokens))
+    cached = min(pt, max(0, int(cached_tokens)))
+    uncached = pt - cached
+    # Prefix cache hits are billed at ~25% of standard input token price
+    cost = ((uncached + cached * 0.25) / 1_000_000.0) * in_price + (ct / 1_000_000.0) * out_price
     return round(cost, 5)
 
 
@@ -60,8 +64,11 @@ def estimate_search_cost_cny(calls: int, provider: str = "bocha") -> float:
     return round(max(0, int(calls)) * unit, 5)
 
 
+_CLEANING_STAGES = {"fact_sheet", "fact_sheet_json_fix", "midweek_light_check"}
+
+
 def summarize_token_usage_record(token_usage: dict[str, Any] | str | None) -> dict[str, Any]:
-    """Summarize one prediction's `token_usage_json` into reasoning(gemini) / cleaning(deepseek) / search buckets."""
+    """Summarize one prediction's `token_usage_json` into reasoning / cleaning / search buckets (with cache stats)."""
     if isinstance(token_usage, str):
         try:
             data = json.loads(token_usage) if token_usage else {}
@@ -72,28 +79,31 @@ def summarize_token_usage_record(token_usage: dict[str, Any] | str | None) -> di
     else:
         data = {}
 
-    reasoning = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0, "cost_cny": 0.0, "model": ""}
-    cleaning = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0, "cost_cny": 0.0, "model": ""}
+    reasoning = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cached_tokens": 0, "calls": 0, "cost_cny": 0.0, "model": ""}
+    cleaning = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cached_tokens": 0, "calls": 0, "cost_cny": 0.0, "model": ""}
     search = {"calls": 0, "cost_cny": 0.0, "provider": "bocha"}
 
     calls = data.get("calls") or []
     for c in calls:
         if not isinstance(c, dict):
             continue
+        stage = str(c.get("stage") or "").lower()
         prov = str(c.get("provider") or "").lower()
         model = str(c.get("model") or "")
         pt = int(c.get("prompt_tokens") or 0)
         ct = int(c.get("completion_tokens") or 0)
         tt = int(c.get("total_tokens") or (pt + ct))
-        cost = estimate_llm_cost_cny(pt, ct, model=model, provider=prov)
+        cached = int(c.get("cached_tokens") or 0)
+        cost = estimate_llm_cost_cny(pt, ct, model=model, provider=prov, cached_tokens=cached)
 
-        if prov == "deepseek":
+        if stage in _CLEANING_STAGES or prov == "deepseek":
             target = cleaning
         else:
             target = reasoning
         target["prompt_tokens"] += pt
         target["completion_tokens"] += ct
         target["total_tokens"] += tt
+        target["cached_tokens"] += cached
         target["calls"] += 1
         target["cost_cny"] = round(target["cost_cny"] + cost, 5)
         if model:
@@ -107,12 +117,14 @@ def summarize_token_usage_record(token_usage: dict[str, Any] | str | None) -> di
             pt = int(bucket.get("prompt_tokens") or 0)
             ct = int(bucket.get("completion_tokens") or 0)
             tt = int(bucket.get("total_tokens") or (pt + ct))
+            cached = int(bucket.get("cached_tokens") or 0)
             cnt = int(bucket.get("calls") or 0)
-            cost = estimate_llm_cost_cny(pt, ct, model="", provider=str(prov))
+            cost = estimate_llm_cost_cny(pt, ct, model="", provider=str(prov), cached_tokens=cached)
             target = cleaning if str(prov).lower() == "deepseek" else reasoning
             target["prompt_tokens"] += pt
             target["completion_tokens"] += ct
             target["total_tokens"] += tt
+            target["cached_tokens"] += cached
             target["calls"] += cnt
             target["cost_cny"] = round(target["cost_cny"] + cost, 5)
 
@@ -125,12 +137,14 @@ def summarize_token_usage_record(token_usage: dict[str, Any] | str | None) -> di
         search["cost_cny"] = estimate_search_cost_cny(s_calls, s_prov)
 
     total_tokens = reasoning["total_tokens"] + cleaning["total_tokens"]
+    total_cached = reasoning["cached_tokens"] + cleaning["cached_tokens"]
     total_cost = round(reasoning["cost_cny"] + cleaning["cost_cny"] + search["cost_cny"], 5)
     return {
         "gemini": reasoning,
         "deepseek": cleaning,
         "search": search,
         "total_tokens": total_tokens,
+        "cached_tokens": total_cached,
         "total_cost_cny": total_cost,
     }
 
@@ -151,8 +165,8 @@ def aggregate_usage_summaries(rows: list[dict[str, Any]]) -> dict[str, Any]:
     latest_sum["stock_name"] = latest_row.get("stock_name", "")
     latest_sum["created_at"] = latest_row.get("created_at", "")
 
-    tot_g = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0, "cost_cny": 0.0, "model": latest_sum["gemini"]["model"]}
-    tot_d = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0, "cost_cny": 0.0, "model": latest_sum["deepseek"]["model"]}
+    tot_g = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cached_tokens": 0, "calls": 0, "cost_cny": 0.0, "model": latest_sum["gemini"]["model"]}
+    tot_d = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cached_tokens": 0, "calls": 0, "cost_cny": 0.0, "model": latest_sum["deepseek"]["model"]}
     tot_s = {"calls": 0, "cost_cny": 0.0, "provider": latest_sum["search"]["provider"]}
 
     for r in rows:
@@ -161,8 +175,11 @@ def aggregate_usage_summaries(rows: list[dict[str, Any]]) -> dict[str, Any]:
             dst["prompt_tokens"] += src["prompt_tokens"]
             dst["completion_tokens"] += src["completion_tokens"]
             dst["total_tokens"] += src["total_tokens"]
+            dst["cached_tokens"] += src.get("cached_tokens", 0)
             dst["calls"] += src["calls"]
             dst["cost_cny"] = round(dst["cost_cny"] + src["cost_cny"], 5)
+            if not dst["model"] and src["model"]:
+                dst["model"] = src["model"]
         tot_s["calls"] += s["search"]["calls"]
         tot_s["cost_cny"] = round(tot_s["cost_cny"] + s["search"]["cost_cny"], 5)
 
@@ -174,6 +191,7 @@ def aggregate_usage_summaries(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "deepseek": tot_d,
             "search": tot_s,
             "total_tokens": tot_g["total_tokens"] + tot_d["total_tokens"],
+            "cached_tokens": tot_g["cached_tokens"] + tot_d["cached_tokens"],
             "total_cost_cny": round(tot_g["cost_cny"] + tot_d["cost_cny"] + tot_s["cost_cny"], 5),
         },
     }

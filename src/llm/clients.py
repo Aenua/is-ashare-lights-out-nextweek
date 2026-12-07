@@ -79,6 +79,7 @@ class LLMResponse:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
+    cached_tokens: int = 0
     grounding_sources: list[dict[str, str]] = field(default_factory=list)
 
 
@@ -188,6 +189,11 @@ class DeepSeekClient:
         choices = data.get("choices") or []
         text = ((choices[0].get("message") or {}).get("content") or "") if choices else ""
         usage = data.get("usage") or {}
+        cached_t = int(
+            usage.get("prompt_cache_hit_tokens")
+            or (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+            or 0
+        )
         return LLMResponse(
             text=text,
             provider="deepseek",
@@ -195,6 +201,7 @@ class DeepSeekClient:
             prompt_tokens=int(usage.get("prompt_tokens") or 0),
             completion_tokens=int(usage.get("completion_tokens") or 0),
             total_tokens=int(usage.get("total_tokens") or 0),
+            cached_tokens=cached_t,
         )
 
 
@@ -286,6 +293,7 @@ class GeminiClient:
         prompt_t = int(usage.get("promptTokenCount") or 0)
         cand_t = int(usage.get("candidatesTokenCount") or 0) + int(usage.get("thoughtsTokenCount") or 0)
         total_t = int(usage.get("totalTokenCount") or (prompt_t + cand_t))
+        cached_t = int(usage.get("cachedContentTokenCount") or 0)
 
         return LLMResponse(
             text=text,
@@ -294,7 +302,26 @@ class GeminiClient:
             prompt_tokens=prompt_t,
             completion_tokens=cand_t,
             total_tokens=total_t,
+            cached_tokens=cached_t,
             grounding_sources=grounding_sources,
+        )
+
+    async def chat(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.2,
+        json_mode: bool = False,
+        timeout: float = 90.0,
+    ) -> LLMResponse:
+        """Drop-in cleaning/light-check interface compatible with DeepSeekClient.chat()."""
+        return await self.generate(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            temperature=temperature,
+            use_google_search=False,
+            json_mode=json_mode,
+            timeout=timeout,
         )
 
 
@@ -495,7 +522,11 @@ class SerperSearchClient:
 
 def build_clients_from_settings(
     settings: dict[str, str],
-) -> tuple[GeminiClient | OpenAICompatReasoningClient, DeepSeekClient, BochaSearchClient | TavilySearchClient | SerperSearchClient]:
+) -> tuple[
+    GeminiClient | OpenAICompatReasoningClient,
+    GeminiClient | DeepSeekClient,
+    BochaSearchClient | TavilySearchClient | SerperSearchClient,
+]:
     reasoning_provider = (settings.get("reasoning_provider") or "gemini").strip().lower()
     if reasoning_provider == "openai_compat":
         reasoning_client: GeminiClient | OpenAICompatReasoningClient = OpenAICompatReasoningClient(
@@ -511,11 +542,20 @@ def build_clients_from_settings(
             enable_search=str(settings.get("gemini_enable_search", "true")).lower() == "true",
         )
 
-    cleaning_client = DeepSeekClient(
-        api_key=settings.get("deepseek_api_key", ""),
-        base_url=settings.get("deepseek_base_url", "https://api.deepseek.com/v1"),
-        model=settings.get("deepseek_model", "deepseek-chat"),
-    )
+    cleaning_provider = (settings.get("cleaning_provider") or "gemini").strip().lower()
+    if cleaning_provider == "gemini":
+        cleaning_client: GeminiClient | DeepSeekClient = GeminiClient(
+            api_key=settings.get("gemini_api_key", ""),
+            model=(settings.get("cleaning_gemini_model") or "gemini-4-neon").strip(),
+            proxy=settings.get("gemini_proxy", ""),
+            enable_search=False,
+        )
+    else:
+        cleaning_client = DeepSeekClient(
+            api_key=settings.get("deepseek_api_key", ""),
+            base_url=settings.get("deepseek_base_url", "https://api.deepseek.com/v1"),
+            model=settings.get("deepseek_model", "deepseek-chat"),
+        )
 
     search_provider = (settings.get("search_provider") or "bocha").strip().lower()
     if search_provider == "tavily":

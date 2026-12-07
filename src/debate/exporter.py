@@ -156,8 +156,12 @@ def render_prediction_markdown(prediction: dict[str, Any]) -> tuple[str, str]:
         f"| 预估涨跌幅区间 | {range_str} |",
         f"| 支撑位 / 压力位 | ¥{_fmt_num(prediction.get('support_price'))} / ¥{_fmt_num(prediction.get('resistance_price'))} |",
         f"| 关注焦点 | {_esc_cell(mcfg.get('custom_focus') or '无特别指定')} |",
-        f"| 模型配置 | 推理：`{_esc_cell(mcfg.get('gemini_model') or '--')}` · 清洗：`{_esc_cell(mcfg.get('deepseek_model') or '--')}` · 搜索调用：{usage_cost['search']['calls']} 次 |",
-        f"| 预估 Token 与费用 | 总计 {usage_cost['total_tokens']:,} tokens · 约 ¥{usage_cost['total_cost_cny']:.4f} |",
+        f"| 模型配置 | 推理：`{_esc_cell(mcfg.get('gemini_model') or '--')}` · 清洗：`{_esc_cell(mcfg.get('cleaning_model') or mcfg.get('deepseek_model') or '--')}` · 搜索调用：{usage_cost['search']['calls']} 次 |",
+        (
+            f"| 预估 Token 与费用 | 总计 {usage_cost['total_tokens']:,} tokens"
+            + (f"（前缀缓存命中 {usage_cost['cached_tokens']:,} tokens）" if usage_cost.get("cached_tokens") else "")
+            + f" · 约 ¥{usage_cost['total_cost_cny']:.4f} |"
+        ),
         "",
     ]
 

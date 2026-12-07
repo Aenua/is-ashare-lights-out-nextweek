@@ -252,7 +252,10 @@ function renderUsageStrip() {
   const prov = data?.active_providers || {};
 
   const reasoningLabel = prov.reasoning === "openai_compat" ? "推理模型" : "Gemini";
-  const cleaningLabel = prov.cleaning === "openai_compat" ? "数据清理" : "DeepSeek";
+  const cleaningLabel =
+    prov.cleaning === "gemini"
+      ? "Gemini 清理"
+      : (prov.cleaning === "openai_compat" ? "数据清理" : "DeepSeek");
   const searchNameMap = { bocha: "博查", tavily: "Tavily", serper: "Serper" };
   const activeSearchKey = bucket?.search?.provider || prov.search || "bocha";
   const searchLabel = searchNameMap[activeSearchKey] || "博查";
@@ -264,8 +267,8 @@ function renderUsageStrip() {
   const innerEl = document.getElementById("cost-expand-inner");
   const scopeBtn = document.getElementById("btn-cost-scope");
 
-  const g = bucket?.gemini || { total_tokens: 0, prompt_tokens: 0, completion_tokens: 0, cost_cny: 0, calls: 0 };
-  const d = bucket?.deepseek || { total_tokens: 0, prompt_tokens: 0, completion_tokens: 0, cost_cny: 0, calls: 0 };
+  const g = bucket?.gemini || { total_tokens: 0, prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0, cost_cny: 0, calls: 0 };
+  const d = bucket?.deepseek || { total_tokens: 0, prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0, cost_cny: 0, calls: 0 };
   const s = bucket?.search || { calls: 0, cost_cny: 0 };
   const runCount = data?.run_count || 0;
 
@@ -276,7 +279,8 @@ function renderUsageStrip() {
     const scopeTxt = scope === "total"
       ? `累计 ${runCount} 次推演`
       : (bucket?.stock_name ? `最近一次：${bucket.stock_name} (${bucket.symbol})` : "暂无推演记录");
-    triggerEl.title = `${reasoningLabel}（${scopeTxt}）\n输入 ${g.prompt_tokens.toLocaleString()} / 输出 ${g.completion_tokens.toLocaleString()} tokens\n点击展开查看 ${cleaningLabel} 与 ${searchLabel} 费用`;
+    const cacheTxt = g.cached_tokens > 0 ? `（含缓存命中 ${g.cached_tokens.toLocaleString()} tokens）` : "";
+    triggerEl.title = `${reasoningLabel}（${scopeTxt}）\n输入 ${g.prompt_tokens.toLocaleString()}${cacheTxt} / 输出 ${g.completion_tokens.toLocaleString()} tokens\n点击展开查看 ${cleaningLabel} 与 ${searchLabel} 费用`;
   }
 
   if (scopeBtn) {
@@ -4024,8 +4028,13 @@ window.deleteTrade = async function (tradeId) {
 // =====================================================================
 
 window.triggerMidweekCheck = async function (predId) {
-  const note = prompt("（可选）输入突发消息或备注，留空则由 DeepSeek 自动拉最新价与快讯巡检：", "") ?? "";
-  showToast("DeepSeek 正在周中检查...");
+  const cProv = state.settings?.cleaning_provider || "gemini";
+  const cModel =
+    cProv === "gemini"
+      ? (state.settings?.cleaning_gemini_model || "gemini-4-neon")
+      : (state.settings?.deepseek_model || "deepseek-chat");
+  const note = prompt(`（可选）输入突发消息或备注，留空则由 ${cModel} 自动拉最新价与快讯巡检：`, "") ?? "";
+  showToast(`${cModel} 正在周中检查...`);
   try {
     const res = await api(`/api/tracking/check/${predId}`, { method: "POST", body: JSON.stringify({ user_note: note }) });
     showToast(`周中检查完成：${res.check.severity}`);
@@ -4227,13 +4236,18 @@ function syncModelSelectWithInput(selectId, inputId, value) {
 
 function updateSettingsSectionVisibility() {
   const rProv = document.getElementById("reasoning-provider-select")?.value || "gemini";
-  const cProv = document.getElementById("cleaning-provider-select")?.value || "deepseek";
+  const cProv = document.getElementById("cleaning-provider-select")?.value || "gemini";
   const sProv = document.getElementById("search-provider-select")?.value || "bocha";
 
   const gFields = document.getElementById("reasoning-gemini-fields");
   const cFields = document.getElementById("reasoning-compat-fields");
   if (gFields) gFields.style.display = rProv === "gemini" ? "flex" : "none";
   if (cFields) cFields.style.display = rProv === "gemini" ? "none" : "flex";
+
+  const cleanGeminiFields = document.getElementById("cleaning-gemini-fields");
+  const cleanCompatFields = document.getElementById("cleaning-compat-fields");
+  if (cleanGeminiFields) cleanGeminiFields.style.display = cProv === "gemini" ? "flex" : "none";
+  if (cleanCompatFields) cleanCompatFields.style.display = cProv === "gemini" ? "none" : "flex";
 
   // Cleaning custom provider switches model selector to custom text input if needed
   const dsSel = document.getElementById("deepseek-model-select");
@@ -4262,7 +4276,7 @@ function updateSettingsSectionVisibility() {
     el.classList.toggle("ok", !!ok);
   };
   setB("badge-reasoning", rProv === "gemini" ? state.settings.has_gemini_api_key : state.settings.has_reasoning_api_key);
-  setB("badge-cleaning", state.settings.has_deepseek_api_key);
+  setB("badge-cleaning", cProv === "gemini" ? state.settings.has_gemini_api_key : state.settings.has_deepseek_api_key);
   setB("badge-search", sProv === "bocha" ? state.settings.has_bocha_api_key : state.settings.has_search_api_key);
 }
 
@@ -4279,6 +4293,7 @@ async function loadSettings() {
       }
     }
     syncModelSelectWithInput("gemini-model-select", "gemini-model-input", state.settings.gemini_model || "gemini-4-carbon");
+    syncModelSelectWithInput("cleaning-gemini-model-select", "cleaning-gemini-model-input", state.settings.cleaning_gemini_model || "gemini-4-neon");
     syncModelSelectWithInput("deepseek-model-select", "deepseek-model-input", state.settings.deepseek_model || "deepseek-chat");
     updateSettingsSectionVisibility();
     syncAllCustomSelects();
@@ -4287,7 +4302,7 @@ async function loadSettings() {
   }
 }
 
-["gemini", "deepseek"].forEach((prefix) => {
+["gemini", "cleaning-gemini", "deepseek"].forEach((prefix) => {
   const sel = document.getElementById(`${prefix}-model-select`);
   const inp = document.getElementById(`${prefix}-model-input`);
   if (sel && inp) {

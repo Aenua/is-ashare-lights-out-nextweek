@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta
 from typing import Any
 
 from src.data.kline import fetch_actual_week_performance
@@ -56,6 +57,29 @@ def evaluate_objective_hit(pred: dict[str, Any], actual_pct: float) -> tuple[int
     return direction_hit, range_hit
 
 
+def resolve_review_after_date(pred: dict[str, Any]) -> str:
+    """Resolve the exact anchor `after_date` so Monday pre-open predictions NEVER skip Monday's K-line."""
+    dp = pred.get("data_packet") or {}
+    time_ctx = dp.get("time_ctx") or {}
+    latest_close = str(time_ctx.get("latest_close_date") or "").strip()
+    if len(latest_close) >= 10:
+        return latest_close[:10]
+
+    tech_date = str((dp.get("technicals") or {}).get("as_of_date") or "").strip()
+    if len(tech_date) >= 10:
+        return tech_date[:10]
+
+    created_raw = str(pred.get("created_at") or "").strip()
+    try:
+        dt = datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
+        # Pre-open weekday predictions (e.g. Monday 03:30) target THAT day's session -> roll anchor back 1 day
+        if dt.weekday() < 5 and (dt.hour * 60 + dt.minute) < (9 * 60 + 30):
+            return (dt.date() - timedelta(days=1)).isoformat()
+        return dt.date().isoformat()
+    except ValueError:
+        return created_raw[:10]
+
+
 async def run_weekly_review(
     db: Database,
     prediction_id: int,
@@ -81,8 +105,8 @@ async def run_weekly_review(
             "trading_days": int(actual_override.get("trading_days", 5)),
         }
     else:
-        pred_date = str(pred["created_at"])[:10]
-        actual = await fetch_actual_week_performance(code, after_date=pred_date, max_trading_days=5)
+        review_after_date = resolve_review_after_date(pred)
+        actual = await fetch_actual_week_performance(code, after_date=review_after_date, max_trading_days=5)
         if actual.get("status") != "ok":
             raise ValueError(actual.get("error") or "无法获取本周真实 K 线行情")
 

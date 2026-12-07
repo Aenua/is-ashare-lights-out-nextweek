@@ -288,6 +288,7 @@ class TokenTracker:
                 "prompt_tokens": resp.prompt_tokens,
                 "completion_tokens": resp.completion_tokens,
                 "total_tokens": resp.total_tokens,
+                "cached_tokens": int(getattr(resp, "cached_tokens", 0) or 0),
             }
         )
 
@@ -300,13 +301,17 @@ class TokenTracker:
         by_provider: dict[str, dict[str, int]] = {}
         for c in self.calls:
             p = c["provider"]
-            bucket = by_provider.setdefault(p, {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0})
+            bucket = by_provider.setdefault(
+                p, {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cached_tokens": 0, "calls": 0}
+            )
             bucket["prompt_tokens"] += c["prompt_tokens"]
             bucket["completion_tokens"] += c["completion_tokens"]
             bucket["total_tokens"] += c["total_tokens"]
+            bucket["cached_tokens"] += c.get("cached_tokens", 0)
             bucket["calls"] += 1
         return {
             "total_tokens": sum(c["total_tokens"] for c in self.calls),
+            "cached_tokens": sum(c.get("cached_tokens", 0) for c in self.calls),
             "by_provider": by_provider,
             "search": {"calls": self.search_calls, "provider": self.search_provider},
             "calls": self.calls,
@@ -717,7 +722,11 @@ async def run_weekly_debate(
     )
 
     # Step 2: Deterministic lossless structured table + LLM digest of unstructured texts ONLY
-    await emit("fact_sheet", "正在确定性拼装无损一手事实总表，并提炼公告/研报/调研问答与数值风控摘要...", None)
+    await emit(
+        "fact_sheet",
+        f"正在确定性拼装无损一手事实总表，并由 {deepseek_client.model} 提炼公告/研报/调研问答与数值风控摘要...",
+        None,
+    )
     fs_usr = build_fact_sheet_user_prompt(packet, time_ctx=time_ctx, extra_web_items=bocha_shared)
     fact_sheet = await _call_json_deepseek(
         deepseek_client,
@@ -890,6 +899,8 @@ async def run_weekly_debate(
     model_cfg = {
         "gemini_model": gemini_client.model,
         "deepseek_model": deepseek_client.model,
+        "cleaning_provider": settings.get("cleaning_provider", "gemini"),
+        "cleaning_model": deepseek_client.model,
         "google_search": gemini_client.enable_search,
         "bocha_enabled": bocha_client.enabled,
         "custom_focus": custom_focus,
@@ -899,6 +910,7 @@ async def run_weekly_debate(
         "symbol": packet["symbol"],
         "name": packet["name"],
         "as_of": packet["as_of"],
+        "time_ctx": time_ctx,
         "quote": packet.get("quote"),
         "technicals": packet.get("technicals"),
         "chips": packet.get("chips"),

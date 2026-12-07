@@ -488,19 +488,43 @@
             </div>
           </div>
 
-          <!-- 2. 数据清理（与上方格式完全一致：API Key → 模型 → 其它） -->
+          <!-- 2. 数据清理（支持复用 Gemini 密钥或接入 DeepSeek / OpenAI 兼容） -->
           <div class="surface-card settings-card role-card-clean">
             <div class="settings-card-head">
               <div class="settings-card-title">
                 <strong>数据清理</strong>
                 <select class="provider-select role-clean" name="cleaning_provider" id="cleaning-provider-select" aria-label="数据清理服务商">
+                  <option value="gemini">Gemini（复用推理 Key）</option>
                   <option value="deepseek">DeepSeek</option>
                   <option value="openai_compat">其他模型（OpenAI 兼容）</option>
                 </select>
               </div>
               <span class="status-badge" id="badge-cleaning">未配置</span>
             </div>
-            <div class="form-stack">
+            <!-- Gemini 清洗模型字段：复用上方 Gemini API Key -->
+            <div class="form-stack" id="cleaning-gemini-fields">
+              <div class="two-col">
+                <label class="field">
+                  <span>清洗 / 巡检模型</span>
+                  <select id="cleaning-gemini-model-select">
+                    <option value="gemini-4-neon">Gemini 4 Neon（推荐）</option>
+                    <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
+                    <option value="gemini-4-carbon">Gemini 4 Carbon</option>
+                    <option value="gemini-4-argon">Gemini 4 Argon</option>
+                    <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
+                    <option value="gemini-2.5-flash-lite">Gemini 2.5 Flash Lite</option>
+                    <option value="__custom__">自定义模型 ID...</option>
+                  </select>
+                  <input type="text" name="cleaning_gemini_model" id="cleaning-gemini-model-input" placeholder="输入 Gemini 清洗模型 ID" style="display:none; margin-top:4px;" />
+                </label>
+                <div class="field">
+                  <span>API Key 来源</span>
+                  <div class="muted small" style="padding:8px 0;">自动复用上方「推理与评估」中的 Gemini API Key 与网络代理，无需重复配置。</div>
+                </div>
+              </div>
+            </div>
+            <!-- DeepSeek / OpenAI 兼容字段 -->
+            <div class="form-stack" id="cleaning-compat-fields" style="display:none;">
               <div class="api-key-box">
                 <span class="api-key-tag">API Key</span>
                 <input type="password" name="deepseek_api_key" placeholder="输入密钥" autocomplete="off" />

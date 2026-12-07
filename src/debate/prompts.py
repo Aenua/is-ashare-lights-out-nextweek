@@ -207,6 +207,25 @@ def build_fact_sheet_user_prompt(
     )
 
 
+def build_shared_system_prompt(
+    packet: dict[str, Any],
+    fact_sheet: dict[str, Any],
+    time_ctx: dict[str, str] | None = None,
+    week_label: str = "",
+    shared_prefix: str = "",
+) -> str:
+    """Byte-identical `systemInstruction` shared by all 7 blind stages for true Gemini Implicit Prefix Caching."""
+    prefix = shared_prefix or build_shared_dossier_prefix(
+        packet, fact_sheet, time_ctx=time_ctx, week_label=week_label
+    )
+    return (
+        f"你是 A 股多智能体投研辩论与风控系统成员，当前参与标的 {packet['name']}({packet['symbol']}) 的严格盲测周度推演（不可臆测用户持仓成本）。\n"
+        f"{SAFETY_RULE}\n\n"
+        f"以下为全体辩论成员共享的【唯一无损基准卷宗】（含时间锚点、100%无损官方结构化事实总表、非结构化舆情摘要与完整编号证据；所有角色均以此为共同事实底稿）：\n\n"
+        f"{prefix}"
+    )
+
+
 def build_bull_r1_prompts(
     packet: dict[str, Any],
     fact_sheet: dict[str, Any],
@@ -218,25 +237,35 @@ def build_bull_r1_prompts(
     shared_prefix: str = "",
     has_external_web: bool = False,
 ) -> tuple[str, str]:
-    time_block = format_time_context_block(time_ctx, week_label=week_label)
     if allow_google_search:
-        search_hint = "请结合共享无损卷宗，并主动使用联网搜索补充该股票/行业近 7 天的潜在利好催化（中标订单/产品涨价/互动易回复/政策催化）。"
+        search_hint = "请结合系统共享无损卷宗，并主动使用联网搜索补充该股票/行业近 7 天的潜在利好催化（中标订单/产品涨价/互动易回复/政策催化）。"
         hl_rule = "通过外部联网搜索补充到的 1~3 条最新催化事实(含日期与来源)；若未搜到任何外部新增信息则必须返回空数组 []"
     elif has_external_web:
-        search_hint = "请深度挖掘共享无损卷宗与下方已过滤的外部增量检索线索，提炼支撑未来 5 个交易日走强的最硬看多逻辑。"
+        search_hint = "请深度挖掘系统共享无损卷宗与下方已过滤的外部增量检索线索，提炼支撑未来 5 个交易日走强的最硬看多逻辑。"
         hl_rule = "仅摘录下方【外部增量检索线索】中真正有价值的 1~3 条事实(含日期)；禁止把卷宗内自带的 F/N/W 数据冒充联网检索成果"
     else:
-        search_hint = "请深度挖掘共享无损卷宗（所有结构化数据、公告、研报与调研原文已完整提供），提炼支撑未来 5 个交易日走强的最硬看多逻辑。"
+        search_hint = "请深度挖掘系统共享无损卷宗（所有结构化数据、公告、研报与调研原文已完整提供），提炼支撑未来 5 个交易日走强的最硬看多逻辑。"
         hl_rule = "本轮外部联网检索收录为 0 篇，必须严格返回空数组 []！严禁把内置 F/N/W/A 证据包装成联网检索亮点"
 
-    system = f"""你是【多方研究员（Bull）】。当前推演目标：{packet['name']}({packet['symbol']})。
-{time_block}
+    system = build_shared_system_prompt(
+        packet, fact_sheet, time_ctx=time_ctx, week_label=week_label, shared_prefix=shared_prefix
+    )
+    focus_line = f"\n用户补充关注点：{custom_focus}\n" if custom_focus else ""
+    if bocha_items:
+        bocha_txt = "\n\n【本轮外部增量检索线索（多方维度，已去重过滤）】\n" + "\n".join(
+            f"- ({x.get('date','')}) {x.get('title','')}: {x.get('snippet','')} [{x.get('url','')}]"
+            for x in bocha_items
+        )
+    else:
+        bocha_txt = "\n\n【本轮外部增量检索线索】\n（本轮外部增量检索收录为 0 篇，search_highlights 请返回 []）"
+
+    user = f"""【当前角色与任务】你是【多方研究员（Bull）】，正在撰写 {packet['name']}({packet['symbol']}) 的【第1轮多方看多报告】（推演周期：{week_label}）。
 你处于【第1轮独立调研阶段】：你看不到空方任何材料，也不知道用户的持仓成本（严格盲测）。
 {search_hint}
 要求：
 1. 给出 3~5 条最具说服力的看多核心理由，每条必须附带明确原因和具体证据编号（如 [Q1]/[T3]/[C6]/[F17]/[E1]）或真实搜索 URL。
-2. 严禁无证据编造；严禁将【除权前未复权价】或【疑似单位异常数值】当作有效上涨空间论据；若该票当前基本面、估值分位与资金面确实极弱，必须诚实标注较低的 stance_strength 与 confidence。
-{SAFETY_RULE}
+2. 严禁无证据编造；严禁将【除权前未复权价】或【疑似单位异常数值】当作有效上涨空间论据；若该票当前基本面、估值分位与资金面确实极弱，必须诚实标注较低的 stance_strength 与 confidence。{focus_line}{bocha_txt}
+
 请只输出一个合法 JSON 对象（不要在 JSON 外写多余说明）：
 {{
   "stance_strength": 1到10的整数,
@@ -252,23 +281,6 @@ def build_bull_r1_prompts(
   "weak_link": "多方坦承自身逻辑中最脆弱的环节",
   "search_highlights": ["{hl_rule}"]
 }}"""
-
-    prefix = shared_prefix or build_shared_dossier_prefix(packet, fact_sheet, time_ctx=time_ctx, week_label=week_label)
-    focus_line = f"\n用户补充关注点：{custom_focus}\n" if custom_focus else ""
-    bocha_txt = ""
-    if bocha_items:
-        bocha_txt = "\n\n【本轮外部增量检索线索（多方维度，已去重过滤）】\n" + "\n".join(
-            f"- ({x.get('date','')}) {x.get('title','')}: {x.get('snippet','')} [{x.get('url','')}]"
-            for x in bocha_items
-        )
-    else:
-        bocha_txt = "\n\n【本轮外部增量检索线索】\n（本轮外部增量检索收录为 0 篇，search_highlights 请返回 []）"
-
-    user = (
-        f"{prefix}\n\n"
-        f"任务：请为 {packet['name']}({packet['symbol']}) 撰写【第1轮多方看多报告】（推演周期：{week_label}）。{focus_line}"
-        f"{bocha_txt}"
-    )
     return system, user
 
 
@@ -283,26 +295,36 @@ def build_bear_r1_prompts(
     shared_prefix: str = "",
     has_external_web: bool = False,
 ) -> tuple[str, str]:
-    time_block = format_time_context_block(time_ctx, week_label=week_label)
     if allow_google_search:
-        search_hint = "请结合共享无损卷宗，并主动使用联网搜索定向挖掘反共识风险信号（竞品冲击、降价/产能过剩、客户砍单、监管/舆情突发、买方质疑）。"
+        search_hint = "请结合系统共享无损卷宗，并主动使用联网搜索定向挖掘反共识风险信号（竞品冲击、降价/产能过剩、客户砍单、监管/舆情突发、买方质疑）。"
         hl_rule = "通过外部联网搜索挖出的 1~3 条反共识风险事实(含日期与来源)；若未搜到任何外部新增信息则必须返回空数组 []"
     elif has_external_web:
-        search_hint = "请深度审视共享无损卷宗（重点排查 KDJ 超买/周线弱势、逐日主力与小单背离、应收/商誉/现金流异常、EPS下调、高估值分位、机构减持、弱行业排名、期指贴水）以及下方已过滤的反共识外部线索。"
+        search_hint = "请深度审视系统共享无损卷宗（重点排查 KDJ 超买/周线弱势、逐日主力与小单背离、应收/商誉/现金流异常、EPS下调、高估值分位、机构减持、弱行业排名、期指贴水）以及下方已过滤的反共识外部线索。"
         hl_rule = "仅摘录下方【外部反共识风险线索】中真正有价值的 1~3 条事实(含日期)；禁止把卷宗内自带的 F/N/W 数据冒充联网检索成果"
     else:
-        search_hint = "请深度审视共享无损卷宗（重点排查 KDJ 超买/周线弱势、逐日主力与小单背离、应收/商誉/现金流异常、EPS下调、高估值分位、机构减持、弱行业排名、期指贴水与临近事件风险）。"
+        search_hint = "请深度审视系统共享无损卷宗（重点排查 KDJ 超买/周线弱势、逐日主力与小单背离、应收/商誉/现金流异常、EPS下调、高估值分位、机构减持、弱行业排名、期指贴水与临近事件风险）。"
         hl_rule = "本轮外部联网检索收录为 0 篇，必须严格返回空数组 []！严禁把内置 F/N/W/A 证据包装成联网检索亮点"
 
-    system = f"""你是【空方风控官（Bear）】。当前推演目标：{packet['name']}({packet['symbol']}) 的下跌与“关灯”风险。
-{time_block}
+    system = build_shared_system_prompt(
+        packet, fact_sheet, time_ctx=time_ctx, week_label=week_label, shared_prefix=shared_prefix
+    )
+    focus_line = f"\n用户补充关注点：{custom_focus}\n" if custom_focus else ""
+    if bocha_items:
+        bocha_txt = "\n\n【本轮外部反共识风险线索（空方维度，已去重过滤）】\n" + "\n".join(
+            f"- ({x.get('date','')}) {x.get('title','')}: {x.get('snippet','')} [{x.get('url','')}]"
+            for x in bocha_items
+        )
+    else:
+        bocha_txt = "\n\n【本轮外部反共识风险线索】\n（本轮外部增量检索收录为 0 篇，search_highlights 请返回 []）"
+
+    user = f"""【当前角色与任务】你是【空方风控官（Bear）】，正在撰写 {packet['name']}({packet['symbol']}) 的【第1轮空方反共识风控报告】（推演周期：{week_label}）。
 你处于【第1轮独立调研阶段】：你看不到多方任何材料，也不知道用户的持仓成本（严格盲测）。
 重要原则——【反共识独立思维】：A 股主流研报和媒体天然偏唱多，你的职责是刻意跳出主流乐观情绪！
 {search_hint}
 要求：
 1. 给出 3~5 条最具杀伤力的看空/避险核心理由，每条必须附带明确原因和具体证据编号（如 [T3]/[C6]/[R19]/[E2]）或真实搜索 URL。
-2. 严禁危言耸听或凭空编造；若该票确实风控极稳、没有硬利空，须诚实降低 stance_strength 与 confidence。
-{SAFETY_RULE}
+2. 严禁危言耸听或凭空编造；若该票确实风控极稳、没有硬利空，须诚实降低 stance_strength 与 confidence。{focus_line}{bocha_txt}
+
 请只输出一个合法 JSON 对象（不要在 JSON 外写多余说明）：
 {{
   "stance_strength": 1到10的整数,
@@ -318,23 +340,6 @@ def build_bear_r1_prompts(
   "weak_link": "空方坦承自身最可能被证伪（踏空）的环节",
   "search_highlights": ["{hl_rule}"]
 }}"""
-
-    prefix = shared_prefix or build_shared_dossier_prefix(packet, fact_sheet, time_ctx=time_ctx, week_label=week_label)
-    focus_line = f"\n用户补充关注点：{custom_focus}\n" if custom_focus else ""
-    bocha_txt = ""
-    if bocha_items:
-        bocha_txt = "\n\n【本轮外部反共识风险线索（空方维度，已去重过滤）】\n" + "\n".join(
-            f"- ({x.get('date','')}) {x.get('title','')}: {x.get('snippet','')} [{x.get('url','')}]"
-            for x in bocha_items
-        )
-    else:
-        bocha_txt = "\n\n【本轮外部反共识风险线索】\n（本轮外部增量检索收录为 0 篇，search_highlights 请返回 []）"
-
-    user = (
-        f"{prefix}\n\n"
-        f"任务：请为 {packet['name']}({packet['symbol']}) 撰写【第1轮空方反共识风控报告】（推演周期：{week_label}）。{focus_line}"
-        f"{bocha_txt}"
-    )
     return system, user
 
 
@@ -347,14 +352,21 @@ def build_judge_r1_prompts(
     time_ctx: dict[str, str] | None = None,
     shared_prefix: str = "",
 ) -> tuple[str, str]:
-    time_block = format_time_context_block(time_ctx, week_label=week_label)
-    system = f"""你是【独立投研裁判（Judge）】。当前正在主持 {packet['name']}({packet['symbol']}) 走势辩论的【第1轮审理】。
-{time_block}
+    system = build_shared_system_prompt(
+        packet, fact_sheet, time_ctx=time_ctx, week_label=week_label, shared_prefix=shared_prefix
+    )
+    user = f"""【当前角色与任务】你是【独立投研裁判（Judge）】，正在主持 {packet['name']}({packet['symbol']}) 走势辩论的【第1轮审理】（推演周期：{week_label}）。
 核心纪律（防止锚定偏差与误杀真数据）：
 - 本轮【严禁】提前给出最终涨跌结论或站队！
-- 你手里拥有与多空双方完全一致的【共享无损投研卷宗】（包含完整原始编号 `[Q#]/[T#]/[C#]/[F#]/[R#]/[M#]`）。质疑任何一方“数据有误或编造”之前，必须先核对无损结构化总表中的对应原编号，绝不可误杀真实一手数据！
+- 你手里拥有与多空双方完全一致的【系统共享无损卷宗】（包含完整原始编号 `[Q#]/[T#]/[C#]/[F#]/[R#]/[M#]`）。质疑任何一方“数据有误或编造”之前，必须先核对无损结构化总表中的对应原编号，绝不可误杀真实一手数据！
 - 核查双方证据真伪、识别谁在强行蹭热点/混淆除权前后口径/错位时间周期，提炼真正决定目标推演周期走势的 3~4 个核心争议焦点，并给出 2 个简洁高命中的 `followup_queries`（每条 2~3 个词，以股票简称或核心业务词开头，不含标点符号，专门查证当前卷宗里缺失的最新事实）。
-{SAFETY_RULE}
+
+【多方第1轮陈述】
+{json.dumps(bull_r1, ensure_ascii=False)}
+
+【空方第1轮陈述】
+{json.dumps(bear_r1, ensure_ascii=False)}
+
 严格输出 JSON 对象：
 {{
   "preliminary_observation": "客观中立的庭审摘要（说明目前双方各自最有力的筹码与盲区，不提前定性涨跌）",
@@ -370,13 +382,6 @@ def build_judge_r1_prompts(
   ],
   "evidence_audit": "逐项核验双方引用的原始编号是否真实、是否存在除权口径混淆或疑似数量级异常"
 }}"""
-
-    prefix = shared_prefix or build_shared_dossier_prefix(packet, fact_sheet, time_ctx=time_ctx, week_label=week_label)
-    user = (
-        f"{prefix}\n\n"
-        f"【多方第1轮陈述】\n{json.dumps(bull_r1, ensure_ascii=False)}\n\n"
-        f"【空方第1轮陈述】\n{json.dumps(bear_r1, ensure_ascii=False)}"
-    )
     return system, user
 
 
@@ -389,16 +394,28 @@ def build_dispute_fact_check_prompts(
     shared_prefix: str = "",
 ) -> tuple[str, str]:
     """Prompt for high-rigor neutral dispute fact-checker between Round 1 and Round 2."""
-    time_block = format_time_context_block(time_ctx)
-    system = f"""你是【中立争议事实审计核查员（Neutral Fact-Checker）】。
-{time_block}
-你的唯一职责是：针对 {packet['name']}({packet['symbol']}) 第 1 轮辩论中裁判提炼的核心争议焦点，逐条对照【共享无损投研卷宗】全量一手数字与第 2 轮追加检索资料，做 100% 客观、无立场的审计级事实核验。
+    system = build_shared_system_prompt(
+        packet, fact_sheet, time_ctx=time_ctx, shared_prefix=shared_prefix
+    )
+    if followup_web_items:
+        followup_txt = "\n\n【第2轮定向检索到的相关资料】\n" + "\n".join(
+            f"- [追证{i}] ({x.get('date','')}) {x.get('title','')}: {x.get('snippet','')} (来源:{x.get('site','')}, URL:{x.get('url','')})"
+            for i, x in enumerate(followup_web_items, start=1)
+        )
+    else:
+        followup_txt = "\n\n【第2轮定向检索到的相关资料】\n（本轮外部定向追证收录为 0 篇，请直接基于系统共享无损卷宗做逐条交叉审计）"
+
+    user = f"""【当前角色与任务】你是【中立争议事实审计核查员（Neutral Fact-Checker）】。
+你的唯一职责是：针对 {packet['name']}({packet['symbol']}) 第 1 轮辩论中裁判提炼的核心争议焦点，逐条对照【系统共享无损卷宗】全量一手数字与第 2 轮追加检索资料，做 100% 客观、无立场的审计级事实核验。
 严格纪律：
 - 严禁预测涨跌，严禁替多方或空方站队；
 - 必须直接核对无损结构化总表中的原始编号（如 `[T3]` 的 KDJ、`[C6]` 的超大单/小单、`[F*]` 的研报/调研原文与除权标注），若裁判一审误判了某方引用的真实一手数据，必须明确纠偏；
 - 同步执行金融数值数量级与除权口径审计，拦截单位错位或除权前未复权价；
 - 无法查证的内容必须如实标注“缺乏证据”并写入 `unverified_gaps`，绝不脑补。
-{SAFETY_RULE}
+
+【裁判第1轮核心争议焦点与证据审查】
+{json.dumps({'key_disputes': judge_r1.get('key_disputes', []), 'evidence_audit': judge_r1.get('evidence_audit', '')}, ensure_ascii=False)}{followup_txt}
+
 严格输出 JSON 对象：
 {{
   "overall_verification": "一句话客观总结本轮核查后的关键硬事实（不预测涨跌）",
@@ -412,21 +429,6 @@ def build_dispute_fact_check_prompts(
     }}
   ]
 }}"""
-
-    if followup_web_items:
-        followup_txt = "\n\n【第2轮定向检索到的相关资料】\n" + "\n".join(
-            f"- [追证{i}] ({x.get('date','')}) {x.get('title','')}: {x.get('snippet','')} (来源:{x.get('site','')}, URL:{x.get('url','')})"
-            for i, x in enumerate(followup_web_items, start=1)
-        )
-    else:
-        followup_txt = "\n\n【第2轮定向检索到的相关资料】\n（本轮外部定向追证收录为 0 篇，请直接基于共享无损卷宗做逐条交叉审计）"
-
-    prefix = shared_prefix or build_shared_dossier_prefix(packet, fact_sheet, time_ctx=time_ctx)
-    user = (
-        f"{prefix}\n\n"
-        f"【裁判第1轮核心争议焦点与证据审查】\n{json.dumps({'key_disputes': judge_r1.get('key_disputes', []), 'evidence_audit': judge_r1.get('evidence_audit', '')}, ensure_ascii=False)}"
-        f"{followup_txt}"
-    )
     return system, user
 
 
@@ -447,16 +449,38 @@ def build_round2_rebuttal_prompts(
     role_cn = "多方研究员（Bull）" if is_bull else "空方风控官（Bear）"
     opp_cn = "空方" if is_bull else "多方"
     my_questions = judge_r1.get("questions_for_bull" if is_bull else "questions_for_bear") or []
-    time_block = format_time_context_block(time_ctx, week_label=week_label)
 
-    system = f"""你是【{role_cn}】，现在进入 {packet['name']}({packet['symbol']}) 的【第2轮交叉质证辩论】。
-{time_block}
-你拥有完整的【共享无损投研卷宗】，并已看到{opp_cn}的第1轮材料、裁判质证清单与中立争议事实核查结论。
+    system = build_shared_system_prompt(
+        packet, fact_sheet, time_ctx=time_ctx, week_label=week_label, shared_prefix=shared_prefix
+    )
+    followup_txt = ""
+    if followup_web_items:
+        followup_txt = "\n\n【第2轮针对裁判争议焦点的追加查证资料】\n" + "\n".join(
+            f"- [追证{i}] [{x.get('dim_label','争议核查')}] ({x.get('date','')}) {x.get('title','')}: {x.get('snippet','')} [{x.get('url','')}]"
+            for i, x in enumerate(followup_web_items, start=1)
+        )
+    fact_check_txt = ""
+    if dispute_fact_check and dispute_fact_check.get("dispute_verifications"):
+        fact_check_txt = f"\n\n【中立争议事实审计核查结论（双方须直面事实）】\n{json.dumps(dispute_fact_check, ensure_ascii=False)}"
+
+    user = f"""【当前角色与任务】你是【{role_cn}】，现在进入 {packet['name']}({packet['symbol']}) 的【第2轮交叉质证辩论】（推演周期：{week_label}）。
+你拥有完整的【系统共享无损卷宗】，并已看到{opp_cn}的第1轮材料、裁判质证清单与中立争议事实核查结论。
 要求：
 1. 逐条正面回应裁判给你的质证问题，不得回避；若裁判一审误判了你引用的真实一手编号，可直接引用无损卷宗原编号据理力争，切勿盲目认错撤回真实数据！
 2. 精准反驳{opp_cn}最有杀伤力的 2~3 个论点（指出其时间错配、已被股价计价、除权口径问题或数据瑕疵）。
 3. 保持专业诚实：如果{opp_cn}某个论点经核查确实有硬证据支撑，应诚实承认并在修正后的陈述中说明为何己方主线仍占优（或下调信心分）。
-{SAFETY_RULE}
+
+【己方第1轮材料】
+{json.dumps(own_r1, ensure_ascii=False)}
+
+【{opp_cn}第1轮材料】
+{json.dumps(opp_r1, ensure_ascii=False)}
+
+【裁判第1轮争议焦点】
+{json.dumps(judge_r1.get('key_disputes', []), ensure_ascii=False)}
+【裁判向你提出的必答题】
+{json.dumps(my_questions, ensure_ascii=False)}{followup_txt}{fact_check_txt}
+
 严格输出 JSON 对象：
 {{
   "rebuttals": [
@@ -469,25 +493,6 @@ def build_round2_rebuttal_prompts(
   "updated_confidence": 0到100整数,
   "closing_statement": "终局总结陈述（80字内，严格聚焦目标推演周期内的5个交易日）"
 }}"""
-
-    followup_txt = ""
-    if followup_web_items:
-        followup_txt = "\n\n【第2轮针对裁判争议焦点的追加查证资料】\n" + "\n".join(
-            f"- [追证{i}] [{x.get('dim_label','争议核查')}] ({x.get('date','')}) {x.get('title','')}: {x.get('snippet','')} [{x.get('url','')}]"
-            for i, x in enumerate(followup_web_items, start=1)
-        )
-    fact_check_txt = ""
-    if dispute_fact_check and dispute_fact_check.get("dispute_verifications"):
-        fact_check_txt = f"\n\n【中立争议事实审计核查结论（双方须直面事实）】\n{json.dumps(dispute_fact_check, ensure_ascii=False)}"
-
-    prefix = shared_prefix or build_shared_dossier_prefix(packet, fact_sheet, time_ctx=time_ctx, week_label=week_label)
-    user = (
-        f"{prefix}\n\n"
-        f"【己方第1轮材料】\n{json.dumps(own_r1, ensure_ascii=False)}\n\n"
-        f"【{opp_cn}第1轮材料】\n{json.dumps(opp_r1, ensure_ascii=False)}\n\n"
-        f"【裁判第1轮争议焦点】\n{json.dumps(judge_r1.get('key_disputes', []), ensure_ascii=False)}\n"
-        f"【裁判向你提出的必答题】\n{json.dumps(my_questions, ensure_ascii=False)}{followup_txt}{fact_check_txt}"
-    )
     return system, user
 
 
@@ -506,14 +511,40 @@ def build_judge_r2_verdict_prompts(
     shared_prefix: str = "",
 ) -> tuple[str, str]:
     last_price = (packet.get("quote") or {}).get("price") or (packet.get("technicals") or {}).get("last_close")
-    time_block = format_time_context_block(time_ctx, week_label=week_label)
-    system = f"""你是【独立投研裁判（Judge）】，现在对 {packet['name']}({packet['symbol']}) 下达【最终盲测裁决】。
-{time_block}
+    system = build_shared_system_prompt(
+        packet, fact_sheet, time_ctx=time_ctx, week_label=week_label, shared_prefix=shared_prefix
+    )
+    followup_txt = ""
+    if followup_web_items:
+        followup_txt = "\n\n【第2轮针对争议焦点的追加核查证据】\n" + "\n".join(
+            f"- [追证{i}] [{x.get('dim_label','争议核查')}] ({x.get('date','')}) {x.get('title','')}: {x.get('snippet','')} [{x.get('url','')}]"
+            for i, x in enumerate(followup_web_items, start=1)
+        )
+    fact_check_txt = ""
+    if dispute_fact_check and dispute_fact_check.get("dispute_verifications"):
+        fact_check_txt = f"\n\n【中立争议事实审计核查结论】\n{json.dumps(dispute_fact_check, ensure_ascii=False)}"
+
+    user = f"""【当前角色与任务】你是【独立投研裁判（Judge）】，现在对 {packet['name']}({packet['symbol']}) 下达【最终盲测裁决】（推演周期：{week_label}）。
 当前参考最新价：{last_price} 元。你不知道用户是否持股或成本价，必须给出 100% 客观、刚性、可验证的判断，严禁模棱两可的“进可攻退可守”算命话术！
 区间与日期校准纪律：
-1. 给出 `expected_low_pct` 与 `expected_high_pct` 时，必须参考无损卷宗中该股的【近52周历史周涨跌幅分位(P10/P50/P90)与推算周自然波幅(ATR)】，避免给出脱离个股真实波动率的拍脑袋区间。
-2. `key_watch_dates` 与 `detailed_rationale` 中的每一个日期与事件（如周一开盘验证、股东大会、交割日、解禁日等），必须严格落在上述【推演覆盖交易日】内并核对星期几，严禁张冠李戴到其他周！
-{SAFETY_RULE}
+1. 给出 `expected_low_pct` 与 `expected_high_pct` 时，必须参考系统共享无损卷宗中该股的【近52周历史周涨跌幅分位(P10/P50/P90)与推算周自然波幅(ATR)】，避免给出脱离个股真实波动率的拍脑袋区间。
+2. `key_watch_dates` 与 `detailed_rationale` 中的每一个日期与事件（如周一开盘验证、股东大会、交割日、解禁日等），必须严格落在时间锚点的【推演覆盖交易日】内并核对星期几，严禁张冠李戴到其他周！
+
+【第1轮：多方】
+{json.dumps(bull_r1, ensure_ascii=False)}
+
+【第1轮：空方】
+{json.dumps(bear_r1, ensure_ascii=False)}
+
+【第1轮：裁判质证】
+{json.dumps(judge_r1, ensure_ascii=False)}{followup_txt}{fact_check_txt}
+
+【第2轮：多方反击】
+{json.dumps(bull_r2, ensure_ascii=False)}
+
+【第2轮：空方反击】
+{json.dumps(bear_r2, ensure_ascii=False)}
+
 严格输出 JSON 对象：
 {{
   "lights_rating": "必须严格从以下5档选1个：吃大肉 | 小吃一口 | 震荡磨人 | 关灯预警 | 关灯吃面",
@@ -535,26 +566,6 @@ def build_judge_r2_verdict_prompts(
   "detailed_rationale": "300~500字结构化裁判书：为何采信一方、如何权衡大盘情绪与个股筹码/催化、本推演周期节奏预判",
   "key_watch_dates": ["本推演周期内需要重点盯盘的具体日期与事件，没有则写空数组"]
 }}"""
-
-    followup_txt = ""
-    if followup_web_items:
-        followup_txt = "\n\n【第2轮针对争议焦点的追加核查证据】\n" + "\n".join(
-            f"- [追证{i}] [{x.get('dim_label','争议核查')}] ({x.get('date','')}) {x.get('title','')}: {x.get('snippet','')} [{x.get('url','')}]"
-            for i, x in enumerate(followup_web_items, start=1)
-        )
-    fact_check_txt = ""
-    if dispute_fact_check and dispute_fact_check.get("dispute_verifications"):
-        fact_check_txt = f"\n\n【中立争议事实审计核查结论】\n{json.dumps(dispute_fact_check, ensure_ascii=False)}"
-
-    prefix = shared_prefix or build_shared_dossier_prefix(packet, fact_sheet, time_ctx=time_ctx, week_label=week_label)
-    user = (
-        f"{prefix}\n\n"
-        f"【第1轮：多方】\n{json.dumps(bull_r1, ensure_ascii=False)}\n\n"
-        f"【第1轮：空方】\n{json.dumps(bear_r1, ensure_ascii=False)}\n\n"
-        f"【第1轮：裁判质证】\n{json.dumps(judge_r1, ensure_ascii=False)}{followup_txt}{fact_check_txt}\n\n"
-        f"【第2轮：多方反击】\n{json.dumps(bull_r2, ensure_ascii=False)}\n\n"
-        f"【第2轮：空方反击】\n{json.dumps(bear_r2, ensure_ascii=False)}"
-    )
     return system, user
 
 

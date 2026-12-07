@@ -66,10 +66,11 @@ class MockGemini(GeminiClient):
 
     async def generate(self, system_prompt: str, user_prompt: str, **kwargs: Any) -> LLMResponse:
         self.google_search_flags.append(bool(kwargs.get("use_google_search", False)))
-        if "个人仓位风控顾问" not in system_prompt and "复盘教练" not in system_prompt:
-            self.blind_prompts.append((system_prompt[:40], user_prompt))
+        combined = f"{system_prompt}\n{user_prompt}"
+        if "个人仓位风控顾问" not in combined and "复盘教练" not in combined and "深度修正裁决" not in combined:
+            self.blind_prompts.append((system_prompt, user_prompt))
 
-        if "多方研究员" in system_prompt and "第1轮" in system_prompt:
+        if "多方研究员" in combined and "第1轮" in combined:
             payload = {
                 "stance_strength": 7,
                 "core_thesis": "估值低位叠加资金回流，下周有望企稳上行",
@@ -78,7 +79,7 @@ class MockGemini(GeminiClient):
                 "search_highlights": ["2026-12-05 渠道批价企稳"],
             }
             sources = [{"title": "渠道调研", "url": "https://example.com/bull"}]
-        elif "空方风控官" in system_prompt and "第1轮" in system_prompt:
+        elif "空方风控官" in combined and "第1轮" in combined:
             payload = {
                 "stance_strength": 6,
                 "core_thesis": "消费复苏斜率偏慢，上方套牢盘压制反弹高度",
@@ -87,7 +88,7 @@ class MockGemini(GeminiClient):
                 "search_highlights": ["2026-12-05 机构下调板块增速预期"],
             }
             sources = [{"title": "反共识风控", "url": "https://example.com/bear"}]
-        elif "第1轮审理" in system_prompt:
+        elif "第1轮审理" in combined:
             payload = {
                 "preliminary_observation": "多方看资金回流，空方看上方套牢盘压制，核心在于量能能否突破。",
                 "consensus_facts": ["现价位于1513元附近"],
@@ -98,7 +99,7 @@ class MockGemini(GeminiClient):
                 "evidence_audit": "双方均引用了有效证据。",
             }
             sources = []
-        elif "中立争议事实审计核查员" in system_prompt:
+        elif "中立争议事实审计核查员" in combined:
             payload = {
                 "overall_verification": "经无损卷宗与追加检索交叉审计，核心争议已核验完毕。",
                 "dispute_verifications": [
@@ -112,7 +113,7 @@ class MockGemini(GeminiClient):
                 ],
             }
             sources = []
-        elif "第2轮交叉质证" in system_prompt:
+        elif "第2轮交叉质证" in combined:
             payload = {
                 "rebuttals": [{"target_opponent_point": "核心分歧", "counter_argument": "正面回应", "evidence_refs": ["E1"]}],
                 "answers_to_judge": [{"question": "裁判问题", "answer": "补充举证"}],
@@ -121,7 +122,7 @@ class MockGemini(GeminiClient):
                 "closing_statement": "维持己方核心判断。",
             }
             sources = []
-        elif "最终盲测裁决" in system_prompt:
+        elif "最终盲测裁决" in combined:
             payload = {
                 "lights_rating": "小吃一口",
                 "expected_direction": "UP",
@@ -139,7 +140,7 @@ class MockGemini(GeminiClient):
                 "key_watch_dates": ["周三社融数据"],
             }
             sources = []
-        elif "个人仓位风控顾问" in system_prompt:
+        elif "个人仓位风控顾问" in combined:
             payload = {
                 "position_status": "当前持仓小幅浮盈，具备一定安全垫。",
                 "action_summary": "依托1480支撑持有，冲高至1565附近分批止盈。",
@@ -149,7 +150,7 @@ class MockGemini(GeminiClient):
                 "risk_control_line": "1480元作为本周止盈/风控观察线。",
             }
             sources = []
-        elif "深度修正裁决" in system_prompt:
+        elif "深度修正裁决" in combined:
             payload = {
                 "revision_reason": "突发减持且放量跌破1480支撑，下调评级为关灯预警。",
                 "v1_audit": "v1低估了突发减持抛压。",
@@ -251,8 +252,8 @@ def test_full_debate_tracking_revision_and_review_loop(tmp_path: Path) -> None:
 
     # CRITICAL INVARIANT: Verify user's personal cost (1388.88) NEVER leaked into blind Bull/Bear/Judge/FactCheck prompts!
     assert len(mock_gm.blind_prompts) == 7  # bull_r1, bear_r1, judge_r1, fact_check, bull_r2, bear_r2, judge_r2
-    for stage_tag, prompt_text in mock_gm.blind_prompts:
-        assert "1388.88" not in prompt_text, f"Position cost leaked into blind stage: {stage_tag}"
+    for sys_text, usr_text in mock_gm.blind_prompts:
+        assert "1388.88" not in sys_text and "1388.88" not in usr_text, "Position cost leaked into blind stage"
 
     # 2. Mid-week Tier 1 lightweight check (DeepSeek)
     chk = asyncio.run(
@@ -386,11 +387,11 @@ def test_deep_web_research_6_plus_2_and_dedupe(tmp_path: Path) -> None:
     assert len(fc.get("dispute_verifications") or []) == 1
     assert fc["dispute_verifications"][0]["bear_claim_status"] == "支持"
 
-    # All 7 blind stages (Bull/Bear R1, Judge R1, Fact-Check, Bull/Bear R2, Judge R2) share identical lossless prefix!
+    # All 7 blind stages share ONE 100% byte-identical systemInstruction from token 0 (true Gemini Implicit Prefix Caching!)
     assert len(mock_gm.blind_prompts) == 7
-    prefixes = [u.split("=== 共享卷宗结束 ===")[0] for _, u in mock_gm.blind_prompts]
-    assert all("[Q1]" in p and "J=94.51" in p and "小单+4605" in p for p in prefixes)
-    assert len(set(prefixes)) == 1
+    sys_prompts = [s for s, _ in mock_gm.blind_prompts]
+    assert len(set(sys_prompts)) == 1
+    assert "[Q1]" in sys_prompts[0] and "J=94.51" in sys_prompts[0] and "小单+4605" in sys_prompts[0]
 
     # Round-2 follow-up evidence + neutral fact-check injected into Round-2 prompts & Judge R2
     assert len(pred["judge_r1"].get("followup_web_sources") or []) == 2
@@ -691,6 +692,64 @@ def test_p1_multi_sector_board_comparison_no_port_hijack() -> None:
     assert "国防军工" in mil_names
     assert "军工电子Ⅱ" in mil_names
     assert "电子" in mil_names
+
+
+def test_gemini_neon_cleaning_prefix_cache_pricing_and_review_anchor() -> None:
+    from src.llm.clients import build_clients_from_settings
+    from src.llm.pricing import estimate_llm_cost_cny, summarize_token_usage_record
+    from src.tracking.review import resolve_review_after_date
+
+    # 1. Cleaning provider = gemini routes to Gemini 4 Neon reusing gemini_api_key & proxy
+    r_cli, c_cli, _ = build_clients_from_settings(
+        {
+            "reasoning_provider": "gemini",
+            "gemini_api_key": "AIza-shared-key",
+            "gemini_model": "gemini-4-carbon",
+            "gemini_proxy": "http://127.0.0.1:7890",
+            "cleaning_provider": "gemini",
+            "cleaning_gemini_model": "gemini-4-neon",
+        }
+    )
+    assert isinstance(c_cli, GeminiClient)
+    assert r_cli.model == "gemini-4-carbon"
+    assert c_cli.model == "gemini-4-neon"
+    assert c_cli.api_key == "AIza-shared-key"
+    assert c_cli.proxy == "http://127.0.0.1:7890"
+    assert c_cli.enable_search is False
+
+    # 2. Cached token discount & stage-based cleaning bucket even when cleaning runs on Gemini Neon
+    full_cost = estimate_llm_cost_cny(100_000, 1_000, model="gemini-4-carbon", provider="gemini", cached_tokens=0)
+    cached_cost = estimate_llm_cost_cny(100_000, 1_000, model="gemini-4-carbon", provider="gemini", cached_tokens=80_000)
+    assert cached_cost < full_cost
+
+    summary = summarize_token_usage_record(
+        {
+            "calls": [
+                {"stage": "fact_sheet", "provider": "gemini", "model": "gemini-4-neon", "prompt_tokens": 5000, "completion_tokens": 600, "total_tokens": 5600, "cached_tokens": 0},
+                {"stage": "bull_r1", "provider": "gemini", "model": "gemini-4-carbon", "prompt_tokens": 12000, "completion_tokens": 900, "total_tokens": 12900, "cached_tokens": 0},
+                {"stage": "judge_r1", "provider": "gemini", "model": "gemini-4-carbon", "prompt_tokens": 15000, "completion_tokens": 1000, "total_tokens": 16000, "cached_tokens": 11000},
+            ],
+            "search": {"calls": 4, "provider": "bocha"},
+        }
+    )
+    assert summary["deepseek"]["model"] == "gemini-4-neon"
+    assert summary["deepseek"]["calls"] == 1
+    assert summary["gemini"]["model"] == "gemini-4-carbon"
+    assert summary["gemini"]["calls"] == 2
+    assert summary["gemini"]["cached_tokens"] == 11000
+    assert summary["cached_tokens"] == 11000
+
+    # 3. Weekend review anchor NEVER skips Monday K-line for Monday pre-open predictions
+    assert resolve_review_after_date(
+        {"created_at": "2026-12-07T03:30:00", "data_packet": {"time_ctx": {"latest_close_date": "2026-12-04"}}}
+    ) == "2026-12-04"
+    assert resolve_review_after_date(
+        {"created_at": "2026-12-07T03:30:00", "data_packet": {}}
+    ) == "2026-12-06"
+    assert resolve_review_after_date(
+        {"created_at": "2026-12-07T16:30:00", "data_packet": {}}
+    ) == "2026-12-07"
+
 
 
 
