@@ -18,6 +18,7 @@ load_dotenv(PROJECT_ROOT / ".env", override=False)
 SECRET_SETTING_KEYS = {
     "gemini_api_key",
     "cleaning_gemini_api_key",
+    "search_gemini_api_key",
     "reasoning_api_key",
     "deepseek_api_key",
     "bocha_api_key",
@@ -39,7 +40,9 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "deepseek_api_key": os.getenv("DEEPSEEK_API_KEY", ""),
     "deepseek_base_url": os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"),
     "deepseek_model": os.getenv("DEEPSEEK_MODEL", "deepseek-chat"),
-    "search_provider": os.getenv("SEARCH_PROVIDER", "bocha"),
+    "search_provider": os.getenv("SEARCH_PROVIDER", "gemini_search"),
+    "search_gemini_api_key": os.getenv("SEARCH_GEMINI_API_KEY", ""),
+    "search_gemini_model": os.getenv("SEARCH_GEMINI_MODEL", "gemini-4-neon"),
     "bocha_api_key": os.getenv("BOCHA_API_KEY", ""),
     "search_api_key": os.getenv("SEARCH_API_KEY", ""),
     "default_commission_rate": os.getenv("DEFAULT_COMMISSION_RATE", "0.00025"),

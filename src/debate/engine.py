@@ -34,6 +34,7 @@ from src.llm.clients import (
     BochaSearchClient,
     DeepSeekClient,
     GeminiClient,
+    GeminiSearchClient,
     LLMResponse,
     build_clients_from_settings,
     extract_json_object,
@@ -505,9 +506,9 @@ def _classify_web_source_tier(url: str, site: str = "") -> tuple[int, str]:
     if host and any(host == d or host.endswith("." + d) for d in _MAINSTREAM_FIN_DOMAINS):
         return 1, "主流财经"
     site_l = (site or "").strip()
-    if any(k in site_l for k in ("巨潮", "上交所", "深交所", "证监会", "互动易", "上证e互动")):
+    if any(k in site_l for k in ("巨潮", "上交所", "上海证券交易所", "深交所", "深圳证券交易所", "北交所", "北京证券交易所", "证监会", "互动易", "上证e互动", "e互动")):
         return 0, "权威一手"
-    if any(k in site_l for k in ("财联社", "证券时报", "中国证券报", "上海证券报", "第一财经", "财新", "每日经济新闻", "21世纪经济报道", "界面新闻")):
+    if any(k in site_l for k in ("财联社", "证券时报", "中国证券报", "上海证券报", "证券日报", "第一财经", "财新", "每日经济新闻", "21世纪经济报道", "界面新闻", "人民日报", "新华社", "央视", "经济日报", "路透", "彭博")):
         return 1, "主流财经"
     return 2, "一般网媒/需甄别软文"
 
@@ -575,23 +576,12 @@ async def _run_round1_web_research(
     industry: str,
     custom_focus: str,
     existing_ann_titles: list[str] | None = None,
+    tracker: TokenTracker | None = None,
 ) -> tuple[list[dict[str, str]], list[dict[str, str]], list[dict[str, str]], set[str], set[str], int, list[str]]:
-    """Run 4-dimension concise incremental web research with telemetry logs, reprint dedupe, and zero-hit fallback."""
+    """Run incremental web research (Gemini native Google Search or 4-dimension external search) with anti-spam filtering."""
     yr = str(datetime.now().year)
     focus_short = f" {custom_focus.strip()[:12]}" if custom_focus and custom_focus.strip() else ""
     ind_str = (industry or "").strip().rstrip("ⅠⅡⅢ123") or "行业"
-
-    specs = [
-        ("突发催化订单", "bull", False, f"{stock_name} {yr} 订单 中标{focus_short}".strip()),
-        ("反共识与负面", "bear", False, f"{stock_name} {yr} 风险 质疑"),
-        ("互动易回复", "shared", False, f"{stock_name} 互动易 董秘 回复"),
-        ("行业政策动态", "shared", True, f"{ind_str} {yr} 行业 政策 景气{focus_short}".strip()),
-    ]
-
-    raw_lists = await asyncio.gather(
-        *(search_client.search(q, count=5) for _, _, _, q in specs),
-        return_exceptions=True,
-    )
 
     seen_urls: set[str] = set()
     seen_titles: set[str] = set()
@@ -604,6 +594,64 @@ async def _run_round1_web_research(
     bull_web: list[dict[str, str]] = []
     bear_web: list[dict[str, str]] = []
     query_logs: list[str] = []
+
+    if isinstance(search_client, GeminiSearchClient):
+        g_res = await search_client.research_stock_round1(
+            stock_name=stock_name,
+            code=code,
+            industry=ind_str,
+            custom_focus=custom_focus,
+        )
+        if tracker is not None:
+            for resp in g_res.get("responses") or []:
+                tracker.add("gemini_search_r1", resp)
+        raw_items = g_res.get("items") or []
+        for it in raw_items:
+            allow_ind = bool(it.get("allow_industry"))
+            cleaned_one = _dedupe_web_items(
+                [it],
+                seen_urls,
+                seen_titles,
+                dim_label=str(it.get("dim_label") or ""),
+                stock_name=stock_name,
+                code=code,
+                industry=ind_str,
+                allow_industry=allow_ind,
+                seen_snippets=seen_snippets,
+            )
+            if not cleaned_one and allow_ind:
+                # Industry macro/policy items may discuss the sector chain (e.g., C919/航展) without repeating the exact board label
+                cleaned_one = _dedupe_web_items(
+                    [it],
+                    seen_urls,
+                    seen_titles,
+                    dim_label=str(it.get("dim_label") or ""),
+                    stock_name="",
+                    code="",
+                    seen_snippets=seen_snippets,
+                )
+            for c_it in cleaned_one:
+                bucket = str(c_it.get("bucket") or "shared").lower()
+                if bucket == "bull":
+                    bull_web.append(c_it)
+                elif bucket == "bear":
+                    bear_web.append(c_it)
+                else:
+                    shared_web.append(c_it)
+        query_logs.extend(g_res.get("logs") or [])
+        return shared_web, bull_web, bear_web, seen_urls, seen_titles, int(g_res.get("calls") or 0), query_logs
+
+    specs = [
+        ("突发催化订单", "bull", False, f"{stock_name} {yr} 订单 中标{focus_short}".strip()),
+        ("反共识与负面", "bear", False, f"{stock_name} {yr} 风险 质疑"),
+        ("互动易回复", "shared", False, f"{stock_name} 互动易 董秘 回复"),
+        ("行业政策动态", "shared", True, f"{ind_str} {yr} 行业 政策 景气{focus_short}".strip()),
+    ]
+
+    raw_lists = await asyncio.gather(
+        *(search_client.search(q, count=5) for _, _, _, q in specs),
+        return_exceptions=True,
+    )
     total_calls = len(specs)
 
     for (dim_label, bucket, allow_ind, q_str), res in zip(specs, raw_lists):
@@ -726,11 +774,30 @@ async def _run_round2_dispute_research(
     seen_urls: set[str],
     seen_titles: set[str],
     industry: str = "",
+    tracker: TokenTracker | None = None,
 ) -> tuple[list[dict[str, str]], int, list[str]]:
-    """Run up to 2 targeted, relevance-filtered verification searches driven by Round-1 Judge disputes."""
+    """Run targeted, relevance-filtered verification searches driven by Round-1 Judge disputes."""
     q_specs = _extract_dispute_queries(stock_name, code, judge_r1)
     if not q_specs:
         return [], 0, []
+
+    ind_str = (industry or "").strip().rstrip("ⅠⅡⅢ123")
+    if isinstance(search_client, GeminiSearchClient):
+        g_res = await search_client.research_dispute_round2(stock_name=stock_name, code=code, queries=q_specs)
+        if tracker is not None:
+            for resp in g_res.get("responses") or []:
+                tracker.add("gemini_search_r2", resp)
+        cleaned = _dedupe_web_items(
+            g_res.get("items") or [],
+            seen_urls,
+            seen_titles,
+            dim_label="第2轮争议追证",
+            stock_name=stock_name,
+            code=code,
+            industry=ind_str,
+            allow_industry=True,
+        )
+        return cleaned[:6], int(g_res.get("calls") or 0), list(g_res.get("logs") or [])
 
     raw_lists = await asyncio.gather(
         *(search_client.search(q, count=4) for _, q in q_specs),
@@ -738,7 +805,6 @@ async def _run_round2_dispute_research(
     )
     followup: list[dict[str, str]] = []
     q_logs: list[str] = []
-    ind_str = (industry or "").strip().rstrip("ⅠⅡⅢ123")
     for (dim_label, q_str), res in zip(q_specs, raw_lists):
         if isinstance(res, Exception) or not isinstance(res, list):
             q_logs.append(f"[{dim_label}] `{q_str}` → 异常/0条")
@@ -921,7 +987,7 @@ async def run_weekly_debate(
     bocha_bear: list[dict[str, str]] = []
     seen_urls: set[str] = set()
     seen_titles: set[str] = set()
-    search_provider_name = db.get_all_settings().get("search_provider", "bocha") if db else "bocha"
+    search_provider_name = (settings.get("search_provider") or "gemini_search").strip().lower()
     stock_industry = (
         (str(stock_row["industry"] or "").strip() if "industry" in stock_row.keys() else "")
         or str((packet.get("profile") or {}).get("industry") or "").strip()
@@ -929,7 +995,14 @@ async def run_weekly_debate(
     )
 
     if bocha_client.enabled:
-        await emit("bocha_search", "正在并行开展 4 维度增量补盲检索（突发订单/反共识负面/互动易回复/行业政策）...", None)
+        if isinstance(bocha_client, GeminiSearchClient):
+            await emit(
+                "bocha_search",
+                f"正在通过 Gemini Search ({bocha_client.model} · Google 降噪检索) 并行核查个股催化/互动易/负面风险与行业动态...",
+                None,
+            )
+        else:
+            await emit("bocha_search", "正在并行开展 4 维度增量补盲检索（突发订单/反共识负面/互动易回复/行业政策）...", None)
         existing_ann_titles = [
             str(it.get("text") or "")
             for it in (packet.get("evidence_items") or [])
@@ -942,6 +1015,7 @@ async def run_weekly_debate(
             stock_industry,
             custom_focus,
             existing_ann_titles=existing_ann_titles,
+            tracker=tracker,
         )
         tracker.add_search(calls=r1_calls, provider=search_provider_name)
         total_r1_web = len(bocha_shared) + len(bocha_bull) + len(bocha_bear)
@@ -1035,15 +1109,19 @@ async def run_weekly_debate(
         ),
     )
     bull_r1["web_sources"] = bull_sources + [
-        {"title": x["title"], "url": x["url"]} for x in (bocha_bull + bocha_shared) if x.get("url")
+        {"title": x["title"], "url": x.get("url", ""), "site": x.get("site", "")}
+        for x in (bocha_bull + bocha_shared)
+        if x.get("url") or x.get("title")
     ]
     bear_r1["web_sources"] = bear_sources + [
-        {"title": x["title"], "url": x["url"]} for x in (bocha_bear + bocha_shared) if x.get("url")
+        {"title": x["title"], "url": x.get("url", ""), "site": x.get("site", "")}
+        for x in (bocha_bear + bocha_shared)
+        if x.get("url") or x.get("title")
     ]
     # Code-level anti-hallucination gate: zero external web hits -> forcibly clear fake search_highlights!
-    if not bull_r1["web_sources"]:
+    if not bull_r1["web_sources"] and bull_ext_web_cnt == 0:
         bull_r1["search_highlights"] = []
-    if not bear_r1["web_sources"]:
+    if not bear_r1["web_sources"] and bear_ext_web_cnt == 0:
         bear_r1["search_highlights"] = []
 
     await emit("round1_done", "第 1 轮多空独立举证完成，提交裁判一审质证...", {"bull_r1": bull_r1, "bear_r1": bear_r1})
@@ -1058,9 +1136,14 @@ async def run_weekly_debate(
     # Step 4.5: Round 2 targeted verification searches driven by Judge's concise queries
     followup_web: list[dict[str, str]] = []
     if bocha_client.enabled:
-        await emit("bocha_followup", "第 2 轮定向查证：按裁判精准检索词追加 2 次联网核查并过滤杂讯...", None)
+        r2_msg = (
+            f"第 2 轮定向查证：通过 Gemini Search ({bocha_client.model}) 核实裁判争议问题..."
+            if isinstance(bocha_client, GeminiSearchClient)
+            else "第 2 轮定向查证：按裁判精准检索词追加 2 次联网核查并过滤杂讯..."
+        )
+        await emit("bocha_followup", r2_msg, None)
         followup_web, r2_calls, r2_qlogs = await _run_round2_dispute_research(
-            bocha_client, packet["name"], code, judge_r1, seen_urls, seen_titles, industry=stock_industry
+            bocha_client, packet["name"], code, judge_r1, seen_urls, seen_titles, industry=stock_industry, tracker=tracker
         )
         if r2_calls > 0:
             tracker.add_search(calls=r2_calls, provider=search_provider_name)
@@ -1068,9 +1151,9 @@ async def run_weekly_debate(
             await emit("bocha_followup", f"第 2 轮追证明细：{'；'.join(r2_qlogs)}", None)
         if followup_web:
             judge_r1["followup_web_sources"] = [
-                {"title": x["title"], "url": x["url"], "dim_label": x.get("dim_label", "争议核查")}
+                {"title": x["title"], "url": x.get("url", ""), "site": x.get("site", ""), "dim_label": x.get("dim_label", "争议核查")}
                 for x in followup_web
-                if x.get("url")
+                if x.get("url") or x.get("title")
             ]
 
     # Step 4.6: Upgraded flagship-reasoning neutral dispute fact-checker before Round 2
@@ -1154,6 +1237,8 @@ async def run_weekly_debate(
         "deepseek_model": deepseek_client.model,
         "cleaning_provider": settings.get("cleaning_provider", "gemini"),
         "cleaning_model": deepseek_client.model,
+        "search_provider": search_provider_name,
+        "search_model": getattr(bocha_client, "model", ""),
         "google_search": gemini_client.enable_search,
         "bocha_enabled": bocha_client.enabled,
         "custom_focus": custom_focus,

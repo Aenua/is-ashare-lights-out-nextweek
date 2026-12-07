@@ -25,6 +25,7 @@ MODEL_PRICING_CNY_PER_1M: list[tuple[str, tuple[float, float]]] = [
 ]
 
 SEARCH_COST_CNY_PER_CALL: dict[str, float] = {
+    "gemini_search": 0.25,  # Google Search Grounding 约 $35/1000 次（约 0.25 元/次）
     "bocha": 0.036,   # 博查官方约 0.036 元/次
     "tavily": 0.058,  # Tavily 约 $0.008/次
     "serper": 0.007,  # Serper 约 $0.001/次
@@ -64,7 +65,13 @@ def estimate_search_cost_cny(calls: int, provider: str = "bocha") -> float:
     return round(max(0, int(calls)) * unit, 5)
 
 
-_CLEANING_STAGES = {"fact_sheet", "fact_sheet_json_fix", "midweek_light_check"}
+_CLEANING_STAGES = {
+    "fact_sheet",
+    "fact_sheet_json_fix",
+    "midweek_light_check",
+    "gemini_search_r1",
+    "gemini_search_r2",
+}
 
 
 def summarize_token_usage_record(token_usage: dict[str, Any] | str | None) -> dict[str, Any]:

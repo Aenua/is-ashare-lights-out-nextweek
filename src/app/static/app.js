@@ -264,9 +264,9 @@ function renderUsageStrip() {
     prov.cleaning === "gemini"
       ? "Gemini 清理"
       : (prov.cleaning === "openai_compat" ? "数据清理" : "DeepSeek");
-  const searchNameMap = { bocha: "博查", tavily: "Tavily", serper: "Serper" };
-  const activeSearchKey = bucket?.search?.provider || prov.search || "bocha";
-  const searchLabel = searchNameMap[activeSearchKey] || "博查";
+  const searchNameMap = { gemini_search: "Gemini Search", bocha: "博查", tavily: "Tavily", serper: "Serper" };
+  const activeSearchKey = bucket?.search?.provider || prov.search || "gemini_search";
+  const searchLabel = searchNameMap[activeSearchKey] || "Gemini Search";
 
   const mainLabelEl = document.getElementById("cost-main-label");
   const gMoneyEl = document.getElementById("cost-gemini-money");
@@ -4410,10 +4410,40 @@ function syncCleaningGeminiKeyFromReasoning(force = false) {
   }
 }
 
+function syncSearchGeminiKeyFromReasoning(force = false) {
+  const form = document.getElementById("settings-form");
+  if (!form) return;
+  const rProv = document.getElementById("reasoning-provider-select")?.value || "gemini";
+  const sProv = document.getElementById("search-provider-select")?.value || "gemini_search";
+  const rKeyInp = form.elements.namedItem("gemini_api_key");
+  const sKeyInp = document.getElementById("search-gemini-api-key-input");
+  const hintEl = document.getElementById("search-gemini-key-hint");
+  if (!rKeyInp || !sKeyInp) return;
+
+  const rVal = (rKeyInp.value || "").trim();
+  const sVal = (sKeyInp.value || "").trim();
+  const isSameProvider = rProv === "gemini" && sProv === "gemini_search";
+
+  if (sProv === "gemini_search" && rVal && (force || !sVal || sKeyInp.dataset.autoSynced === "1")) {
+    sKeyInp.value = rVal;
+    sKeyInp.dataset.autoSynced = "1";
+  }
+
+  if (hintEl) {
+    if (isSameProvider && sKeyInp.value && sKeyInp.value.trim() === rVal) {
+      hintEl.textContent = "已与上方 Gemini 自动同步 API Key（Google 实时降噪检索）";
+    } else if (sProv === "gemini_search" && sKeyInp.value.trim()) {
+      hintEl.textContent = "使用下方独立 Gemini API Key 执行 Google 实时检索";
+    } else {
+      hintEl.textContent = "留空保存将默认复用上方 Gemini API Key";
+    }
+  }
+}
+
 function updateSettingsSectionVisibility() {
   const rProv = document.getElementById("reasoning-provider-select")?.value || "gemini";
   const cProv = document.getElementById("cleaning-provider-select")?.value || "gemini";
-  const sProv = document.getElementById("search-provider-select")?.value || "bocha";
+  const sProv = document.getElementById("search-provider-select")?.value || "gemini_search";
 
   const gFields = document.getElementById("reasoning-gemini-fields");
   const cFields = document.getElementById("reasoning-compat-fields");
@@ -4440,10 +4470,13 @@ function updateSettingsSectionVisibility() {
     syncCustomSelect(dsSel);
   }
 
+  const sgField = document.getElementById("search-gemini-fields");
   const bField = document.getElementById("search-bocha-field");
   const oField = document.getElementById("search-other-field");
+  if (sgField) sgField.style.display = sProv === "gemini_search" ? "flex" : "none";
   if (bField) bField.style.display = sProv === "bocha" ? "flex" : "none";
-  if (oField) oField.style.display = sProv === "bocha" ? "none" : "flex";
+  if (oField) oField.style.display = (sProv === "tavily" || sProv === "serper") ? "flex" : "none";
+  if (sProv === "gemini_search") syncSearchGeminiKeyFromReasoning(false);
 
   // Update live status badges based on active provider
   const setB = (id, ok) => {
@@ -4459,7 +4492,12 @@ function updateSettingsSectionVisibility() {
       ? (state.settings.has_cleaning_gemini_api_key || state.settings.has_gemini_api_key)
       : state.settings.has_deepseek_api_key
   );
-  setB("badge-search", sProv === "bocha" ? state.settings.has_bocha_api_key : state.settings.has_search_api_key);
+  setB(
+    "badge-search",
+    sProv === "gemini_search"
+      ? (state.settings.has_search_gemini_api_key || state.settings.has_cleaning_gemini_api_key || state.settings.has_gemini_api_key)
+      : (sProv === "bocha" ? state.settings.has_bocha_api_key : state.settings.has_search_api_key)
+  );
 }
 
 async function loadSettings() {
@@ -4478,14 +4516,24 @@ async function loadSettings() {
     if (cKeyInp) {
       cKeyInp.dataset.autoSynced = state.settings.has_cleaning_gemini_api_key ? "0" : "1";
     }
+    const sKeyInp = document.getElementById("search-gemini-api-key-input");
+    if (sKeyInp) {
+      sKeyInp.dataset.autoSynced = state.settings.has_search_gemini_api_key ? "0" : "1";
+    }
     const cProvSel = document.getElementById("cleaning-provider-select");
     if (cProvSel && !state.settings.cleaning_provider) {
       cProvSel.value = "gemini";
     }
+    const sProvSel = document.getElementById("search-provider-select");
+    if (sProvSel && !state.settings.search_provider) {
+      sProvSel.value = "gemini_search";
+    }
     syncModelSelectWithInput("gemini-model-select", "gemini-model-input", state.settings.gemini_model || "gemini-4-carbon");
     syncModelSelectWithInput("cleaning-gemini-model-select", "cleaning-gemini-model-input", state.settings.cleaning_gemini_model || "gemini-4-neon");
+    syncModelSelectWithInput("search-gemini-model-select", "search-gemini-model-input", state.settings.search_gemini_model || "gemini-4-neon");
     syncModelSelectWithInput("deepseek-model-select", "deepseek-model-input", state.settings.deepseek_model || "deepseek-chat");
     syncCleaningGeminiKeyFromReasoning(false);
+    syncSearchGeminiKeyFromReasoning(false);
     updateSettingsSectionVisibility();
     syncAllCustomSelects();
   } catch (err) {
@@ -4493,7 +4541,7 @@ async function loadSettings() {
   }
 }
 
-["gemini", "cleaning-gemini", "deepseek"].forEach((prefix) => {
+["gemini", "cleaning-gemini", "search-gemini", "deepseek"].forEach((prefix) => {
   const sel = document.getElementById(`${prefix}-model-select`);
   const inp = document.getElementById(`${prefix}-model-input`);
   if (sel && inp) {
@@ -4518,8 +4566,12 @@ async function loadSettings() {
   const form = document.getElementById("settings-form");
   const rKeyInp = form?.elements?.namedItem("gemini_api_key");
   const cKeyInp = document.getElementById("cleaning-gemini-api-key-input");
+  const sKeyInp = document.getElementById("search-gemini-api-key-input");
   if (rKeyInp) {
-    rKeyInp.addEventListener("input", () => syncCleaningGeminiKeyFromReasoning(false));
+    rKeyInp.addEventListener("input", () => {
+      syncCleaningGeminiKeyFromReasoning(false);
+      syncSearchGeminiKeyFromReasoning(false);
+    });
   }
   if (cKeyInp) {
     cKeyInp.addEventListener("input", () => {
@@ -4532,6 +4584,23 @@ async function loadSettings() {
           hintEl.textContent = "已与上方 Gemini 自动填入相同 API Key（可按需单独修改）";
         } else if (cVal) {
           hintEl.textContent = "使用下方独立填写的 Gemini API Key";
+        } else {
+          hintEl.textContent = "留空保存将默认复用上方 Gemini API Key";
+        }
+      }
+    });
+  }
+  if (sKeyInp) {
+    sKeyInp.addEventListener("input", () => {
+      const rVal = (rKeyInp?.value || "").trim();
+      const sVal = (sKeyInp.value || "").trim();
+      sKeyInp.dataset.autoSynced = (sVal && sVal === rVal) ? "1" : "0";
+      const hintEl = document.getElementById("search-gemini-key-hint");
+      if (hintEl) {
+        if (sVal && sVal === rVal) {
+          hintEl.textContent = "已与上方 Gemini 自动同步 API Key（Google 实时降噪检索）";
+        } else if (sVal) {
+          hintEl.textContent = "使用下方独立 Gemini API Key 执行 Google 实时检索";
         } else {
           hintEl.textContent = "留空保存将默认复用上方 Gemini API Key";
         }

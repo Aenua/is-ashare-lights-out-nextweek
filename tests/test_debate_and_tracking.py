@@ -1044,6 +1044,120 @@ def test_etf_news_cap_staleness_folding_dividend_and_web_spam_filter() -> None:
     assert _classify_web_source_tier("https://www.cls.cn/detail/123")[1] == "主流财经"
 
 
+def test_gemini_search_provider_wiring_and_anti_spam_routing() -> None:
+    from src.debate.engine import TokenTracker, _run_round1_web_research, _run_round2_dispute_research
+    from src.llm.clients import GeminiSearchClient, LLMResponse, build_clients_from_settings
+
+    # 1. Default search_provider=gemini_search reuses gemini_api_key & defaults to gemini-4-neon
+    _, _, s_cli = build_clients_from_settings(
+        {
+            "gemini_api_key": "AIza-shared-key",
+            "search_provider": "gemini_search",
+            "search_gemini_model": "gemini-4-neon",
+        }
+    )
+    assert isinstance(s_cli, GeminiSearchClient)
+    assert s_cli.enabled is True
+    assert s_cli.api_key == "AIza-shared-key"
+    assert s_cli.model == "gemini-4-neon"
+
+    # 2. Mocked GeminiSearchClient Round-1 & Round-2 routing filters spam, tags tiers, and logs tokens
+    class FakeGeminiSearch(GeminiSearchClient):
+        def __init__(self) -> None:
+            super().__init__(api_key="test-key", model="gemini-4-neon")
+
+        async def research_stock_round1(self, stock_name: str, code: str, industry: str = "", custom_focus: str = "", timeout: float = 110.0):
+            return {
+                "items": [
+                    {
+                        "title": "中航机载上证e互动回应回款与分红进展",
+                        "date": "2026-11-27",
+                        "site": "上证e互动",
+                        "snippet": "中航机载回复称2026上半年回款同比增2.75亿元，近期将实施三季度分红。",
+                        "url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/sse1",
+                        "bucket": "shared",
+                        "dim_label": "个股硬催化/互动易/风险",
+                        "allow_industry": False,
+                    },
+                    {
+                        "title": "珠海航展首日C919斩获210架订单，中航机载参展",
+                        "date": "2026-12-07",
+                        "site": "人民日报客户端",
+                        "snippet": "12月7日珠海航展首日中国商飞签下210架C919订单，中航机载参展机载系统展区。",
+                        "url": "",
+                        "bucket": "bull",
+                        "dim_label": "个股硬催化/互动易/风险",
+                        "allow_industry": False,
+                    },
+                    {
+                        "title": "中航机载(600372)12月4日主力资金净卖出2973万元",
+                        "date": "2026-12-04",
+                        "site": "证券之星",
+                        "snippet": "主力资金净卖出2973万元",
+                        "url": "",
+                        "bucket": "bear",
+                        "dim_label": "个股硬催化/互动易/风险",
+                        "allow_industry": False,
+                    },
+                ],
+                "grounding_sources": [],
+                "responses": [
+                    LLMResponse(text="{}", provider="gemini", model="gemini-4-neon", prompt_tokens=400, completion_tokens=500, total_tokens=900)
+                ],
+                "logs": ["[个股硬催化/互动易/风险] Gemini Google Search(gemini-4-neon) → 提炼3条硬事实(溯源2站)"],
+                "calls": 2,
+            }
+
+        async def research_dispute_round2(self, stock_name: str, code: str, queries, timeout: float = 100.0):
+            return {
+                "items": [
+                    {
+                        "title": "中航机载披露2027行动方案：民航营收增56.33%",
+                        "date": "2026-11-07",
+                        "site": "上海证券交易所",
+                        "snippet": "2026前三季度民用航空营收9.68亿元同比增56.33%。",
+                        "url": "",
+                        "bucket": "shared",
+                        "dim_label": "第2轮争议追证",
+                    }
+                ],
+                "grounding_sources": [],
+                "responses": [
+                    LLMResponse(text="{}", provider="gemini", model="gemini-4-neon", prompt_tokens=300, completion_tokens=200, total_tokens=500)
+                ],
+                "logs": ["[争议追证] Gemini Google Search(gemini-4-neon) 核查2问 → 提炼1条(溯源1站)"],
+                "calls": 1,
+            }
+
+    fake_gs = FakeGeminiSearch()
+    tracker = TokenTracker()
+    shared, bull, bear, seen_u, seen_t, r1_calls, r1_logs = asyncio.run(
+        _run_round1_web_research(fake_gs, "中航机载", "600372", "国防军工", "", tracker=tracker)
+    )
+    assert r1_calls == 2
+    assert len(shared) == 1 and shared[0]["source_tier"] == "权威一手"
+    assert len(bull) == 1 and bull[0]["source_tier"] == "主流财经"
+    assert len(bear) == 0  # capital-flow bot dropped even if Gemini returns one!
+
+    followup, r2_calls, _ = asyncio.run(
+        _run_round2_dispute_research(
+            fake_gs,
+            "中航机载",
+            "600372",
+            {"followup_queries": ["中航机载 2026 民航营收"]},
+            seen_u,
+            seen_t,
+            industry="国防军工",
+            tracker=tracker,
+        )
+    )
+    assert r2_calls == 1
+    assert len(followup) == 1 and followup[0]["source_tier"] == "权威一手"
+    assert any(c["stage"] == "gemini_search_r1" for c in tracker.calls)
+    assert any(c["stage"] == "gemini_search_r2" for c in tracker.calls)
+
+
+
 
 
 

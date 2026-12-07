@@ -551,12 +551,13 @@
             </div>
           </div>
 
-          <!-- 3. 搜索资料（支持博查及其他搜索源接入） -->
+          <!-- 3. 搜索资料（默认 Gemini Search / Google 降噪检索，保留博查 / Tavily / Serper） -->
           <div class="surface-card settings-card role-card-search" style="margin-bottom: 0;">
             <div class="settings-card-head">
               <div class="settings-card-title">
                 <strong>搜索资料</strong>
                 <select class="provider-select role-search" name="search_provider" id="search-provider-select" aria-label="搜索服务商">
+                  <option value="gemini_search">Gemini Search（推荐 · Google 降噪）</option>
                   <option value="bocha">博查</option>
                   <option value="tavily">Tavily</option>
                   <option value="serper">Serper</option>
@@ -564,7 +565,31 @@
               </div>
               <span class="status-badge" id="badge-search">未配置</span>
             </div>
-            <div class="api-key-box" id="search-bocha-field">
+            <!-- Gemini Search（复用 Google Search Grounding + 反软文过滤） -->
+            <div class="form-stack" id="search-gemini-fields">
+              <div class="api-key-box">
+                <span class="api-key-tag">API Key</span>
+                <input type="password" name="search_gemini_api_key" id="search-gemini-api-key-input" placeholder="默认同步上方 Gemini API Key" autocomplete="off" />
+              </div>
+              <div class="two-col">
+                <label class="field">
+                  <span>检索模型</span>
+                  <select id="search-gemini-model-select">
+                    <option value="gemini-4-neon">Gemini 4 Neon（推荐）</option>
+                    <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
+                    <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
+                    <option value="gemini-4-carbon">Gemini 4 Carbon</option>
+                    <option value="__custom__">自定义模型 ID...</option>
+                  </select>
+                  <input type="text" name="search_gemini_model" id="search-gemini-model-input" placeholder="输入 Gemini 检索模型 ID" style="display:none; margin-top:4px;" />
+                </label>
+                <div class="field">
+                  <span>检索模式</span>
+                  <div class="muted small" id="search-gemini-key-hint" style="padding:8px 0;">使用 Google 实时检索与反软文门禁，默认复用上方 Gemini API Key</div>
+                </div>
+              </div>
+            </div>
+            <div class="api-key-box" id="search-bocha-field" style="display:none;">
               <span class="api-key-tag">API Key</span>
               <input type="password" name="bocha_api_key" placeholder="输入密钥" autocomplete="off" />
             </div>

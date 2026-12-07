@@ -11,6 +11,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -520,12 +521,311 @@ class SerperSearchClient:
             return []
 
 
+_SITE_DOMAIN_HINTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    (("上证e互动", "e互动", "上交所", "上海证券交易所"), ("sseinfo.com", "sse.com.cn")),
+    (("互动易", "深交所", "深圳证券交易所", "巨潮"), ("cninfo.com.cn", "szse.cn")),
+    (("北交所", "北京证券交易所"), ("bse.cn",)),
+    (("财联社",), ("cls.cn",)),
+    (("证券时报",), ("stcn.com",)),
+    (("中国证券报", "中证网", "中证报"), ("cs.com.cn",)),
+    (("上海证券报", "上证报"), ("cnstock.com",)),
+    (("证券日报",), ("zqrb.cn",)),
+    (("第一财经",), ("yicai.com",)),
+    (("财新",), ("caixin.com",)),
+    (("每日经济新闻",), ("nbd.com.cn",)),
+    (("界面新闻", "界面"), ("jiemian.com",)),
+    (("人民日报", "人民网"), ("people.com.cn", "peopleapp.com")),
+    (("新华社", "新华网"), ("xinhuanet.com", "news.cn")),
+    (("东方财富", "东财"), ("eastmoney.com",)),
+    (("新浪",), ("sina.com.cn",)),
+    (("搜狐",), ("sohu.com",)),
+    (("路透", "reuters"), ("reuters.com",)),
+    (("彭博", "bloomberg"), ("bloomberg.com",)),
+)
+
+_GEMINI_SEARCH_SYSTEM = (
+    "你是极度严谨的 A 股增量情报检索员。必须使用 Google Search 检索近期可验证的硬事实"
+    "（中标订单、产能/产品交付、上下游价格变动、上证e互动/深交所互动易官方回复、监管/诉讼/砍单/竞品等负面风险、行业政策与海外产业链动态）。\n"
+    "反软文铁律（严格执行）：\n"
+    "1. 严禁收录盘面资金流复读机（主力资金净买入/净卖出、融资净买入、龙虎榜快报、站上均线等）；\n"
+    "2. 严禁收录 ETF 成分股通稿（前十大权重股、布局行业轮动等）；\n"
+    "3. 严禁收录无具体日期、无具体数字、无权威主体的唱多软文、公关通稿、自媒体股评或主观目标价吹票；\n"
+    "4. 宁可返回空数组 []，绝不凑数编造。\n"
+    "严格只输出一个合法 JSON 对象（不要在 JSON 外写多余文字）：\n"
+    '{"items": [{"title": "简明事实标题(25字内)", "date": "YYYY-MM-DD", "site": "来源媒体或官方平台名", '
+    '"snippet": "140字内纯硬事实摘要(含具体日期/主体/核心数字)", "url": "若确知真实原文URL则填否则留空字符串", '
+    '"bucket": "bull|bear|shared"}]}'
+)
+
+
+def _match_grounding_url(site: str, grounding_sources: list[dict[str, str]]) -> str:
+    """Match an item's media/platform name to a real Gemini grounding chunk URI without fabricating mismatched URLs."""
+    site_l = (site or "").strip().lower()
+    if not site_l or not grounding_sources:
+        return ""
+    for kws, domains in _SITE_DOMAIN_HINTS:
+        if any(k in site_l for k in kws):
+            for gs in grounding_sources:
+                g_title = str(gs.get("title") or "").lower()
+                g_url = str(gs.get("url") or "").strip()
+                if g_url and any(d in g_title for d in domains):
+                    return g_url
+    for gs in grounding_sources:
+        g_title = str(gs.get("title") or "").lower()
+        g_url = str(gs.get("url") or "").strip()
+        if g_url and g_title and (g_title in site_l or site_l in g_title):
+            return g_url
+    return ""
+
+
+class GeminiSearchClient:
+    """Anti-advertorial Google Search client powered by Gemini native `google_search` Grounding (e.g., Gemini 4 Neon)."""
+
+    def __init__(self, api_key: str = "", model: str = "gemini-4-neon", proxy: str = "") -> None:
+        self.api_key = (api_key or "").strip()
+        self.model = (model or "gemini-4-neon").strip()
+        self.proxy = (proxy or "").strip()
+        self.client = GeminiClient(
+            api_key=self.api_key,
+            model=self.model,
+            proxy=self.proxy,
+            enable_search=True,
+        )
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.api_key)
+
+    def _parse_items(
+        self,
+        resp: LLMResponse,
+        default_bucket: str = "shared",
+        limit: int = 6,
+    ) -> list[dict[str, str]]:
+        try:
+            parsed = extract_json_object(resp.text)
+        except Exception as exc:
+            logger.warning("GeminiSearchClient JSON parse failed: %s", _format_exc(exc))
+            return []
+        raw_items = parsed.get("items")
+        if not isinstance(raw_items, list):
+            return []
+        out: list[dict[str, str]] = []
+        for it in raw_items:
+            if not isinstance(it, dict):
+                continue
+            title = str(it.get("title") or "").strip()
+            snippet = str(it.get("snippet") or "").strip()[:260]
+            if not title or not snippet:
+                continue
+            site = str(it.get("site") or "").strip()
+            url = str(it.get("url") or "").strip()
+            if not url or not url.startswith(("http://", "https://")):
+                url = _match_grounding_url(site, resp.grounding_sources)
+            bucket = str(it.get("bucket") or default_bucket).strip().lower()
+            if bucket not in {"bull", "bear", "shared"}:
+                bucket = default_bucket
+            out.append(
+                {
+                    "title": title,
+                    "snippet": snippet,
+                    "url": url,
+                    "date": str(it.get("date") or "").strip()[:10],
+                    "site": site or "Google检索",
+                    "bucket": bucket,
+                }
+            )
+            if len(out) >= limit:
+                break
+        return out
+
+    async def search(
+        self,
+        query: str,
+        count: int = 5,
+        freshness: str = "oneWeek",
+        timeout: float = 95.0,
+    ) -> list[dict[str, str]]:
+        if not self.enabled:
+            return []
+        today_str = datetime.now().strftime("%Y-%m-%d")
+        user_prompt = (
+            f"当前日期：{today_str}。请使用 Google Search 检索主题：`{query}`。\n"
+            f"请优先检索近 30 天内（尤其是近 14 天）的权威来源与官方互动平台硬事实，严格过滤软文和资金流复读机，"
+            f"返回最多 {count} 条硬事实 JSON。"
+        )
+        try:
+            resp = await self.client.generate(
+                system_prompt=_GEMINI_SEARCH_SYSTEM,
+                user_prompt=user_prompt,
+                temperature=0.15,
+                use_google_search=True,
+                json_mode=False,
+                timeout=timeout,
+            )
+            return self._parse_items(resp, default_bucket="shared", limit=count)
+        except Exception as exc:
+            logger.warning("Gemini search failed for %r: %s", query, _format_exc(exc))
+            return []
+
+    async def research_stock_round1(
+        self,
+        stock_name: str,
+        code: str,
+        industry: str = "",
+        custom_focus: str = "",
+        timeout: float = 110.0,
+    ) -> dict[str, Any]:
+        """Run 2 focused parallel Google Search grounded calls covering company catalysts/risks/e-interactive & industry chain."""
+        if not self.enabled:
+            return {"items": [], "grounding_sources": [], "responses": [], "logs": [], "calls": 0}
+        today_str = datetime.now().strftime("%Y-%m-%d")
+        ind_str = (industry or "").strip().rstrip("ⅠⅡⅢ123") or "所属行业"
+        focus_note = f"\n用户特别关注点：{custom_focus.strip()[:60]}" if custom_focus and custom_focus.strip() else ""
+
+        p_stock = (
+            f"当前日期：{today_str}。检索标的：{stock_name}（A股代码 {code}）。{focus_note}\n"
+            "请通过 Google Search 核查该公司近 30 天内（重点近 14 天）三大维度的可验证硬事实：\n"
+            "1) 催化与进展（bucket='bull'）：重大订单/中标、核心产品交付、扩产/合作落地、大客户进展；\n"
+            "2) 互动平台与官方回应（bucket='shared'）：上证e互动 / 深交所互动易最新董秘回复、战略行动方案；\n"
+            "3) 反共识负面与风险（bucket='bear'）：客户砍单、降价竞争、监管问询、诉讼、业绩低于预期质疑、减持/治理风险。\n"
+            "严格执行反软文铁律，返回最多 6 条最硬事实 JSON（无硬事实则空数组）。"
+        )
+        p_ind = (
+            f"当前日期：{today_str}。检索行业：{ind_str}（关联标的：{stock_name} {code}）。{focus_note}\n"
+            "请通过 Google Search 核查该行业近 30 天内（重点近 14 天）的硬事实（bucket 一律标为 'shared'）：\n"
+            "1) 国家/部委最新行业政策、重大展会大单或招投标数据；\n"
+            "2) 核心产品/原材料现货价格变动、景气度指标或海外产业链/竞品最新动态。\n"
+            "严禁收录盘面涨跌复盘、ETF 软文与泛泛的券商唱多观感，返回最多 4 条最硬事实 JSON。"
+        )
+
+        specs = [
+            ("个股硬催化/互动易/风险", "shared", 6, p_stock),
+            ("行业政策与产业链动态", "shared", 4, p_ind),
+        ]
+        results = await asyncio.gather(
+            *(
+                self.client.generate(
+                    system_prompt=_GEMINI_SEARCH_SYSTEM,
+                    user_prompt=up,
+                    temperature=0.15,
+                    use_google_search=True,
+                    json_mode=False,
+                    timeout=timeout,
+                )
+                for _, _, _, up in specs
+            ),
+            return_exceptions=True,
+        )
+
+        all_items: list[dict[str, str]] = []
+        grounding_sources: list[dict[str, str]] = []
+        responses: list[LLMResponse] = []
+        logs: list[str] = []
+        seen_gs: set[str] = set()
+
+        for (dim_label, def_bucket, lim, _), res in zip(specs, results):
+            if isinstance(res, Exception):
+                logs.append(f"[{dim_label}] Gemini Search 异常: {_format_exc(res)[:80]}")
+                continue
+            responses.append(res)
+            for gs in res.grounding_sources:
+                u = str(gs.get("url") or "").strip()
+                if u and u not in seen_gs:
+                    seen_gs.add(u)
+                    grounding_sources.append(gs)
+            parsed_items = self._parse_items(res, default_bucket=def_bucket, limit=lim)
+            for it in parsed_items:
+                it["dim_label"] = dim_label
+                it["allow_industry"] = dim_label.startswith("行业")
+            all_items.extend(parsed_items)
+            logs.append(f"[{dim_label}] Gemini Google Search({self.model}) → 提炼{len(parsed_items)}条硬事实(溯源{len(res.grounding_sources)}站)")
+
+        return {
+            "items": all_items,
+            "grounding_sources": grounding_sources,
+            "responses": responses,
+            "logs": logs,
+            "calls": len(specs),
+        }
+
+    async def research_dispute_round2(
+        self,
+        stock_name: str,
+        code: str,
+        queries: list[tuple[str, str]],
+        timeout: float = 100.0,
+    ) -> dict[str, Any]:
+        """Consolidate Judge R1 follow-up dispute queries into 1 focused Gemini Google Search call."""
+        if not self.enabled or not queries:
+            return {"items": [], "grounding_sources": [], "responses": [], "logs": [], "calls": 0}
+        today_str = datetime.now().strftime("%Y-%m-%d")
+        q_lines = "\n".join(f"{idx}. [{lbl}] {q}" for idx, (lbl, q) in enumerate(queries, start=1))
+        user_prompt = (
+            f"当前日期：{today_str}。标的：{stock_name}（{code}）。\n"
+            f"请使用 Google Search 定向核查以下多空争议核查问题，只返回可验证的客观事实（含具体日期、数字与权威来源）：\n{q_lines}\n"
+            "严格执行反软文铁律，返回最多 5 条最硬查证事实 JSON（bucket 一律标为 'shared'）。"
+        )
+        try:
+            resp = await self.client.generate(
+                system_prompt=_GEMINI_SEARCH_SYSTEM,
+                user_prompt=user_prompt,
+                temperature=0.1,
+                use_google_search=True,
+                json_mode=False,
+                timeout=timeout,
+            )
+            items = self._parse_items(resp, default_bucket="shared", limit=5)
+            for it in items:
+                it["dim_label"] = "第2轮争议追证"
+            log = f"[争议追证] Gemini Google Search({self.model}) 核查{len(queries)}问 → 提炼{len(items)}条(溯源{len(resp.grounding_sources)}站)"
+            return {
+                "items": items,
+                "grounding_sources": resp.grounding_sources,
+                "responses": [resp],
+                "logs": [log],
+                "calls": 1,
+            }
+        except Exception as exc:
+            return {
+                "items": [],
+                "grounding_sources": [],
+                "responses": [],
+                "logs": [f"[争议追证] Gemini Search 异常: {_format_exc(exc)[:80]}"],
+                "calls": 1,
+            }
+
+    async def ping(self, timeout: float = 45.0) -> dict[str, Any]:
+        """Verify Gemini Google Search grounding connectivity quickly."""
+        if not self.enabled:
+            return {"ok": False, "model": self.model, "message": "未配置 Gemini Search API Key"}
+        try:
+            resp = await self.client.generate(
+                system_prompt="简短核验",
+                user_prompt="请使用 Google Search 确认上证综合指数的代码，仅回复：000001",
+                temperature=0.0,
+                use_google_search=True,
+                json_mode=False,
+                timeout=timeout,
+            )
+            return {
+                "ok": True,
+                "model": self.model,
+                "message": f"Gemini Search ({self.model}) 正常（溯源 {len(resp.grounding_sources)} 站）",
+            }
+        except Exception as exc:
+            msg = str(exc)
+            if "(429)" in msg or "RESOURCE_EXHAUSTED" in msg:
+                msg = f"Gemini Search 模型（{self.model}）配额不足 (429)：{msg}"
+            return {"ok": False, "model": self.model, "message": msg}
+
+
 def build_clients_from_settings(
     settings: dict[str, str],
 ) -> tuple[
     GeminiClient | OpenAICompatReasoningClient,
     GeminiClient | DeepSeekClient,
-    BochaSearchClient | TavilySearchClient | SerperSearchClient,
+    GeminiSearchClient | BochaSearchClient | TavilySearchClient | SerperSearchClient,
 ]:
     reasoning_provider = (settings.get("reasoning_provider") or "gemini").strip().lower()
     if reasoning_provider == "openai_compat":
@@ -560,11 +860,25 @@ def build_clients_from_settings(
             model=settings.get("deepseek_model", "deepseek-chat"),
         )
 
-    search_provider = (settings.get("search_provider") or "bocha").strip().lower()
-    if search_provider == "tavily":
-        search_client: BochaSearchClient | TavilySearchClient | SerperSearchClient = TavilySearchClient(
-            api_key=settings.get("search_api_key", "")
+    search_provider = (settings.get("search_provider") or "gemini_search").strip().lower()
+    if search_provider == "gemini_search":
+        search_api_key = (
+            (settings.get("search_gemini_api_key") or "").strip()
+            or (settings.get("cleaning_gemini_api_key") or "").strip()
+            or (settings.get("gemini_api_key") or "").strip()
         )
+        search_model = (
+            (settings.get("search_gemini_model") or "").strip()
+            or (settings.get("cleaning_gemini_model") or "").strip()
+            or "gemini-4-neon"
+        )
+        search_client: GeminiSearchClient | BochaSearchClient | TavilySearchClient | SerperSearchClient = GeminiSearchClient(
+            api_key=search_api_key,
+            model=search_model,
+            proxy=settings.get("gemini_proxy", ""),
+        )
+    elif search_provider == "tavily":
+        search_client = TavilySearchClient(api_key=settings.get("search_api_key", ""))
     elif search_provider == "serper":
         search_client = SerperSearchClient(api_key=settings.get("search_api_key", ""))
     else:

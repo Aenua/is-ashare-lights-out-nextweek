@@ -42,7 +42,7 @@ from src.debate.engine import (
     list_predictions,
     run_weekly_debate,
 )
-from src.llm.clients import build_clients_from_settings
+from src.llm.clients import GeminiSearchClient, build_clients_from_settings
 from src.llm.pricing import aggregate_usage_summaries
 from src.portfolio import FeeConfig, compute_position, estimate_a_share_fee
 from src.tracking.midweek import run_midweek_light_check, run_midweek_revision
@@ -1264,6 +1264,13 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
                 return {"ok": False, "model": deepseek.model, "message": str(exc)}
 
         async def _check_bocha() -> dict[str, Any]:
+            if isinstance(bocha, GeminiSearchClient):
+                if not bocha.enabled:
+                    return {"ok": False, "model": bocha.model, "message": "未配置 Gemini Search API Key"}
+                t0 = time.perf_counter()
+                res = await bocha.ping(timeout=45.0)
+                res["latency_ms"] = int((time.perf_counter() - t0) * 1000)
+                return res
             if not bocha.enabled:
                 return {"ok": True, "skipped": True, "message": "未配置（已跳过）"}
             t0 = time.perf_counter()
@@ -1332,7 +1339,7 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
         summary["active_providers"] = {
             "reasoning": settings.get("reasoning_provider", "gemini"),
             "cleaning": settings.get("cleaning_provider", "gemini"),
-            "search": settings.get("search_provider", "bocha"),
+            "search": settings.get("search_provider", "gemini_search"),
         }
         return summary
 
