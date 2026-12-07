@@ -25,7 +25,9 @@ SAFETY_RULE = (
     "联网检索摘录仅用于补充官方数据未覆盖的近7天突发事件、互动易回复与行业政策。"
     "一旦联网二手文章中的财务、资金或估值数字与官方一手数据冲突，一律以官方一手数据为准，直接作废网文数字。\n"
     "金融数值常识风控：遇到运价、产品单价、市值、EPS、涨跌幅、除权前历史目标价/大宗价等数字，必须做数量级与除权口径核验；"
-    "若某数字偏离行业常态超过一个数量级（如单位/小数点疑似错位）或标明为[除权前未复权价]，严禁直接作为核心论据，必须明确标注异常或按折算口径讨论。"
+    "若某数字偏离行业常态超过一个数量级（如单位/小数点疑似错位）或标明为[除权前未复权价]，严禁直接作为核心论据，必须明确标注异常或按折算口径讨论。\n"
+    "反软文风控：标注为[一般网媒/需甄别软文]的外部文章多为自媒体、公关通稿或营销软文，严禁轻信其情绪化吹捧、未经证实的目标空间或小道传闻；"
+    "凡缺乏[权威一手]/官方公告/财报数据交叉印证的单一网媒观点，必须显著降低采信权重。"
 )
 
 _UNSTRUCTURED_SOURCES = {
@@ -99,8 +101,9 @@ def format_evidence_text(packet: dict[str, Any], extra_web_items: list[dict[str,
         lines.append("\n【补充中文联网检索摘录（已去重）】")
         for idx, item in enumerate(extra_web_items, start=1):
             dim = f"[{item['dim_label']}] " if item.get("dim_label") else ""
+            tier = f"[{item['source_tier']}] " if item.get("source_tier") else ""
             lines.append(
-                f"[WEB{idx}] {dim}({item.get('date','')}) {item.get('title','')} — {item.get('snippet','')} "
+                f"[WEB{idx}] {tier}{dim}({item.get('date','')}) {item.get('title','')} — {item.get('snippet','')} "
                 f"(来源:{item.get('site','')}, URL:{item.get('url','')})"
             )
     return "\n".join(lines)
@@ -142,8 +145,9 @@ def build_unstructured_texts_block(
         lines.append("\n【第1轮外部增量联网检索摘录（已去重并做相关性过滤）】")
         for idx, item in enumerate(extra_web_items, start=1):
             dim = f"[{item['dim_label']}] " if item.get("dim_label") else ""
+            tier = f"[{item['source_tier']}] " if item.get("source_tier") else ""
             lines.append(
-                f"[WEB{idx}] {dim}({item.get('date','')}) {item.get('title','')} — {item.get('snippet','')} "
+                f"[WEB{idx}] {tier}{dim}({item.get('date','')}) {item.get('title','')} — {item.get('snippet','')} "
                 f"(来源:{item.get('site','')}, URL:{item.get('url','')})"
             )
     return "\n".join(lines)
@@ -277,8 +281,8 @@ def build_bull_r1_prompts(
     )
     focus_line = f"\n用户补充关注点：{custom_focus}\n" if custom_focus else ""
     if bocha_items:
-        bocha_txt = "\n\n【本轮外部增量检索线索（多方维度，已去重过滤）】\n" + "\n".join(
-            f"- ({x.get('date','')}) {x.get('title','')}: {x.get('snippet','')} [{x.get('url','')}]"
+        bocha_txt = "\n\n【本轮外部增量检索线索（多方维度，已去重过滤并标注信源层级）】\n" + "\n".join(
+            f"- {('[' + x['source_tier'] + '] ') if x.get('source_tier') else ''}({x.get('date','')}) {x.get('title','')}: {x.get('snippet','')} [{x.get('url','')}]"
             for x in bocha_items
         )
     else:
@@ -335,8 +339,8 @@ def build_bear_r1_prompts(
     )
     focus_line = f"\n用户补充关注点：{custom_focus}\n" if custom_focus else ""
     if bocha_items:
-        bocha_txt = "\n\n【本轮外部反共识风险线索（空方维度，已去重过滤）】\n" + "\n".join(
-            f"- ({x.get('date','')}) {x.get('title','')}: {x.get('snippet','')} [{x.get('url','')}]"
+        bocha_txt = "\n\n【本轮外部反共识风险线索（空方维度，已去重过滤并标注信源层级）】\n" + "\n".join(
+            f"- {('[' + x['source_tier'] + '] ') if x.get('source_tier') else ''}({x.get('date','')}) {x.get('title','')}: {x.get('snippet','')} [{x.get('url','')}]"
             for x in bocha_items
         )
     else:
@@ -423,8 +427,8 @@ def build_dispute_fact_check_prompts(
         packet, fact_sheet, time_ctx=time_ctx, shared_prefix=shared_prefix
     )
     if followup_web_items:
-        followup_txt = "\n\n【第2轮定向检索到的相关资料】\n" + "\n".join(
-            f"- [追证{i}] ({x.get('date','')}) {x.get('title','')}: {x.get('snippet','')} (来源:{x.get('site','')}, URL:{x.get('url','')})"
+        followup_txt = "\n\n【第2轮定向检索到的相关资料（已去重过滤并标注信源层级）】\n" + "\n".join(
+            f"- [追证{i}] {('[' + x['source_tier'] + '] ') if x.get('source_tier') else ''}({x.get('date','')}) {x.get('title','')}: {x.get('snippet','')} (来源:{x.get('site','')}, URL:{x.get('url','')})"
             for i, x in enumerate(followup_web_items, start=1)
         )
     else:

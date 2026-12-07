@@ -916,6 +916,135 @@ def test_natural_week_auto_versioning_and_unified_review(tmp_path: Path) -> None
     assert get_prediction_detail(db, v2["id"])["weekly_review"]["id"] == rv2["id"]
 
 
+def test_etf_news_cap_staleness_folding_dividend_and_web_spam_filter() -> None:
+    from datetime import datetime
+    from src.data.market_intel import (
+        _filter_and_cap_stock_news,
+        _format_dividend_item,
+        _format_forecast_evidence,
+        _format_insider_evidence,
+        _format_pledge_evidence,
+        _format_survey_qa_evidence,
+    )
+    from src.debate.engine import _classify_web_source_tier, _dedupe_web_items
+
+    ref_now = datetime(2026, 12, 8)
+
+    # Fix 1: Cross-ETF robo-news capped to <= 1, tape-recap bots dropped, real stock news prioritized
+    raw_news = [
+        {
+            "date": "2026-12-07 10:00",
+            "mediaName": "界面新闻",
+            "title": "航空航天ETF嘉实(159227)上涨1.2%",
+            "content": "数据显示，前十大权重股分别为航发动力、中航机载、中航光电...",
+        },
+        {
+            "date": "2026-12-07 09:50",
+            "mediaName": "界面新闻",
+            "title": "航空ETF富国(159392)盘中涨1.1%",
+            "content": "以上所列股票仅为指数成份股，中航机载位列前十大权重股...",
+        },
+        {
+            "date": "2026-12-07 09:40",
+            "mediaName": "证券之星",
+            "title": "中航机载(600372)12月4日主力资金净卖出2973.90万元",
+            "content": "截至12月4日收盘，中航机载主力资金净卖出2973.90万元",
+        },
+        {
+            "date": "2026-12-06 18:30",
+            "mediaName": "上海证券报",
+            "title": "中航机载获批推进机载航电系统新品定型",
+            "content": "中航机载在最新投资者沟通中披露航电系统研发进展顺利。",
+        },
+    ]
+    kept_news = _filter_and_cap_stock_news(raw_news, stock_name="中航机载", limit=8, max_etf_items=1)
+    assert len(kept_news) == 2
+    assert "新品定型" in kept_news[0]["title"]  # genuine stock news first
+    assert "ETF" in kept_news[1]["title"]       # at most 1 ETF robo-article kept
+    assert all("主力资金净卖出" not in x["title"] for x in kept_news)
+
+    # Fix 2: Staleness folding for ancient insider trades / pledge / earnings forecast / survey Q&A
+    ins_txt, ins_dt = _format_insider_evidence(
+        [{"date": "2019-10-15", "position": "董事", "person": "张三", "change_shares_wan": -1.2, "avg_price": 10.5, "change_amount_wan": 12.6, "reason": "二级市场"}],
+        split_events=[],
+        ref_dt=ref_now,
+    )
+    assert "近18个月无新披露高管增减持记录" in ins_txt and "2019-10-15" in ins_txt and ins_dt == ""
+
+    pl_txt = _format_pledge_evidence(
+        {"date": "2019-10-25", "pledge_ratio_pct": 0.3, "pledge_deal_num": 1},
+        ref_dt=ref_now,
+    )
+    assert "数据时效较早，近18个月无新增质押披露" in pl_txt
+
+    fc_txt, fc_dt = _format_forecast_evidence(
+        {"notice_date": "2024-01-24", "report_date": "2023-12-31", "predict_type": "预增", "predict_content": "预计净利18亿"},
+        ref_dt=ref_now,
+    )
+    assert "近15个月无新披露业绩预告" in fc_txt and "2024-01-24" in fc_txt and fc_dt == ""
+
+    qa_txt, qa_dt = _format_survey_qa_evidence(
+        {"date": "2024-03-26", "audience": "业绩说明会", "qa_digest": "2024年预算营收270亿..."},
+        ref_dt=ref_now,
+    )
+    assert "近12个月无新披露管理层调研问答纪要" in qa_txt and "2024-03-26" in qa_txt and qa_dt == ""
+
+    # Recent records remain unfolded
+    qa_recent_txt, qa_recent_dt = _format_survey_qa_evidence(
+        {"date": "2026-10-18", "audience": "机构调研", "qa_digest": "Q3交付节奏稳健"},
+        ref_dt=ref_now,
+    )
+    assert "Q3交付节奏稳健" in qa_recent_txt and qa_recent_dt == "2026-10-18"
+
+    # Fix 4: Dividend formatting omits None%
+    d_none = _format_dividend_item({"report_date": "2026-06-30", "plan": "10派0.5元", "ex_date": "2026-11-26", "yield_pct": None})
+    assert "None" not in d_none and "股息率" not in d_none
+    d_ok = _format_dividend_item({"report_date": "2025-12-31", "plan": "10派1.0元", "ex_date": "2026-06-15", "yield_pct": 1.25})
+    assert "股息率1.25%" in d_ok
+
+    # Fix 5: Web robo-spam filter drops tape-recap & ETF spam, keeps & sorts authoritative sources first
+    web_rows = [
+        {
+            "title": "中航机载(600372)12月4日主力资金净卖出2973.90万元",
+            "snippet": "证券之星消息，中航机载主力资金净卖出2973.90万元",
+            "url": "https://stock.stockstar.com/RB20261204.shtml",
+            "site": "证券之星",
+        },
+        {
+            "title": "军工龙头ETF富国上涨1.8%",
+            "snippet": "前十大权重股分别为中航沈飞、中航机载...",
+            "url": "https://finance.sina.com.cn/etf1.shtml",
+            "site": "新浪财经",
+        },
+        {
+            "title": "中航机载或迎商业大飞机配套放量",
+            "snippet": "中航机载相关自媒体解读称未来空间广阔",
+            "url": "https://caifuhao.eastmoney.com/news/12345",
+            "site": "财富号",
+        },
+        {
+            "title": "中航机载在上证e互动回复C919配套交付进度",
+            "snippet": "中航机载董秘回复投资者称，目前C919机载系统按计划稳步交付。",
+            "url": "https://sns.sseinfo.com/item/600372",
+            "site": "上证e互动",
+        },
+    ]
+    cleaned_web = _dedupe_web_items(
+        web_rows,
+        seen_urls=set(),
+        seen_titles=set(),
+        stock_name="中航机载",
+        code="600372",
+        seen_snippets=set(),
+    )
+    assert len(cleaned_web) == 2
+    assert cleaned_web[0]["source_tier"] == "权威一手"
+    assert "e互动" in cleaned_web[0]["title"]
+    assert cleaned_web[1]["source_tier"] == "一般网媒/需甄别软文"
+    assert _classify_web_source_tier("https://www.cls.cn/detail/123")[1] == "主流财经"
+
+
+
 
 
 

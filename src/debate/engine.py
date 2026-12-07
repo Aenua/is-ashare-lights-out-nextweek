@@ -9,7 +9,13 @@ import re
 from datetime import date, datetime, timedelta
 from typing import Any, Awaitable, Callable
 
-from src.data.market_intel import build_stock_evidence_packet
+from urllib.parse import urlparse
+
+from src.data.market_intel import (
+    _is_etf_robo_news,
+    _is_tape_recap_robo_news,
+    build_stock_evidence_packet,
+)
 from src.data.symbols import normalize_a_share_symbol
 from src.db import Database, now_iso
 from src.debate.prompts import (
@@ -416,6 +422,96 @@ def _is_web_item_relevant(
     return False
 
 
+_WEB_CLICKBAIT_PR_MARKERS = (
+    "加微信",
+    "免费领牛股",
+    "诊股神器",
+    "内参资料",
+    "点击领取",
+    "主力建仓密码",
+    "涨停复制",
+    "股吧热帖汇总",
+    "风险提示：基金有风险",
+    "风险提示:基金有风险",
+)
+
+_AUTH_PRIMARY_DOMAINS = (
+    "cninfo.com.cn",
+    "sseinfo.com",
+    "sse.com.cn",
+    "szse.cn",
+    "bse.cn",
+    "csrc.gov.cn",
+    "gov.cn",
+    "hkexnews.hk",
+    "sec.gov",
+)
+
+_MAINSTREAM_FIN_DOMAINS = (
+    "cls.cn",
+    "stcn.com",
+    "cs.com.cn",
+    "cnstock.com",
+    "yicai.com",
+    "caixin.com",
+    "21jingji.com",
+    "jiemian.com",
+    "wallstreetcn.com",
+    "nbd.com.cn",
+    "eeo.com.cn",
+    "xinhuanet.com",
+    "news.cn",
+    "people.com.cn",
+    "reuters.com",
+    "bloomberg.com",
+    "ft.com",
+    "wsj.com",
+    "eastmoney.com",
+)
+
+_UGC_SOFT_SUBDOMAINS = (
+    "guba.eastmoney.com",
+    "caifuhao.eastmoney.com",
+    "wap.eastmoney.com/caifuhao",
+)
+
+
+def _is_web_robo_spam(title: str, snippet: str, stock_name: str = "") -> bool:
+    """Filter machine-generated tape/capital-flow recaps, ETF constituent soft-articles, and PR clickbait."""
+    t = (title or "").strip()
+    s = (snippet or "").strip()
+    hay = f"{t} {s}"
+    if any(m in hay for m in _WEB_CLICKBAIT_PR_MARKERS):
+        return True
+    if _is_tape_recap_robo_news(t, s):
+        return True
+    if _is_etf_robo_news(t, s, stock_name=stock_name):
+        return True
+    return False
+
+
+def _classify_web_source_tier(url: str, site: str = "") -> tuple[int, str]:
+    """Classify web search URLs into source reliability tiers so LLMs discount soft-articles/PR."""
+    u = (url or "").strip().lower()
+    host = ""
+    try:
+        host = (urlparse(u).netloc or "").lower().split(":")[0]
+    except Exception:
+        host = ""
+    if any(sub in u for sub in _UGC_SOFT_SUBDOMAINS):
+        return 2, "一般网媒/需甄别软文"
+    if host and any(host == d or host.endswith("." + d) for d in _AUTH_PRIMARY_DOMAINS):
+        return 0, "权威一手"
+    if host and any(host == d or host.endswith("." + d) for d in _MAINSTREAM_FIN_DOMAINS):
+        return 1, "主流财经"
+    site_l = (site or "").strip()
+    if any(k in site_l for k in ("巨潮", "上交所", "深交所", "证监会", "互动易", "上证e互动")):
+        return 0, "权威一手"
+    if any(k in site_l for k in ("财联社", "证券时报", "中国证券报", "上海证券报", "第一财经", "财新", "每日经济新闻", "21世纪经济报道", "界面新闻")):
+        return 1, "主流财经"
+    return 2, "一般网媒/需甄别软文"
+
+
 def _dedupe_web_items(
     items: list[dict[str, str]],
     seen_urls: set[str],
@@ -427,7 +523,7 @@ def _dedupe_web_items(
     allow_industry: bool = False,
     seen_snippets: set[str] | None = None,
 ) -> list[dict[str, str]]:
-    out: list[dict[str, str]] = []
+    ranked_out: list[tuple[int, dict[str, str]]] = []
     check_rel = bool(stock_name or code)
     snip_set = seen_snippets if seen_snippets is not None else set()
     for raw in items or []:
@@ -437,6 +533,8 @@ def _dedupe_web_items(
         snippet = str(raw.get("snippet") or "").strip()
         url = str(raw.get("url") or "").strip()
         if not title and not url:
+            continue
+        if _is_web_robo_spam(title, snippet, stock_name=stock_name):
             continue
         if check_rel and not _is_web_item_relevant(
             title, snippet, stock_name, code, industry=industry, allow_industry=allow_industry
@@ -460,11 +558,14 @@ def _dedupe_web_items(
             seen_titles.add(ev_key)
         if len(s_key) >= 18:
             snip_set.add(s_key)
+        tier_rank, tier_label = _classify_web_source_tier(url, site=str(raw.get("site") or ""))
         entry = dict(raw)
+        entry["source_tier"] = tier_label
         if dim_label:
             entry["dim_label"] = dim_label
-        out.append(entry)
-    return out
+        ranked_out.append((tier_rank, entry))
+    ranked_out.sort(key=lambda pair: pair[0])
+    return [entry for _, entry in ranked_out]
 
 
 async def _run_round1_web_research(

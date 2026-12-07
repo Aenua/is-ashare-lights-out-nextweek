@@ -1307,6 +1307,131 @@ async def fetch_stock_announcements(code: str, limit: int = 12) -> dict[str, Any
         return {"status": "failed", "source": "em_announcements", "items": [], "error": str(exc)}
 
 
+_ETF_ROBO_MARKERS = (
+    "前十大权重股",
+    "前十大重仓股",
+    "以上所列股票仅为指数成份股",
+    "以上所列股票仅为指数成分股",
+    "跟踪指数",
+    "成份股中",
+    "成分股中",
+    "标的指数成分股",
+    "标的指数成份股",
+    "布局行业轮动机会",
+    "一键布局",
+    "场外联接",
+    "联接基金",
+)
+
+_TAPE_RECAP_ROBO_RE = re.compile(
+    r"(主力资金净买入|主力资金净卖出|主力资金净流入|主力资金净流出|"
+    r"融资净买入|融资净偿还|融券净卖出|龙虎榜快报|龙虎榜数据|"
+    r"站上五日均线|跌破五日均线|盘中快速反弹|盘中快速回调|主力资金监控)"
+)
+
+
+def _is_etf_robo_news(title: str, snippet: str, stock_name: str = "") -> bool:
+    """Detect automated ETF constituent/weighting robo-articles that only mention the stock in a top-10 list."""
+    t = (title or "").strip()
+    s = (snippet or "").strip()
+    hay = f"{t} {s}"
+    if any(m in hay for m in _ETF_ROBO_MARKERS):
+        return True
+    clean_name = re.sub(r"^(\*?st|s\*st)", "", (stock_name or "").strip(), flags=re.IGNORECASE).strip()
+    if "etf" in t.lower() and (not clean_name or clean_name not in t):
+        return True
+    return False
+
+
+def _is_tape_recap_robo_news(title: str, snippet: str = "") -> bool:
+    """Detect machine-generated intraday/capital-flow recap filler that merely echoes [C6]/[C7]/[T3]."""
+    return bool(_TAPE_RECAP_ROBO_RE.search(title or ""))
+
+
+def _months_since(date_str: str, ref_dt: datetime | None = None) -> float | None:
+    """Return approximate age in months between YYYY-MM-DD date_str and ref_dt (default now)."""
+    raw = str(date_str or "").strip()
+    if not raw:
+        return None
+    m = re.match(r"^(\d{4})[-/]?(\d{2})[-/]?(\d{2})", raw)
+    if not m:
+        return None
+    try:
+        dt = datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except ValueError:
+        return None
+    now = ref_dt or datetime.now()
+    return (now - dt).days / 30.4375
+
+
+def _format_dividend_item(x: dict[str, Any]) -> str:
+    ex_d = x.get("ex_date") or "待定"
+    y_pct = x.get("yield_pct")
+    if y_pct is not None and str(y_pct).strip() != "":
+        return f"{x['report_date']}期 {x['plan']}(除权日{ex_d}, 股息率{y_pct}%)"
+    return f"{x['report_date']}期 {x['plan']}(除权日{ex_d})"
+
+
+def _format_insider_evidence(
+    items: list[dict[str, Any]],
+    split_events: list[dict[str, Any]],
+    ref_dt: datetime | None = None,
+) -> tuple[str, str]:
+    """Format insider-trade evidence, folding records older than 18 months into one concise staleness line."""
+    if not items:
+        return "近期无披露的高管增减持记录。", ""
+    recent = [
+        x for x in items
+        if (_months_since(x.get("date", ""), ref_dt=ref_dt) or 0.0) <= 18.0
+    ]
+    if not recent:
+        latest_date = str(items[0].get("date") or "--")
+        return f"近18个月无新披露高管增减持记录（历史最近一次为 {latest_date}）。", ""
+    desc = "；".join(
+        f"{x['date']} {x['position']}{x['person']} {x['change_shares_wan']:+.2f}万股"
+        f"(均价{x['avg_price']}元{_annotate_pre_ex_rights_price(x.get('avg_price'), x.get('date', ''), split_events)}, "
+        f"约{x['change_amount_wan']}万, {x['reason']})"
+        for x in recent[:4]
+    )
+    return f"近期披露高管持股变动：{desc}", str(recent[0].get("date") or "")
+
+
+def _format_pledge_evidence(pl: dict[str, Any], ref_dt: datetime | None = None) -> str:
+    risk_tag = "【高质押警惕】" if (pl.get("pledge_ratio_pct") or 0) >= 30 else "质押风险可控"
+    age_m = _months_since(pl.get("date", ""), ref_dt=ref_dt)
+    stale_note = "，数据时效较早，近18个月无新增质押披露" if (age_m is not None and age_m > 18.0) else ""
+    return (
+        f"截至 {pl['date']} 股份质押比例 {pl['pledge_ratio_pct']}%"
+        f"（质押笔数 {pl['pledge_deal_num']} 笔，{risk_tag}{stale_note}）。"
+    )
+
+
+def _format_forecast_evidence(f0: dict[str, Any], ref_dt: datetime | None = None) -> tuple[str, str]:
+    age_m = _months_since(f0.get("notice_date", ""), ref_dt=ref_dt)
+    if age_m is not None and age_m > 15.0:
+        return (
+            f"近15个月无新披露业绩预告（历史最近一期为 {f0['notice_date']} 公告的 {f0['report_date']} 期，已折叠）。",
+            "",
+        )
+    return (
+        f"{f0['notice_date']} 公告({f0['report_date']}期) {f0['predict_type']}：{f0['predict_content']}",
+        str(f0.get("notice_date") or ""),
+    )
+
+
+def _format_survey_qa_evidence(qa0: dict[str, Any], ref_dt: datetime | None = None) -> tuple[str, str]:
+    age_m = _months_since(qa0.get("date", ""), ref_dt=ref_dt)
+    if age_m is not None and age_m > 12.0:
+        return (
+            f"近12个月无新披露管理层调研问答纪要（历史最近一期为 {qa0['date']}，已折叠以防旧财年经营口径与当期混淆）。",
+            "",
+        )
+    return (
+        f"{qa0['date']}（{qa0['audience'] or '投资者调研/业绩说明会'}）核心问答摘录：{qa0['qa_digest']}",
+        str(qa0.get("date") or ""),
+    )
+
+
 def _news_dedupe_keys(title: str, snippet: str) -> tuple[str, str]:
     """Compute cross-date template title key & snippet fingerprint to drop repetitive ETF/reprint filler."""
     t_no_num = re.sub(r"[\d.%+-]+", "", (title or "").lower())
@@ -1317,11 +1442,59 @@ def _news_dedupe_keys(title: str, snippet: str) -> tuple[str, str]:
     return t_key, s_key
 
 
+def _filter_and_cap_stock_news(
+    rows: list[dict[str, Any]],
+    stock_name: str = "",
+    limit: int = 12,
+    max_etf_items: int = 1,
+) -> list[dict[str, Any]]:
+    """Deduplicate news rows, drop tape-recap robo-filler, and cap cross-ETF constituent robo-articles to <= max_etf_items."""
+    primary_items: list[dict[str, Any]] = []
+    etf_items: list[dict[str, Any]] = []
+    seen_title_keys: set[str] = set()
+    seen_snippet_keys: set[str] = set()
+    for r in rows or []:
+        title = str(r.get("title") or "").replace("<em>", "").replace("</em>", "").strip()
+        content = str(r.get("content") or r.get("snippet") or "").replace("<em>", "").replace("</em>", "").strip()[:220]
+        dt_s = str(r.get("date") or "")[:16]
+        if not title:
+            continue
+        if _is_tape_recap_robo_news(title, content):
+            continue
+        t_key, s_key = _news_dedupe_keys(title, content)
+        if (t_key and t_key in seen_title_keys) or (len(s_key) >= 18 and s_key in seen_snippet_keys):
+            continue
+        is_etf = _is_etf_robo_news(title, content, stock_name=stock_name)
+        if is_etf and len(etf_items) >= max_etf_items:
+            continue
+        if t_key:
+            seen_title_keys.add(t_key)
+        if len(s_key) >= 18:
+            seen_snippet_keys.add(s_key)
+        entry = {
+            "date": dt_s,
+            "source": r.get("mediaName") or r.get("source") or "东财资讯",
+            "title": title,
+            "snippet": content,
+            "url": r.get("url") or "",
+        }
+        if is_etf:
+            etf_items.append(entry)
+        else:
+            primary_items.append(entry)
+            if len(primary_items) >= limit:
+                break
+    out = primary_items[:limit]
+    if len(out) < limit and etf_items:
+        out.extend(etf_items[: min(max_etf_items, limit - len(out))])
+    return out
+
+
 async def fetch_stock_news(code: str, name: str = "", limit: int = 12) -> dict[str, Any]:
-    """Fetch recent stock news via Eastmoney search/news API with template & reprint deduplication."""
+    """Fetch recent stock news via Eastmoney search/news API with template/reprint dedupe & ETF robo-news cap."""
     keyword = name.strip() or code
     url = "https://search-api-web.eastmoney.com/search/jsonp"
-    fetch_size = max(limit * 2, 20)
+    fetch_size = max(limit * 3, 36)
     inner = {
         "uid": "",
         "keyword": keyword,
@@ -1349,33 +1522,7 @@ async def fetch_stock_news(code: str, name: str = "", limit: int = 12) -> dict[s
             text = text[3:-1]
         data = json.loads(text)
         rows = ((data.get("result") or {}).get("cmsArticleWebOld")) or []
-        items = []
-        seen_title_keys: set[str] = set()
-        seen_snippet_keys: set[str] = set()
-        for r in rows:
-            title = str(r.get("title") or "").replace("<em>", "").replace("</em>", "").strip()
-            content = str(r.get("content") or "").replace("<em>", "").replace("</em>", "").strip()[:220]
-            dt_s = str(r.get("date") or "")[:16]
-            if not title:
-                continue
-            t_key, s_key = _news_dedupe_keys(title, content)
-            if (t_key and t_key in seen_title_keys) or (len(s_key) >= 18 and s_key in seen_snippet_keys):
-                continue
-            if t_key:
-                seen_title_keys.add(t_key)
-            if len(s_key) >= 18:
-                seen_snippet_keys.add(s_key)
-            items.append(
-                {
-                    "date": dt_s,
-                    "source": r.get("mediaName") or "东财资讯",
-                    "title": title,
-                    "snippet": content,
-                    "url": r.get("url") or "",
-                }
-            )
-            if len(items) >= limit:
-                break
+        items = _filter_and_cap_stock_news(rows, stock_name=name, limit=limit, max_etf_items=1)
         return {"status": "ok", "source": "em_stock_news", "items": items}
     except Exception as exc:
         return {"status": "failed", "source": "em_stock_news", "items": [], "error": str(exc)}
@@ -1995,7 +2142,7 @@ async def fetch_stock_f10_ops_and_calendar(code: str, market: str) -> dict[str, 
                 if not isinstance(ev, dict):
                     continue
                 ev_type = str(ev.get("EVENT_TYPE") or "").strip()
-                if ev_type in {"融资融券", "大宗交易", "龙虎榜"}:
+                if ev_type in {"融资融券", "大宗交易", "龙虎榜", "股东户数"}:
                     continue
                 content = str(ev.get("LEVEL1_CONTENT") or "").strip()
                 if content:
@@ -2770,16 +2917,8 @@ async def build_stock_evidence_packet(
     split_events = _extract_stock_split_events(div_res.get("items") or []) if div_res.get("status") == "ok" else []
 
     if insider_res.get("status") == "ok":
-        if insider_res.get("items"):
-            desc = "；".join(
-                f"{x['date']} {x['position']}{x['person']} {x['change_shares_wan']:+.2f}万股"
-                f"(均价{x['avg_price']}元{_annotate_pre_ex_rights_price(x.get('avg_price'), x.get('date', ''), split_events)}, "
-                f"约{x['change_amount_wan']}万, {x['reason']})"
-                for x in insider_res["items"][:4]
-            )
-            _add_ev("R", "高管增减持明细", f"近期披露高管持股变动：{desc}", "em_insider_trades", insider_res["items"][0]["date"])
-        else:
-            _add_ev("R", "高管增减持明细", "近期无披露的高管增减持记录。", "em_insider_trades")
+        ins_text, ins_date = _format_insider_evidence(insider_res.get("items") or [], split_events)
+        _add_ev("R", "高管增减持明细", ins_text, "em_insider_trades", ins_date)
     if block_res.get("status") == "ok" and block_res.get("items"):
         desc = "；".join(
             f"{x['date']} 成交价{x['price']}元{_annotate_pre_ex_rights_price(x.get('price'), x.get('date', ''), split_events)}"
@@ -2789,11 +2928,10 @@ async def build_stock_evidence_packet(
         _add_ev("C", "大宗交易", f"近期大宗交易记录：{desc}", "em_block_trades", block_res["items"][0]["date"])
     if pledge_res.get("status") == "ok" and pledge_res.get("latest"):
         pl = pledge_res["latest"]
-        risk_tag = "【高质押警惕】" if (pl.get("pledge_ratio_pct") or 0) >= 30 else "质押风险可控"
         _add_ev(
             "R",
             "股权质押",
-            f"截至 {pl['date']} 股份质押比例 {pl['pledge_ratio_pct']}%（质押笔数 {pl['pledge_deal_num']} 笔，{risk_tag}）。",
+            _format_pledge_evidence(pl),
             "em_pledge",
             pl["date"],
         )
@@ -2830,12 +2968,13 @@ async def build_stock_evidence_packet(
         _add_ev("C", "龙虎榜", f"近45日上榜记录：{desc}", "em_dragon_tiger")
     if forecast_res.get("status") == "ok" and forecast_res.get("items"):
         f0 = forecast_res["items"][0]
+        fc_text, fc_date = _format_forecast_evidence(f0)
         _add_ev(
             "F",
             "业绩预告",
-            f"{f0['notice_date']} 公告({f0['report_date']}期) {f0['predict_type']}：{f0['predict_content']}",
+            fc_text,
             "earnings_forecast",
-            f0["notice_date"],
+            fc_date,
         )
     if val_hist_res.get("status") == "ok" and val_hist_res.get("data"):
         vh = val_hist_res["data"]
@@ -2989,19 +3128,17 @@ async def build_stock_evidence_packet(
         if ev_parts:
             _add_ev("R", "大事提醒与财报排期", "；".join(ev_parts) + "。", "em_major_events")
     if div_res.get("status") == "ok" and div_res.get("items"):
-        d_s = "；".join(
-            f"{x['report_date']}期 {x['plan']}(除权日{x['ex_date'] or '待定'}, 股息率{x['yield_pct']}%)"
-            for x in div_res["items"][:2]
-        )
+        d_s = "；".join(_format_dividend_item(x) for x in div_res["items"][:2])
         _add_ev("F", "分红送转记录", f"近期分红方案：{d_s}。", "em_dividend", div_res["items"][0]["ex_date"] or div_res["items"][0]["report_date"])
     if survey_qa_res.get("status") == "ok" and survey_qa_res.get("items"):
         qa0 = survey_qa_res["items"][0]
+        qa_text, qa_date = _format_survey_qa_evidence(qa0)
         _add_ev(
             "F",
             "管理层调研问答纪要",
-            f"{qa0['date']}（{qa0['audience'] or '投资者调研/业绩说明会'}）核心问答摘录：{qa0['qa_digest']}",
+            qa_text,
             "em_survey_qa",
-            qa0["date"],
+            qa_date,
         )
     if profit_rev_res.get("status") == "ok" and profit_rev_res.get("forecasts"):
         pr_items = []
