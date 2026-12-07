@@ -13,6 +13,7 @@ import asyncio
 import json
 import logging
 import re
+import weakref
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -36,16 +37,65 @@ def _em_secid(code: str, market: str) -> str:
     return f"1.{code}" if market == "sh" else f"0.{code}"
 
 
+_PUSH2_SEMAPHORES: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
+
+
+def _get_push2_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _PUSH2_SEMAPHORES.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(2)
+        _PUSH2_SEMAPHORES[loop] = sem
+    return sem
+
+
 async def _get_json(url: str, params: dict[str, Any] | None = None, headers: dict[str, str] | None = None, timeout: float = 10.0) -> Any:
-    async with httpx.AsyncClient(
-        timeout=timeout,
-        trust_env=False,
-        follow_redirects=True,
-        headers=headers or EM_HEADERS,
-    ) as client:
-        resp = await client.get(url, params=params)
-        resp.raise_for_status()
-        return resp.json()
+    is_push2 = "push2.eastmoney.com/" in url or "push2delay.eastmoney.com/" in url
+    if "push2.eastmoney.com/" in url:
+        delay_url = url.replace("push2.eastmoney.com/", "push2delay.eastmoney.com/", 1)
+        attempts = [url, delay_url, delay_url]
+    elif "push2delay.eastmoney.com/" in url:
+        primary_url = url.replace("push2delay.eastmoney.com/", "push2.eastmoney.com/", 1)
+        attempts = [url, primary_url, url]
+    else:
+        attempts = [url, url]
+
+    last_exc: Exception | None = None
+    for idx, target_url in enumerate(attempts):
+        try:
+            if is_push2:
+                async with _get_push2_semaphore():
+                    async with httpx.AsyncClient(
+                        timeout=timeout,
+                        trust_env=False,
+                        follow_redirects=True,
+                        headers=headers or EM_HEADERS,
+                    ) as client:
+                        resp = await client.get(target_url, params=params)
+                        resp.raise_for_status()
+                        return resp.json()
+            else:
+                async with httpx.AsyncClient(
+                    timeout=timeout,
+                    trust_env=False,
+                    follow_redirects=True,
+                    headers=headers or EM_HEADERS,
+                ) as client:
+                    resp = await client.get(target_url, params=params)
+                    resp.raise_for_status()
+                    return resp.json()
+        except httpx.HTTPStatusError as exc:
+            last_exc = exc
+            # Do not retry client 4xx errors (e.g., 404 retired endpoints)
+            if exc.response is not None and 400 <= exc.response.status_code < 500:
+                raise
+        except (httpx.HTTPError, ValueError) as exc:
+            last_exc = exc
+        if idx + 1 < len(attempts):
+            await asyncio.sleep(0.35 * (idx + 1))
+
+    assert last_exc is not None
+    raise last_exc
 
 
 def _cache_get(db: Database | None, key: str) -> dict[str, Any] | None:
@@ -143,9 +193,11 @@ async def fetch_a50_and_fx() -> dict[str, Any]:
 
 
 async def fetch_market_breadth_and_emotion() -> dict[str, Any]:
-    """Fetch A-share limit-up / broken-board / limit-down pools & breadth emotion summary."""
-    # Roll back weekend dates to Friday so weekend weekly-predictions get the latest session's pools
+    """Fetch A-share limit-up / broken-board / limit-down pools & yesterday limit-up performance (BK0815)."""
+    # Roll back pre-open (<09:30) weekdays and weekends to the latest completed A-share session
     d = datetime.now()
+    if d.weekday() < 5 and (d.hour * 60 + d.minute) < (9 * 60 + 30):
+        d -= timedelta(days=1)
     while d.weekday() >= 5:
         d -= timedelta(days=1)
     target_date_str = d.strftime("%Y%m%d")
@@ -169,11 +221,25 @@ async def fetch_market_breadth_and_emotion() -> dict[str, Any]:
             errors.append(f"{label}:{exc}")
             return []
 
-    zt, zb, dt, yzt = await asyncio.gather(
+    async def _fetch_yzt_board_pct() -> float | None:
+        """Fetch official Eastmoney '昨日涨停' board (BK0815) daily change % (replaces retired getTopicYZTPool)."""
+        url = "https://push2.eastmoney.com/api/qt/stock/get"
+        params = {"fltt": "2", "invt": "2", "secid": "90.BK0815", "fields": "f57,f58,f43,f170"}
+        try:
+            data = await _get_json(url, params=params, timeout=8.0)
+            val = (data.get("data") or {}).get("f170")
+            if val not in (None, "-", ""):
+                return round(float(val), 2)
+            return None
+        except Exception as exc:
+            errors.append(f"昨日涨停板块:{exc}")
+            return None
+
+    zt, zb, dt, yzt_avg_pct = await asyncio.gather(
         _fetch_pool("getTopicZTPool", "涨停池"),
         _fetch_pool("getTopicZBPool", "炸板池"),
         _fetch_pool("getTopicDTPool", "跌停池"),
-        _fetch_pool("getTopicYZTPool", "昨日涨停池"),
+        _fetch_yzt_board_pct(),
     )
 
     zt_count = len(zt)
@@ -181,8 +247,6 @@ async def fetch_market_breadth_and_emotion() -> dict[str, Any]:
     dt_count = len(dt)
     bomb_rate = round((zb_count / (zt_count + zb_count)) * 100.0, 1) if (zt_count + zb_count) > 0 else None
     max_boards = max((int(item.get("lbc") or 1) for item in zt), default=0)
-    yzt_changes = [float(item["zdp"]) for item in yzt if item.get("zdp") is not None]
-    yzt_avg_pct = round(sum(yzt_changes) / len(yzt_changes), 2) if yzt_changes else None
 
     # Hot themes from limit-up industries
     theme_counts: dict[str, int] = {}
@@ -193,6 +257,7 @@ async def fetch_market_breadth_and_emotion() -> dict[str, Any]:
     top_themes = sorted(theme_counts.items(), key=lambda x: x[1], reverse=True)[:8]
 
     pools = {
+        "session_date": f"{target_date_str[:4]}-{target_date_str[4:6]}-{target_date_str[6:8]}",
         "limit_up_count": zt_count,
         "broken_board_count": zb_count,
         "limit_down_count": dt_count,
@@ -213,11 +278,11 @@ async def fetch_market_breadth_and_emotion() -> dict[str, Any]:
 
 
 async def fetch_board_fund_flow() -> dict[str, Any]:
-    """Fetch Eastmoney industry sector 1d & 5d net main fund flow ranking (both top inflow & top outflow)."""
+    """Fetch ALL Eastmoney industry sectors (all ~496 L1/L2/L3 boards) with exact 1d & 5d net main fund flow."""
     url = "https://push2.eastmoney.com/api/qt/clist/get"
     base_params = {
-        "pn": "1",
         "pz": "100",
+        "po": "1",
         "np": "1",
         "fltt": "2",
         "invt": "2",
@@ -226,52 +291,51 @@ async def fetch_board_fund_flow() -> dict[str, Any]:
         "fields": "f12,f14,f3,f62,f184,f109,f164",
     }
 
-    def _parse(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        out = []
-        for row in rows:
-            if row.get("f62") in (None, "-"):
-                continue
-            out.append(
-                {
-                    "name": row.get("f14"),
-                    "change_pct": row.get("f3"),
-                    "main_net_yi": round(float(row["f62"]) / 1e8, 2),
-                    "main_ratio_pct": row.get("f184"),
-                    "change_5d_pct": row.get("f109"),
-                    "main_net_5d_yi": round(float(row["f164"]) / 1e8, 2) if row.get("f164") not in (None, "-") else None,
-                }
-            )
-        return out
+    async def _fetch_page(pn: int) -> dict[str, Any]:
+        try:
+            return await _get_json(url, params={**base_params, "pn": str(pn)}, timeout=8.0)
+        except Exception:
+            return {}
 
     try:
-        in_data, out_data = await asyncio.gather(
-            _get_json(url, params={**base_params, "po": "1"}, timeout=8.0),
-            _get_json(url, params={**base_params, "po": "0"}, timeout=8.0),
-        )
-        total_boards = int(((in_data.get("data") or {}).get("total")) or 0)
-        in_rows = _parse(((in_data.get("data") or {}).get("diff")) or [])
-        out_rows = _parse(((out_data.get("data") or {}).get("diff")) or [])
-        if not in_rows and not out_rows:
+        # Fetch all 5 pages concurrently (~496 industry boards total) so mid-ranked sectors are NEVER missed
+        pages = await asyncio.gather(*(_fetch_page(p) for p in range(1, 6)))
+        total_boards = 0
+        all_rows: list[dict[str, Any]] = []
+        seen_codes: set[str] = set()
+        for pg in pages:
+            d = pg.get("data") or {}
+            if not total_boards and d.get("total"):
+                total_boards = int(d["total"])
+            for row in d.get("diff") or []:
+                code_b = str(row.get("f12") or "").strip()
+                if not code_b or code_b in seen_codes or row.get("f62") in (None, "-"):
+                    continue
+                seen_codes.add(code_b)
+                all_rows.append(
+                    {
+                        "code": code_b,
+                        "name": str(row.get("f14") or "").strip(),
+                        "change_pct": row.get("f3"),
+                        "main_net_yi": round(float(row["f62"]) / 1e8, 2),
+                        "main_ratio_pct": row.get("f184"),
+                        "change_5d_pct": row.get("f109"),
+                        "main_net_5d_yi": round(float(row["f164"]) / 1e8, 2) if row.get("f164") not in (None, "-") else None,
+                    }
+                )
+        if not all_rows:
             return {"status": "failed", "source": "em_board_fund_flow", "error": "板块资金流返回为空"}
-        for idx, b in enumerate(in_rows, start=1):
+        # Sort deterministically by 1d net flow descending and assign exact rank 1..N
+        all_rows.sort(key=lambda x: x["main_net_yi"], reverse=True)
+        for idx, b in enumerate(all_rows, start=1):
             b["rank"] = idx
-        for idx, b in enumerate(out_rows, start=1):
-            b["rank"] = max(1, total_boards - idx + 1) if total_boards else None
-        # Merge deduplicated board map for stock own-industry lookup
-        seen_names: set[str] = set()
-        merged: list[dict[str, Any]] = []
-        for b in in_rows + out_rows:
-            nm = str(b.get("name") or "")
-            if nm and nm not in seen_names:
-                seen_names.add(nm)
-                merged.append(b)
         return {
             "status": "ok",
             "source": "em_board_fund_flow",
-            "total_boards": total_boards or len(merged),
-            "top_inflow": in_rows[:8],
-            "top_outflow": out_rows[:8],
-            "all_boards": merged,
+            "total_boards": total_boards or len(all_rows),
+            "top_inflow": all_rows[:8],
+            "top_outflow": list(reversed(all_rows[-8:])),
+            "all_boards": all_rows,
         }
     except Exception as exc:
         return {"status": "failed", "source": "em_board_fund_flow", "error": str(exc)}
@@ -655,7 +719,7 @@ async def fetch_global_macro_commodities() -> dict[str, Any]:
 
 async def fetch_market_context(db: Database | None = None, use_cache: bool = True) -> dict[str, Any]:
     """Fetch or return cached market-wide A-share context shared across watchlist stocks."""
-    cache_key = "market_context_v3"
+    cache_key = "market_context_v4"
     if use_cache:
         cached = _cache_get(db, cache_key)
         if cached:
@@ -945,17 +1009,25 @@ async def fetch_stock_announcements(code: str, limit: int = 12) -> dict[str, Any
         data = await _get_json(url, params=params, timeout=8.0)
         rows = ((data.get("data") or {}).get("list")) or []
         items = []
-        for r in rows[:limit]:
+        seen_ann: set[tuple[str, str]] = set()
+        for r in rows:
             title = str(r.get("title") or "").strip()
+            dt_s = str(r.get("notice_date") or "")[:10]
+            norm_t = re.sub(r"[\s\W_]+", "", title.lower())[:28]
+            if not title or (dt_s, norm_t) in seen_ann:
+                continue
+            seen_ann.add((dt_s, norm_t))
             cols = [c.get("column_name", "") for c in (r.get("columns") or []) if isinstance(c, dict)]
             items.append(
                 {
-                    "date": str(r.get("notice_date") or "")[:10],
+                    "date": dt_s,
                     "title": title,
                     "category": "/".join(filter(None, cols)),
                     "is_risk_flag": any(kw in title for kw in red_flags),
                 }
             )
+            if len(items) >= limit:
+                break
         return {"status": "ok", "source": "em_announcements", "items": items}
     except Exception as exc:
         return {"status": "failed", "source": "em_announcements", "items": [], "error": str(exc)}
@@ -993,18 +1065,26 @@ async def fetch_stock_news(code: str, name: str = "", limit: int = 12) -> dict[s
         data = json.loads(text)
         rows = ((data.get("result") or {}).get("cmsArticleWebOld")) or []
         items = []
-        for r in rows[:limit]:
+        seen_news: set[tuple[str, str]] = set()
+        for r in rows:
             title = str(r.get("title") or "").replace("<em>", "").replace("</em>", "").strip()
             content = str(r.get("content") or "").replace("<em>", "").replace("</em>", "").strip()[:220]
+            dt_s = str(r.get("date") or "")[:16]
+            norm_t = re.sub(r"[\s\W_]+", "", title.lower())[:24]
+            if not title or (dt_s[:10], norm_t) in seen_news:
+                continue
+            seen_news.add((dt_s[:10], norm_t))
             items.append(
                 {
-                    "date": str(r.get("date") or "")[:16],
+                    "date": dt_s,
                     "source": r.get("mediaName") or "东财资讯",
                     "title": title,
                     "snippet": content,
                     "url": r.get("url") or "",
                 }
             )
+            if len(items) >= limit:
+                break
         return {"status": "ok", "source": "em_stock_news", "items": items}
     except Exception as exc:
         return {"status": "failed", "source": "em_stock_news", "items": [], "error": str(exc)}
@@ -1217,15 +1297,25 @@ async def fetch_stock_org_consensus(code: str) -> dict[str, Any]:
     if survey_res["status"] != "ok" and pred_res["status"] != "ok":
         return {"status": "failed", "source": "em_org_consensus", "error": survey_res.get("error") or pred_res.get("error")}
 
-    surveys = [
-        {
-            "date": str(r.get("RECEIVE_START_DATE") or r.get("NOTICE_DATE") or "")[:10],
-            "way": str(r.get("RECEIVE_WAY_EXPLAIN") or "").strip(),
-            "org_count": int(r["SUM"]) if r.get("SUM") else (int(r["NUM"]) if r.get("NUM") else None),
-            "target": str(r.get("RECEIVE_OBJECT") or "").strip()[:60],
-        }
-        for r in (survey_res.get("rows") or [])
-    ]
+    # Deduplicate same-day same-event institutional survey rows (RPT_ORG_SURVEYNEW often splits per attendee)
+    surveys_map: dict[tuple[str, str], dict[str, Any]] = {}
+    surveys_order: list[tuple[str, str]] = []
+    for r in (survey_res.get("rows") or []):
+        s_date = str(r.get("RECEIVE_START_DATE") or r.get("NOTICE_DATE") or "")[:10]
+        s_way = str(r.get("RECEIVE_WAY_EXPLAIN") or "").strip()
+        s_cnt = int(r["SUM"]) if r.get("SUM") else (int(r["NUM"]) if r.get("NUM") else None)
+        s_key = (s_date, s_way)
+        if s_key not in surveys_map:
+            surveys_order.append(s_key)
+            surveys_map[s_key] = {
+                "date": s_date,
+                "way": s_way,
+                "org_count": s_cnt,
+                "target": str(r.get("RECEIVE_OBJECT") or "").strip()[:60],
+            }
+        elif s_cnt is not None and (surveys_map[s_key]["org_count"] is None or s_cnt > surveys_map[s_key]["org_count"]):
+            surveys_map[s_key]["org_count"] = s_cnt
+    surveys = [surveys_map[k] for k in surveys_order]
 
     consensus: dict[str, Any] = {}
     p_rows = pred_res.get("rows") or []
@@ -1544,8 +1634,16 @@ async def fetch_stock_f10_ops_and_calendar(code: str, market: str) -> dict[str, 
 
     reports: list[dict[str, Any]] = []
     events: list[dict[str, Any]] = []
+    stock_boards: list[dict[str, str]] = []
     if ops_res["status"] == "ok":
         d = ops_res["data"]
+        for b in (d.get("ssbk") or [])[:8]:
+            b_code_raw = str(b.get("BOARD_CODE") or "").strip()
+            b_name = str(b.get("BOARD_NAME") or "").strip()
+            if not b_code_raw or not b_name or b_name.endswith("板块"):
+                continue
+            bk_code = b_code_raw if b_code_raw.startswith("BK") else f"BK{b_code_raw.zfill(4)}"
+            stock_boards.append({"code": bk_code, "name": b_name})
         for r in (d.get("ybzy") or [])[:4]:
             raw_content = str(r.get("content") or "").replace("\u3000", " ").replace("\r", " ").replace("\n", " ").strip()
             reports.append(
@@ -1555,7 +1653,7 @@ async def fetch_stock_f10_ops_and_calendar(code: str, market: str) -> dict[str, 
                     "rating": str(r.get("s_rating_name") or r.get("em_rating_name") or "").strip(),
                     "aim_price": str(r.get("aim_price") or "").strip(),
                     "title": str(r.get("title") or "").strip(),
-                    "summary": raw_content[:180],
+                    "summary": raw_content[:260],
                 }
             )
         dstx_groups = (d.get("dstx") or {}).get("data") or []
@@ -1599,6 +1697,7 @@ async def fetch_stock_f10_ops_and_calendar(code: str, market: str) -> dict[str, 
             "source": "em_major_events",
             "events": events[:5],
             "earnings_calendar": earnings_cal,
+            "stock_boards": stock_boards[:5],
             "error": ops_res.get("error") or appoin_res.get("error"),
         },
     }
@@ -1760,6 +1859,45 @@ async def fetch_stock_dividend(code: str) -> dict[str, Any]:
     return {"status": "ok", "source": "em_dividend", "items": items}
 
 
+def _truncate_survey_qa_semantically(raw: str, max_chars: int = 2000) -> str:
+    """Keep complete numbered Q&A blocks up to `max_chars` without ever cutting a question mid-sentence."""
+    text = re.sub(r"\r\n?", "\n", raw or "").strip()
+    text = re.sub(
+        r"(尊敬的投资者，?您好[!！。,.，]*|您好[!！。,.，]*|谢谢(您的)?(关注|提问)[!！。,.，]*|感谢(您的)?(关注|提问)[!！。,.，]*)",
+        "",
+        text,
+    )
+    text = re.sub(r"[ \t\u3000]+", " ", text)
+    text = re.sub(r"\n{2,}", "\n", text).strip()
+    if len(text) <= max_chars:
+        return text.replace("\n", " ")
+
+    # Split at numbered Q&A boundaries (e.g. "1、", "2.", "Q1:", "问题1:", "1.问题:")
+    blocks = [
+        b.strip().replace("\n", " ")
+        for b in re.split(r"(?=(?:^|\n)\s*(?:[0-9]{1,2}\s*[、.．:：]|Q\s*[0-9]{1,2}\s*[:：.]?|问(?:题)?\s*[0-9]{1,2}\s*[:：.]))", text)
+        if b.strip()
+    ]
+    if len(blocks) <= 1:
+        # Fallback: cut cleanly at the last Chinese/English sentence terminator before max_chars
+        window = text.replace("\n", " ")[:max_chars]
+        last_stop = max(window.rfind("。"), window.rfind("！"), window.rfind("？"), window.rfind(";"))
+        if last_stop >= int(max_chars * 0.55):
+            return window[: last_stop + 1] + "（后文略）"
+        return window + "…"
+
+    kept: list[str] = []
+    used = 0
+    for idx, blk in enumerate(blocks):
+        if kept and used + len(blk) + 1 > max_chars:
+            omitted = len(blocks) - idx
+            kept.append(f"（以下尚有 {omitted} 组问答略）")
+            break
+        kept.append(blk)
+        used += len(blk) + 1
+    return " ".join(kept)
+
+
 async def fetch_stock_survey_qa(code: str) -> dict[str, Any]:
     """Fetch official management Q&A transcript from recent earnings briefings / institutional surveys."""
     res = await fetch_datacenter_report(
@@ -1778,17 +1916,14 @@ async def fetch_stock_survey_qa(code: str) -> dict[str, Any]:
         raw = str(r.get("CONTENT") or "").strip()
         if not raw:
             continue
-        # Strip repetitive polite boilerplate to maximize factual density per token
-        cleaned = re.sub(r"\s+", " ", raw)
-        cleaned = re.sub(r"(尊敬的投资者，?您好[!！。,.，]*|您好[!！。,.，]*|谢谢(您的)?关注[!！。,.，]*|感谢(您的)?关注[!！。,.，]*)", "", cleaned)
-        cleaned = re.sub(r"\s+", " ", cleaned).strip()
-        if len(cleaned) < 20:
+        digest = _truncate_survey_qa_semantically(raw, max_chars=2000)
+        if len(digest) < 20:
             continue
         items.append(
             {
                 "date": str(r.get("RECEIVE_START_DATE") or r.get("NOTICE_DATE") or "")[:10],
                 "audience": str(r.get("RECEIVE_OBJECT") or "").strip()[:50],
-                "qa_digest": cleaned[:780],
+                "qa_digest": digest,
             }
         )
         break  # Keep the latest rich transcript so context stays focused
@@ -1876,6 +2011,147 @@ async def fetch_stock_convertible_bond(code: str) -> dict[str, Any]:
             }
         )
     return {"status": "ok", "source": "em_convertible_bond", "items": active}
+
+
+def _extract_stock_split_events(div_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Extract stock bonus/transfer (送股/转增) ex-rights events from recent dividend records."""
+    cutoff = (datetime.now() - timedelta(days=760)).strftime("%Y-%m-%d")
+    events: list[dict[str, Any]] = []
+    for item in div_items or []:
+        ex_date = str(item.get("ex_date") or "").strip()[:10]
+        plan = str(item.get("plan") or "")
+        if not ex_date or ex_date < cutoff or not plan:
+            continue
+        bonus = 0.0
+        transfer = 0.0
+        m_b = re.search(r"送\s*([\d.]+)", plan)
+        m_t = re.search(r"转\s*([\d.]+)", plan)
+        if m_b:
+            bonus = float(m_b.group(1))
+        if m_t:
+            transfer = float(m_t.group(1))
+        if bonus + transfer <= 0:
+            continue
+        factor = 1.0 + (bonus + transfer) / 10.0
+        lbl_parts = []
+        if bonus > 0:
+            lbl_parts.append(f"10送{bonus:g}")
+        if transfer > 0:
+            lbl_parts.append(f"10转{transfer:g}")
+        events.append({"ex_date": ex_date, "factor": factor, "label": "/".join(lbl_parts)})
+    events.sort(key=lambda x: x["ex_date"], reverse=True)
+    return events
+
+
+def _annotate_pre_ex_rights_price(
+    raw_price: Any,
+    event_date: str,
+    split_events: list[dict[str, Any]],
+) -> str:
+    """Return an explicit pre-ex-rights warning tag if `event_date` predates a stock split/bonus ex-date."""
+    if not split_events or not event_date or len(event_date) < 10:
+        return ""
+    try:
+        p = float(raw_price)
+        if p <= 0:
+            return ""
+    except (TypeError, ValueError):
+        return ""
+    applicable = [ev for ev in split_events if event_date[:10] < ev["ex_date"]]
+    if not applicable:
+        return ""
+    combined_factor = 1.0
+    labels = []
+    for ev in applicable:
+        combined_factor *= ev["factor"]
+        labels.append(f"{ev['ex_date']} {ev['label']}")
+    adj = round(p / combined_factor, 2)
+    return f" [除权前未复权价，按{'/'.join(labels)}折算现口径≈{adj}元]"
+
+
+_MACRO_TELEGRAPH_KWS = (
+    "央行", "人民银行", "美联储", "降息", "加息", "降准", "LPR", "MLF", "社融", "PMI", "CPI", "PPI", "GDP",
+    "财政部", "发改委", "证监会", "国务院", "国常会", "政治局", "关税", "汇率", "人民币", "美元", "美债", "国债",
+    "A股", "上证", "沪指", "深成指", "创业板", "科创", "北向", "外资", "两融", "成交额", "涨停",
+    "纳斯达克", "道指", "标普", "费城半导体", "英伟达", "黄金", "原油", "布伦特", "WTI", "铜", "中东", "霍尔木兹", "红海",
+)
+_NOISE_TELEGRAPH_KWS = ("地震", "暴雨", "强降雨", "台风", "降雪", "天气", "气象", "车祸", "火灾", "溺水", "足球", "篮球", "演唱会")
+
+
+def _filter_telegraph_for_stock(
+    items: list[dict[str, Any]],
+    stock_name: str,
+    stock_keywords: list[str],
+    max_items: int = 6,
+) -> list[dict[str, Any]]:
+    """Keep only macro/market-wide or stock/industry-relevant telegraph flashes; drop local/irrelevant noise."""
+    clean_kws = [
+        k.strip().rstrip("ⅠⅡⅢ123")
+        for k in ([stock_name] + stock_keywords)
+        if k and len(k.strip().rstrip("ⅠⅡⅢ123")) >= 2
+    ]
+    # Deduplicate preserving order
+    clean_kws = list(dict.fromkeys(clean_kws))
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for tel in items or []:
+        text = f"{tel.get('title', '')} {tel.get('content', '')}".strip()
+        if not text:
+            continue
+        sig = re.sub(r"[\s\W_]+", "", text.lower())[:28]
+        if sig in seen:
+            continue
+        is_stock_rel = any(kw in text for kw in clean_kws)
+        is_macro = any(kw in text for kw in _MACRO_TELEGRAPH_KWS)
+        is_noise = any(kw in text for kw in _NOISE_TELEGRAPH_KWS) and not is_stock_rel
+        if is_noise or (not is_stock_rel and not is_macro):
+            continue
+        seen.add(sig)
+        out.append(tel)
+        if len(out) >= max_items:
+            break
+    return out
+
+
+def _match_stock_comparison_boards(
+    all_boards: list[dict[str, Any]],
+    stock_boards: list[dict[str, Any]] | None = None,
+    profile_industry: str = "",
+    consensus_industry: str = "",
+    core_themes: list[dict[str, Any]] | None = None,
+    max_boards: int = 4,
+) -> list[dict[str, Any]]:
+    """Match 2-4 exact comparison industry sectors (L1 + L2/L3 sub-sectors) without loose substring hijacking."""
+    by_code = {str(b.get("code") or ""): b for b in all_boards if b.get("code")}
+    by_name = {str(b.get("name") or ""): b for b in all_boards if b.get("name")}
+    matched: list[dict[str, Any]] = []
+    seen_names: set[str] = set()
+
+    def _push(b_obj: dict[str, Any] | None) -> None:
+        if not b_obj:
+            return
+        nm = str(b_obj.get("name") or "")
+        if nm and nm not in seen_names:
+            seen_names.add(nm)
+            matched.append(b_obj)
+
+    # 1. Exact BK-code match from F10 ssbk (e.g. 国防军工/军工电子Ⅱ/军工电子Ⅲ, 交通运输/航运港口/航运)
+    for sb in stock_boards or []:
+        _push(by_code.get(str(sb.get("code") or "")) or by_name.get(str(sb.get("name") or "")))
+    # 2. Exact name match from profile.industry & consensus.industry_board (NO loose short-substring hijacking!)
+    for cand in (profile_industry, consensus_industry):
+        c = str(cand or "").strip()
+        if not c:
+            continue
+        c_clean = c.rstrip("ⅠⅡⅢ123")
+        _push(by_name.get(c) or by_name.get(c_clean))
+    # 3. Supplement with exact industry match from core themes if fewer than max_boards
+    if len(matched) < max_boards:
+        for th in (core_themes or [])[:8]:
+            _push(by_name.get(str(th.get("board_name") or "").strip()))
+            if len(matched) >= max_boards:
+                break
+    return matched[:max_boards]
 
 
 # ==============================================================================
@@ -2125,10 +2401,14 @@ async def build_stock_evidence_packet(
             f"核心归属板块：{t_names}。" + (f"入选要点：{reasons}" if reasons else ""),
             "em_core_themes",
         )
+    split_events = _extract_stock_split_events(div_res.get("items") or []) if div_res.get("status") == "ok" else []
+
     if insider_res.get("status") == "ok":
         if insider_res.get("items"):
             desc = "；".join(
-                f"{x['date']} {x['position']}{x['person']} {x['change_shares_wan']:+.2f}万股(均价{x['avg_price']}元, 约{x['change_amount_wan']}万, {x['reason']})"
+                f"{x['date']} {x['position']}{x['person']} {x['change_shares_wan']:+.2f}万股"
+                f"(均价{x['avg_price']}元{_annotate_pre_ex_rights_price(x.get('avg_price'), x.get('date', ''), split_events)}, "
+                f"约{x['change_amount_wan']}万, {x['reason']})"
                 for x in insider_res["items"][:4]
             )
             _add_ev("R", "高管增减持明细", f"近期披露高管持股变动：{desc}", "em_insider_trades", insider_res["items"][0]["date"])
@@ -2136,7 +2416,8 @@ async def build_stock_evidence_packet(
             _add_ev("R", "高管增减持明细", "近期无披露的高管增减持记录。", "em_insider_trades")
     if block_res.get("status") == "ok" and block_res.get("items"):
         desc = "；".join(
-            f"{x['date']} 成交价{x['price']}元(折溢价{x['premium_pct']:+.2f}%, {x['amount_wan']}万, 买方:{x['buyer']})"
+            f"{x['date']} 成交价{x['price']}元{_annotate_pre_ex_rights_price(x.get('price'), x.get('date', ''), split_events)}"
+            f"(折溢价{x['premium_pct']:+.2f}%, {x['amount_wan']}万, 买方:{x['buyer']})"
             for x in block_res["items"][:4]
         )
         _add_ev("C", "大宗交易", f"近期大宗交易记录：{desc}", "em_block_trades", block_res["items"][0]["date"])
@@ -2320,7 +2601,8 @@ async def build_stock_evidence_packet(
             _add_ev("R", "大股东增减持计划", "近一年无5%以上重要大股东增减持公告记录。", "em_major_holder_plan")
     if broker_rep_res.get("status") == "ok" and broker_rep_res.get("items"):
         for rep in broker_rep_res["items"][:3]:
-            aim_s = f"，目标价 {rep['aim_price']} 元" if rep.get("aim_price") else ""
+            ex_note = _annotate_pre_ex_rights_price(rep.get("aim_price"), rep.get("date", ""), split_events) if rep.get("aim_price") else ""
+            aim_s = f"，目标价 {rep['aim_price']} 元{ex_note}" if rep.get("aim_price") else ""
             _add_ev(
                 "F",
                 "卖方研报摘要",
@@ -2421,12 +2703,15 @@ async def build_stock_evidence_packet(
     if market_ctx["shortline_emotion"].get("status") in {"ok", "partial"}:
         em = market_ctx["shortline_emotion"]["data"]
         themes = ", ".join(f"{t['industry']}({t['count']})" for t in em.get("top_limit_up_industries", [])[:5])
+        yzt_val = em.get("yesterday_limit_up_avg_pct")
+        yzt_txt = f"{yzt_val}%" if yzt_val is not None else "暂缺"
+        bomb_txt = f"{em['bomb_rate_pct']}%" if em.get("bomb_rate_pct") is not None else "暂缺"
         _add_ev(
             "M",
             "大A短线情绪生态",
-            f"涨停 {em['limit_up_count']} 家，炸板 {em['broken_board_count']} 家（炸板率 {em['bomb_rate_pct']}%），"
+            f"涨停 {em['limit_up_count']} 家，炸板 {em['broken_board_count']} 家（炸板率 {bomb_txt}），"
             f"跌停 {em['limit_down_count']} 家，最高连板 {em['max_consecutive_boards']} 板，"
-            f"昨日涨停股今日平均涨幅 {em['yesterday_limit_up_avg_pct']}%；主线方向：{themes or '分散'}。",
+            f"昨日涨停股今日平均涨幅 {yzt_txt}；主线方向：{themes or '分散'}。",
             "em_shortline_emotion",
         )
     if market_ctx["board_fund_flow"].get("status") == "ok":
@@ -2436,28 +2721,23 @@ async def build_stock_evidence_packet(
         top_out = ", ".join(
             f"{b['name']}({b['main_net_yi']}亿)" for b in market_ctx["board_fund_flow"]["top_outflow"][:5]
         )
-        own_ind_txt = ""
-        stock_ind_candidates = [
-            str((profile_res.get("data") or {}).get("industry") or "").strip(),
-            str((org_res.get("consensus") or {}).get("industry_board") or "").strip(),
-        ]
         all_boards = market_ctx["board_fund_flow"].get("all_boards") or []
         total_b = market_ctx["board_fund_flow"].get("total_boards") or len(all_boards)
-        for cand in stock_ind_candidates:
-            if not cand or not all_boards:
-                continue
-            cand_clean = cand.rstrip("ⅠⅡⅢ123")
-            matched = next(
-                (b for b in all_boards if b.get("name") and (b["name"] == cand or b["name"] == cand_clean or cand_clean in b["name"] or b["name"] in cand_clean)),
-                None,
-            )
-            if matched:
-                own_ind_txt = (
-                    f" 本股所属行业[{matched['name']}]资金排名第 {matched['rank']}/{total_b}："
-                    f"当日涨跌 {matched['change_pct']}%（主力净额 {matched['main_net_yi']}亿），"
-                    f"近5日涨跌 {matched['change_5d_pct']}%（5日主力 {matched['main_net_5d_yi']}亿）。"
-                )
-                break
+        matched_boards = _match_stock_comparison_boards(
+            all_boards=all_boards,
+            stock_boards=major_events_res.get("stock_boards") or [],
+            profile_industry=str((profile_res.get("data") or {}).get("industry") or ""),
+            consensus_industry=str((org_res.get("consensus") or {}).get("industry_board") or ""),
+            core_themes=themes_res.get("items") if themes_res.get("status") == "ok" else [],
+            max_boards=4,
+        )
+        own_ind_txt = ""
+        if matched_boards:
+            seg_txts = [
+                f"[{b['name']}] 排名{b['rank']}/{total_b}(当日{b['change_pct']}%, 主力{b['main_net_yi']:+.2f}亿; 5日{b['change_5d_pct']}%, 5日主力{b['main_net_5d_yi']}亿)"
+                for b in matched_boards
+            ]
+            own_ind_txt = " 本股多维所属行业对照：" + "；".join(seg_txts) + "。"
         _add_ev("M", "行业板块资金流", f"主力净流入前五：{top_in}；净流出前五：{top_out}。{own_ind_txt}", "em_board_fund_flow")
     cf_res = market_ctx.get("concept_fund_flow") or {}
     if cf_res.get("status") == "ok":
@@ -2504,13 +2784,25 @@ async def build_stock_evidence_packet(
         if m_parts:
             _add_ev("M", "宏观利率与PMI景气", "；".join(m_parts) + "。", "em_macro_rates_pmi", mr.get("rates_date", ""))
 
-    # Announcements & News
+    # Announcements, News & Relevance-Filtered Telegraph
     for ann in (ann_res.get("items") or [])[:8]:
         flag = "【风险关注】" if ann.get("is_risk_flag") else ""
         _add_ev("A", "公司公告", f"{flag}[{ann['category']}] {ann['title']}", "em_announcements", ann["date"])
     for news in (news_res.get("items") or [])[:8]:
         _add_ev("N", "个股资讯", f"{news['title']} — {news['snippet']}", news["source"], news["date"])
-    for tel in (market_ctx["cls_telegraph"].get("items") or [])[:8]:
+    stock_rel_kws = [
+        str((profile_res.get("data") or {}).get("industry") or ""),
+        str((org_res.get("consensus") or {}).get("industry_board") or ""),
+        *(sb["name"] for sb in (major_events_res.get("stock_boards") or [])[:4]),
+        *(str(th.get("board_name") or "") for th in (themes_res.get("items") or [])[:6]),
+    ]
+    filtered_tels = _filter_telegraph_for_stock(
+        market_ctx["cls_telegraph"].get("items") or [],
+        stock_name=resolved_name,
+        stock_keywords=stock_rel_kws,
+        max_items=6,
+    )
+    for tel in filtered_tels:
         _add_ev("W", "财联社电报", f"{tel['title']} {tel['content']}".strip(), "cls_telegraph", tel["time"])
     for mem in memories:
         scope = "个股历史复盘" if mem.get("symbol") else "全局历史复盘"

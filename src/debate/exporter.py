@@ -54,15 +54,15 @@ def _render_side_r1(title: str, data: dict[str, Any]) -> list[str]:
                 lines.append(f"   - **引用证据**：{', '.join(f'`{r}`' for r in refs)}")
         lines.append("")
 
-    highlights = data.get("search_highlights") or []
-    if highlights:
-        lines.append("#### 联网检索亮点")
-        for h in highlights:
-            lines.append(f"- {h}")
-        lines.append("")
-
     sources = data.get("web_sources") or []
+    highlights = data.get("search_highlights") or []
+    # Hard anti-hallucination rendering gate: only show web highlights when real external web sources exist
     if sources:
+        if highlights:
+            lines.append("#### 联网检索亮点")
+            for h in highlights:
+                lines.append(f"- {h}")
+            lines.append("")
         lines.append("#### 引用网页来源")
         for s in sources:
             u = str(s.get("url") or "").strip()
@@ -71,6 +71,9 @@ def _render_side_r1(title: str, data: dict[str, Any]) -> list[str]:
                 lines.append(f"- [{t}]({u})")
             elif t:
                 lines.append(f"- {t}")
+        lines.append("")
+    else:
+        lines.append("- **外部增量联网检索**：_本轮外部增量检索无新增有效资料_")
         lines.append("")
     return lines
 
@@ -158,8 +161,17 @@ def render_prediction_markdown(prediction: dict[str, Any]) -> tuple[str, str]:
         "",
     ]
 
+    cn_nums = ["一", "二", "三", "四", "五", "六", "七", "八"]
+    sec_num = 0
+
+    def _sec(title: str) -> str:
+        nonlocal sec_num
+        sec_num += 1
+        lbl = cn_nums[sec_num - 1] if sec_num <= len(cn_nums) else str(sec_num)
+        return f"## {lbl}、{title}"
+
     # 1. Final Verdict & Position Advice
-    lines.append("## 一、终审裁决与持仓应对预案")
+    lines.append(_sec("终审裁决与持仓应对预案"))
     lines.append("")
     summary = j2.get("verdict_summary") or j2.get("revision_reason") or "--"
     lines.append(f"> **核心结论**：{summary}")
@@ -190,9 +202,18 @@ def render_prediction_markdown(prediction: dict[str, Any]) -> tuple[str, str]:
         lines.append("### 个性化持仓应对预案（解耦生成）")
         snap = pa.get("position_snapshot") or {}
         if snap:
+            mkt_price = (
+                snap.get("market_price")
+                if snap.get("market_price") is not None
+                else (dp.get("quote") or {}).get("price") or (dp.get("technicals") or {}).get("last_close")
+            )
+            avg_c = snap.get("avg_cost")
+            avg_c_str = _fmt_num(avg_c, digits=4)
+            if avg_c_str.endswith("0") and avg_c_str != "--":
+                avg_c_str = _fmt_num(avg_c, digits=3)
             lines.append(
-                f"- **推演时持仓快照**：持仓 {snap.get('shares', 0)} 股 · 均价 ¥{_fmt_num(snap.get('avg_cost'), digits=3)} · "
-                f"现价 ¥{_fmt_num(snap.get('market_price'))} · 浮动盈亏 ¥{_fmt_num(snap.get('unrealized_pnl'), signed=True)}"
+                f"- **推演时持仓快照**：持仓 {snap.get('shares', 0)} 股 · 均价 ¥{avg_c_str} · "
+                f"现价 ¥{_fmt_num(mkt_price)} · 浮动盈亏 ¥{_fmt_num(snap.get('unrealized_pnl'), signed=True)}"
             )
         if pa.get("position_status"):
             lines.append(f"- **持仓状态评估**：{pa['position_status']}")
@@ -209,7 +230,7 @@ def render_prediction_markdown(prediction: dict[str, Any]) -> tuple[str, str]:
         lines.append("")
 
     # 2. Data Packet & Cleaned Fact Sheet
-    lines.append("## 二、原始资料包与事实清洗")
+    lines.append(_sec("原始资料包与非结构化风控提要"))
     lines.append("")
     lines.append(
         f"- **采集时点**：{dp.get('as_of') or '--'} · **数据源健康度**："
@@ -238,7 +259,7 @@ def render_prediction_markdown(prediction: dict[str, Any]) -> tuple[str, str]:
     lines.append("")
 
     if fs:
-        lines.append("### DeepSeek 清洗后《中立事实资料包》")
+        lines.append("### 非结构化舆情提要与数值风控摘要")
         if fs.get("stock_snapshot"):
             lines.append(f"- **个股快照**：{fs['stock_snapshot']}")
         if fs.get("market_mood"):
@@ -246,6 +267,9 @@ def render_prediction_markdown(prediction: dict[str, Any]) -> tuple[str, str]:
         red_flags = fs.get("risk_red_flags") or []
         if red_flags:
             lines.append(f"- **硬风险提示**：{'；'.join(str(x) for x in red_flags)}")
+        anomalies = fs.get("anomaly_warnings") or []
+        if anomalies:
+            lines.append(f"- **数值异常/除权口径提醒**：{'；'.join(str(x) for x in anomalies)}")
         missing_notes = fs.get("missing_data_notes") or []
         if missing_notes:
             lines.append(f"- **数据缺失说明**：{'；'.join(str(x) for x in missing_notes)}")
@@ -274,13 +298,13 @@ def render_prediction_markdown(prediction: dict[str, Any]) -> tuple[str, str]:
         lines.append("")
 
     # 3. Round 1 Bull & Bear
-    lines.append("## 三、第 1 轮：多空独立调研（信息隔离）")
+    lines.append(_sec("第 1 轮：多空独立调研（信息隔离）"))
     lines.append("")
     lines.extend(_render_side_r1("多方第 1 轮（看多催化）", prediction.get("bull_r1") or {}))
     lines.extend(_render_side_r1("空方第 1 轮（反共识风控）", prediction.get("bear_r1") or {}))
 
     # 4. Round 1 Judge Cross-Examination + Round 2 Follow-up Search
-    lines.append("## 四、裁判一审质证与第 2 轮定向查证")
+    lines.append(_sec("裁判一审质证与第 2 轮定向查证"))
     lines.append("")
     if j1.get("preliminary_observation"):
         lines.append(f"- **庭审摘要**：{j1['preliminary_observation']}")
@@ -330,7 +354,7 @@ def render_prediction_markdown(prediction: dict[str, Any]) -> tuple[str, str]:
 
     fc = j1.get("dispute_fact_check") or {}
     if fc:
-        lines.append("### 中立争议事实核查（DeepSeek 核验）")
+        lines.append("### 中立争议事实审计核查")
         if fc.get("overall_verification"):
             lines.append(f"- **核查总览**：{fc['overall_verification']}")
         verifs = fc.get("dispute_verifications") or []
@@ -345,14 +369,14 @@ def render_prediction_markdown(prediction: dict[str, Any]) -> tuple[str, str]:
         lines.append("")
 
     # 5. Round 2 Rebuttals
-    lines.append("## 五、第 2 轮：交叉反驳与结辩")
+    lines.append(_sec("第 2 轮：交叉反驳与结辩"))
     lines.append("")
     lines.extend(_render_side_r2("多方第 2 轮反击", prediction.get("bull_r2") or {}))
     lines.extend(_render_side_r2("空方第 2 轮反击", prediction.get("bear_r2") or {}))
 
-    # 6. Mid-week Checks & Weekend Review
+    # Optional Mid-week Checks & Weekend Review (dynamic section numbering avoids skipping!)
     if checks or rev:
-        lines.append("## 六、周中追踪与周末复盘")
+        lines.append(_sec("周中追踪与周末复盘"))
         lines.append("")
         if checks:
             lines.append("### 周中检查记录")
@@ -383,8 +407,8 @@ def render_prediction_markdown(prediction: dict[str, Any]) -> tuple[str, str]:
                     lines.append(f"- [{ls.get('scope', 'STOCK')} / {ls.get('category', 'GENERAL')}] {ls.get('lesson')}")
                 lines.append("")
 
-    # 7. Process Logs & Token Usage Calls
-    lines.append("## 七、完整运行日志与 Token 消耗明细")
+    # Final section: Process Logs & Token Usage Calls (dynamic numbering: 六 when no review yet, 七 when review exists)
+    lines.append(_sec("完整运行日志与 Token 消耗明细"))
     lines.append("")
     if run_logs:
         lines.append("### 推演执行日志")

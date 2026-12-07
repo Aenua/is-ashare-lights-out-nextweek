@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Awaitable, Callable
 
 from src.data.market_intel import build_stock_evidence_packet
@@ -17,11 +17,12 @@ from src.debate.prompts import (
     build_bear_r1_prompts,
     build_bull_r1_prompts,
     build_dispute_fact_check_prompts,
+    build_fact_sheet_user_prompt,
     build_judge_r1_prompts,
     build_judge_r2_verdict_prompts,
     build_position_advice_prompts,
     build_round2_rebuttal_prompts,
-    format_evidence_text,
+    build_shared_dossier_prefix,
 )
 from src.llm.clients import (
     BochaSearchClient,
@@ -175,21 +176,101 @@ def get_debate_run(db: Database, run_id: int) -> dict[str, Any]:
     return _deserialize_debate_run(row)
 
 
-def infer_target_week_label(today: date | None = None) -> str:
-    """Infer target next trading week label (ISO week).
+def _next_weekday(d: date) -> date:
+    cur = d + timedelta(days=1)
+    while cur.weekday() >= 5:
+        cur += timedelta(days=1)
+    return cur
 
-    On Saturday/Sunday, targets the upcoming Monday's week; on Friday after close or weekday,
-    targets the next week (Monday +7d if weekday else next Monday).
+
+def _add_trading_weekdays(start: date, steps: int) -> date:
+    cur = start
+    rem = max(0, int(steps))
+    while rem > 0:
+        cur += timedelta(days=1)
+        if cur.weekday() < 5:
+            rem -= 1
+    return cur
+
+
+def infer_target_week_context(
+    now_dt: datetime | None = None,
+    latest_close_date: str | None = None,
+    explicit_week_label: str = "",
+) -> dict[str, str]:
+    """Infer exact A-share target 5-trading-day window from latest close date & Beijing market hours.
+
+    Fixes the 'Monday pre-open week-skip' bug:
+    - On Saturday/Sunday OR Monday before 09:30 open (with latest close = previous Friday),
+      the upcoming 5 trading days MUST be THIS Monday–Friday (e.g. 2026-W50 12/07-12/11),
+      never skipping ahead to next-next week (12/14-12/18).
+    - Only after Friday 15:00 close (or explicit week_label) does it advance to the following Monday.
     """
-    d = today or date.today()
-    # Days until next Monday (Mon=0 ... Sun=6)
-    days_ahead = (7 - d.weekday()) % 7
-    if days_ahead == 0:
-        days_ahead = 7
-    next_monday = d + timedelta(days=days_ahead)
-    iso = next_monday.isocalendar()
-    next_friday = next_monday + timedelta(days=4)
-    return f"{iso.year}-W{iso.week:02d} ({next_monday.strftime('%m/%d')}-{next_friday.strftime('%m/%d')})"
+    now = now_dt or datetime.now()
+    today = now.date()
+    mins = now.hour * 60 + now.minute
+
+    close_d: date | None = None
+    if latest_close_date and len(str(latest_close_date).strip()) >= 10:
+        try:
+            close_d = date.fromisoformat(str(latest_close_date).strip()[:10])
+        except ValueError:
+            close_d = None
+
+    if close_d is not None:
+        if today > close_d:
+            # Weekend, or Monday pre-open (e.g. Mon 03:30 with close_d = Fri), or next morning pre-open
+            start_d = _next_weekday(close_d)
+            if today.weekday() < 5 and today > start_d:
+                start_d = today if mins < 15 * 60 else _next_weekday(today)
+        elif today == close_d:
+            # Same-day data present: before 15:00 close still covers today; after 15:00 starts next trading day
+            start_d = today if mins < 15 * 60 else _next_weekday(today)
+        else:
+            start_d = _next_weekday(close_d)
+    else:
+        if today.weekday() >= 5:
+            start_d = _next_weekday(today)
+        elif today.weekday() == 0 and mins < 9 * 60 + 30:
+            start_d = today
+        elif today.weekday() == 4 and mins >= 15 * 60:
+            start_d = _next_weekday(today)
+        elif mins < 9 * 60 + 30:
+            start_d = today
+        else:
+            start_d = _next_weekday(today)
+
+    if close_d is not None and start_d < close_d:
+        start_d = _next_weekday(close_d)
+
+    end_d = _add_trading_weekdays(start_d, 4)
+    iso = start_d.isocalendar()
+    if start_d.weekday() == 0 and end_d.weekday() == 4:
+        inferred_label = f"{iso.year}-W{iso.week:02d} ({start_d.strftime('%m/%d')}-{end_d.strftime('%m/%d')})"
+    else:
+        inferred_label = f"{iso.year}-W{iso.week:02d} ({start_d.strftime('%m/%d')}-{end_d.strftime('%m/%d')} 未来5交易日)"
+
+    return {
+        "week_label": explicit_week_label.strip() or inferred_label,
+        "start_date": start_d.isoformat(),
+        "end_date": end_d.isoformat(),
+        "latest_close_date": close_d.isoformat() if close_d else "",
+        "generated_at": now.isoformat(timespec="seconds").replace("T", " "),
+    }
+
+
+def infer_target_week_label(
+    today: date | datetime | None = None,
+    latest_close_date: str | None = None,
+) -> str:
+    """Infer target next 5-trading-day week label (ISO week), honoring market open/close cutoff."""
+    if isinstance(today, datetime):
+        now_dt = today
+    elif isinstance(today, date):
+        now_dt = datetime(today.year, today.month, today.day, 8, 0, 0)
+    else:
+        now_dt = datetime.now()
+    return infer_target_week_context(now_dt=now_dt, latest_close_date=latest_close_date)["week_label"]
 
 
 class TokenTracker:
@@ -338,19 +419,17 @@ async def _run_round1_web_research(
     code: str,
     industry: str,
     custom_focus: str,
-) -> tuple[list[dict[str, str]], list[dict[str, str]], list[dict[str, str]], set[str], set[str], int]:
-    """Run 4-dimension pure incremental Chinese web research (blind-spot complement to 45 official sources)."""
-    focus_tail = f" {custom_focus.strip()[:24]}" if custom_focus and custom_focus.strip() else ""
-    ind_str = industry.strip() if industry and industry.strip() else "行业"
+) -> tuple[list[dict[str, str]], list[dict[str, str]], list[dict[str, str]], set[str], set[str], int, list[str]]:
+    """Run 4-dimension concise incremental web research with telemetry logs and zero-hit relaxed fallback."""
+    yr = str(datetime.now().year)
+    focus_short = f" {custom_focus.strip()[:12]}" if custom_focus and custom_focus.strip() else ""
+    ind_str = (industry or "").strip().rstrip("ⅠⅡⅢ123") or "行业"
 
-    # Official 45-source packet already covers broker reports, EPS revisions, fund flow, LHB desks,
-    # lockups, insider/major-holder plans, balance sheet & survey transcripts.
-    # Round-1 web search now ONLY targets high-signal blind spots not yet in official tables:
     specs = [
-        ("突发催化订单", "bull", False, f"{stock_name} {code} 中标 合同 订单 涨价 定点 新品 利好{focus_tail}"),
-        ("反共识与负面", "bear", False, f"{stock_name} {code} 质疑 降价 产能过剩 砍单 竞争 风险 利空 诉讼"),
-        ("互动易回复", "shared", False, f"{stock_name} {code} 互动易 e互动 董秘 回复 订单 产能 客户"),
-        ("行业政策动态", "shared", True, f"{stock_name} {ind_str} 政策 产业链 景气度 价格 龙头 突发{focus_tail}"),
+        ("突发催化订单", "bull", False, f"{stock_name} {yr} 订单 中标{focus_short}".strip()),
+        ("反共识与负面", "bear", False, f"{stock_name} {yr} 风险 质疑"),
+        ("互动易回复", "shared", False, f"{stock_name} 互动易 董秘 回复"),
+        ("行业政策动态", "shared", True, f"{ind_str} {yr} 行业 政策 景气{focus_short}".strip()),
     ]
 
     raw_lists = await asyncio.gather(
@@ -363,10 +442,14 @@ async def _run_round1_web_research(
     shared_web: list[dict[str, str]] = []
     bull_web: list[dict[str, str]] = []
     bear_web: list[dict[str, str]] = []
+    query_logs: list[str] = []
+    total_calls = len(specs)
 
-    for (dim_label, bucket, allow_ind, _), res in zip(specs, raw_lists):
+    for (dim_label, bucket, allow_ind, q_str), res in zip(specs, raw_lists):
         if isinstance(res, Exception) or not isinstance(res, list):
+            query_logs.append(f"[{dim_label}] `{q_str}` → 异常/0条")
             continue
+        raw_cnt = len(res)
         cleaned = _dedupe_web_items(
             res,
             seen_urls,
@@ -374,9 +457,11 @@ async def _run_round1_web_research(
             dim_label=dim_label,
             stock_name=stock_name,
             code=code,
-            industry=industry,
+            industry=ind_str,
             allow_industry=allow_ind,
         )
+        dropped = max(0, raw_cnt - len(cleaned))
+        query_logs.append(f"[{dim_label}] `{q_str}` → 原始{raw_cnt}/保留{len(cleaned)}(滤除{dropped})")
         if bucket == "bull":
             bull_web.extend(cleaned)
         elif bucket == "bear":
@@ -384,7 +469,35 @@ async def _run_round1_web_research(
         else:
             shared_web.extend(cleaned)
 
-    return shared_web, bull_web, bear_web, seen_urls, seen_titles, len(specs)
+    if (len(shared_web) + len(bull_web) + len(bear_web)) == 0:
+        fb_specs = [
+            ("降级补盲-标的", "shared", False, f"{stock_name} {yr} 最新"),
+            ("降级补盲-行业", "shared", True, f"{ind_str} {yr} 景气"),
+        ]
+        fb_lists = await asyncio.gather(
+            *(search_client.search(q, count=5) for _, _, _, q in fb_specs),
+            return_exceptions=True,
+        )
+        total_calls += len(fb_specs)
+        for (dim_label, _, allow_ind, q_str), res in zip(fb_specs, fb_lists):
+            if isinstance(res, Exception) or not isinstance(res, list):
+                query_logs.append(f"[{dim_label}] `{q_str}` → 异常/0条")
+                continue
+            raw_cnt = len(res)
+            cleaned = _dedupe_web_items(
+                res,
+                seen_urls,
+                seen_titles,
+                dim_label=dim_label,
+                stock_name=stock_name,
+                code=code,
+                industry=ind_str,
+                allow_industry=allow_ind,
+            )
+            query_logs.append(f"[{dim_label}] `{q_str}` → 原始{raw_cnt}/保留{len(cleaned)}")
+            shared_web.extend(cleaned)
+
+    return shared_web, bull_web, bear_web, seen_urls, seen_titles, total_calls, query_logs
 
 
 def _extract_dispute_queries(stock_name: str, code: str, judge_r1: dict[str, Any]) -> list[tuple[str, str]]:
@@ -449,32 +562,49 @@ async def _run_round2_dispute_research(
     judge_r1: dict[str, Any],
     seen_urls: set[str],
     seen_titles: set[str],
-) -> tuple[list[dict[str, str]], int]:
+    industry: str = "",
+) -> tuple[list[dict[str, str]], int, list[str]]:
     """Run up to 2 targeted, relevance-filtered verification searches driven by Round-1 Judge disputes."""
     q_specs = _extract_dispute_queries(stock_name, code, judge_r1)
     if not q_specs:
-        return [], 0
+        return [], 0, []
 
     raw_lists = await asyncio.gather(
         *(search_client.search(q, count=4) for _, q in q_specs),
         return_exceptions=True,
     )
     followup: list[dict[str, str]] = []
-    for (dim_label, _), res in zip(q_specs, raw_lists):
+    q_logs: list[str] = []
+    ind_str = (industry or "").strip().rstrip("ⅠⅡⅢ123")
+    for (dim_label, q_str), res in zip(q_specs, raw_lists):
         if isinstance(res, Exception) or not isinstance(res, list):
+            q_logs.append(f"[{dim_label}] `{q_str}` → 异常/0条")
             continue
-        followup.extend(
-            _dedupe_web_items(
+        raw_cnt = len(res)
+        cleaned = _dedupe_web_items(
+            res,
+            seen_urls,
+            seen_titles,
+            dim_label=dim_label,
+            stock_name=stock_name,
+            code=code,
+            industry=ind_str,
+            allow_industry=False,
+        )
+        if not cleaned and raw_cnt > 0 and ind_str:
+            cleaned = _dedupe_web_items(
                 res,
                 seen_urls,
                 seen_titles,
                 dim_label=dim_label,
                 stock_name=stock_name,
                 code=code,
-                allow_industry=False,
-            )
-        )
-    return followup, len(q_specs)
+                industry=ind_str,
+                allow_industry=True,
+            )[:2]
+        q_logs.append(f"[{dim_label}] `{q_str}` → 原始{raw_cnt}/保留{len(cleaned)}(滤除{max(0, raw_cnt - len(cleaned))})")
+        followup.extend(cleaned)
+    return followup[:6], len(q_specs), q_logs
 
 
 async def _call_json_deepseek(
@@ -509,7 +639,6 @@ async def run_weekly_debate(
     """Execute full 2-round 3-agent debate + decoupled position strategy and save to SQLite."""
     norm = normalize_a_share_symbol(symbol)
     code = norm.code
-    target_week = week_label.strip() or infer_target_week_label()
 
     async def emit(step: str, message: str, payload: dict[str, Any] | None = None) -> None:
         if on_progress:
@@ -542,6 +671,19 @@ async def run_weekly_debate(
     else:
         packet = await build_stock_evidence_packet(code, stock_name=stock_name, db=db, use_cache=True)
 
+    latest_close_date = (
+        str((packet.get("technicals") or {}).get("as_of_date") or "").strip()
+        or str((packet.get("quote") or {}).get("quote_time") or "")[:8]
+    )
+    if len(latest_close_date) == 8 and latest_close_date.isdigit():
+        latest_close_date = f"{latest_close_date[:4]}-{latest_close_date[4:6]}-{latest_close_date[6:8]}"
+    time_ctx = infer_target_week_context(
+        now_dt=datetime.now(),
+        latest_close_date=latest_close_date or None,
+        explicit_week_label=week_label,
+    )
+    target_week = time_ctx["week_label"]
+
     bocha_shared: list[dict[str, str]] = []
     bocha_bull: list[dict[str, str]] = []
     bocha_bear: list[dict[str, str]] = []
@@ -556,49 +698,70 @@ async def run_weekly_debate(
 
     if bocha_client.enabled:
         await emit("bocha_search", "正在并行开展 4 维度增量补盲检索（突发订单/反共识负面/互动易回复/行业政策）...", None)
-        bocha_shared, bocha_bull, bocha_bear, seen_urls, seen_titles, r1_calls = await _run_round1_web_research(
+        bocha_shared, bocha_bull, bocha_bear, seen_urls, seen_titles, r1_calls, r1_qlogs = await _run_round1_web_research(
             bocha_client, packet["name"], code, stock_industry, custom_focus
         )
         tracker.add_search(calls=r1_calls, provider=search_provider_name)
         total_r1_web = len(bocha_shared) + len(bocha_bull) + len(bocha_bear)
+        qlog_tail = f" | 明细：{'；'.join(r1_qlogs)}" if r1_qlogs else ""
         await emit(
             "bocha_r1_done",
-            f"第 1 轮 4 维度增量检索完成：去重并过滤杂讯后收录 {total_r1_web} 篇增量资料（中性 {len(bocha_shared)} / 多方 {len(bocha_bull)} / 空方 {len(bocha_bear)}）",
+            f"第 1 轮增量检索完成（{r1_calls} 次）：收录 {total_r1_web} 篇（中性 {len(bocha_shared)} / 多方 {len(bocha_bull)} / 空方 {len(bocha_bear)}）{qlog_tail}",
             None,
         )
 
     await emit(
         "data_ready",
-        f"数据采集完成（{packet['ok_source_count']}/{packet['total_source_count']} 源可用，共 {len(packet['evidence_items'])} 条编号证据）",
+        f"数据采集完成（{packet['ok_source_count']}/{packet['total_source_count']} 源可用，共 {len(packet['evidence_items'])} 条编号证据；目标周期 {target_week}，最新收盘日 {time_ctx['latest_close_date'] or '--'}）",
         {"ok_source_count": packet["ok_source_count"], "total_source_count": packet["total_source_count"]},
     )
 
-    # Step 2: DeepSeek cleans & compresses raw evidence + incremental web clues into neutral Fact Sheet
-    await emit("fact_sheet", f"DeepSeek 正在清洗压缩 {packet['total_source_count']} 源官方一手数据与增量检索线索，生成中立《事实资料包》...", None)
-    raw_ev_text = format_evidence_text(packet, extra_web_items=bocha_shared)
+    # Step 2: Deterministic lossless structured table + LLM digest of unstructured texts ONLY
+    await emit("fact_sheet", "正在确定性拼装无损一手事实总表，并提炼公告/研报/调研问答与数值风控摘要...", None)
+    fs_usr = build_fact_sheet_user_prompt(packet, time_ctx=time_ctx, extra_web_items=bocha_shared)
     fact_sheet = await _call_json_deepseek(
         deepseek_client,
         stage="fact_sheet",
         system_prompt=FACT_SHEET_SYSTEM,
-        user_prompt=f"请清洗以下 {packet['name']}({code}) 的原始多源数据，生成中立《事实资料包》：\n\n{raw_ev_text}",
+        user_prompt=fs_usr,
         tracker=tracker,
     )
 
+    # Byte-identical lossless dossier prefix shared by ALL 7 downstream stages (zero asymmetry + implicit caching!)
+    shared_prefix = build_shared_dossier_prefix(packet, fact_sheet, time_ctx=time_ctx, week_label=target_week)
+
     # Step 3: Round 1 Bull & Bear parallel independent research (strictly blind to user position & each other!)
-    # Avoid redundant unfiltered Google Search when Bocha/Tavily already ran controlled 4-dim incremental search.
     use_gemini_google = not bocha_client.enabled
+    bull_ext_web_cnt = len(bocha_bull) + len(bocha_shared)
+    bear_ext_web_cnt = len(bocha_bear) + len(bocha_shared)
     await emit(
         "round1_research",
-        "第 1 轮：驱动多方 & 空方基于 45 源一手证据独立举证（信息隔离 + 反共识推演）..."
+        "第 1 轮：驱动多方 & 空方基于共享无损卷宗独立举证（信息隔离 + 反共识推演）..."
         if not use_gemini_google
         else "第 1 轮：驱动多方 & 空方独立调研（信息隔离 + 兜底联网搜索）...",
         None,
     )
     bull_sys, bull_usr = build_bull_r1_prompts(
-        packet, fact_sheet, target_week, custom_focus, bocha_bull, allow_google_search=use_gemini_google
+        packet,
+        fact_sheet,
+        target_week,
+        custom_focus,
+        bocha_bull,
+        allow_google_search=use_gemini_google,
+        time_ctx=time_ctx,
+        shared_prefix=shared_prefix,
+        has_external_web=bull_ext_web_cnt > 0,
     )
     bear_sys, bear_usr = build_bear_r1_prompts(
-        packet, fact_sheet, target_week, custom_focus, bocha_bear, allow_google_search=use_gemini_google
+        packet,
+        fact_sheet,
+        target_week,
+        custom_focus,
+        bocha_bear,
+        allow_google_search=use_gemini_google,
+        time_ctx=time_ctx,
+        shared_prefix=shared_prefix,
+        has_external_web=bear_ext_web_cnt > 0,
     )
 
     (bull_r1, bull_sources), (bear_r1, bear_sources) = await asyncio.gather(
@@ -615,23 +778,32 @@ async def run_weekly_debate(
     bear_r1["web_sources"] = bear_sources + [
         {"title": x["title"], "url": x["url"]} for x in (bocha_bear + bocha_shared) if x.get("url")
     ]
+    # Code-level anti-hallucination gate: zero external web hits -> forcibly clear fake search_highlights!
+    if not bull_r1["web_sources"]:
+        bull_r1["search_highlights"] = []
+    if not bear_r1["web_sources"]:
+        bear_r1["search_highlights"] = []
 
     await emit("round1_done", "第 1 轮多空独立举证完成，提交裁判一审质证...", {"bull_r1": bull_r1, "bear_r1": bear_r1})
 
-    # Step 4: Round 1 Judge cross-examination (NO early verdict!)
-    await emit("judge_r1", "第 1 轮裁判正在核查证据并生成《争议焦点与质证清单》（本轮不提前站队）...", None)
-    j1_sys, j1_usr = build_judge_r1_prompts(packet, fact_sheet, bull_r1, bear_r1, target_week)
+    # Step 4: Round 1 Judge cross-examination (NO early verdict; sees identical lossless dossier!)
+    await emit("judge_r1", "第 1 轮裁判正在对照无损卷宗核查证据并生成《争议焦点与质证清单》...", None)
+    j1_sys, j1_usr = build_judge_r1_prompts(
+        packet, fact_sheet, bull_r1, bear_r1, target_week, time_ctx=time_ctx, shared_prefix=shared_prefix
+    )
     judge_r1, _ = await _call_json_gemini(gemini_client, "judge_r1", j1_sys, j1_usr, tracker, use_google_search=False, temperature=0.25)
 
-    # Step 4.5: Round 2 targeted verification searches driven by Judge's concise queries (up to 2 queries, relevance-filtered)
+    # Step 4.5: Round 2 targeted verification searches driven by Judge's concise queries
     followup_web: list[dict[str, str]] = []
     if bocha_client.enabled:
         await emit("bocha_followup", "第 2 轮定向查证：按裁判精准检索词追加 2 次联网核查并过滤杂讯...", None)
-        followup_web, r2_calls = await _run_round2_dispute_research(
-            bocha_client, packet["name"], code, judge_r1, seen_urls, seen_titles
+        followup_web, r2_calls, r2_qlogs = await _run_round2_dispute_research(
+            bocha_client, packet["name"], code, judge_r1, seen_urls, seen_titles, industry=stock_industry
         )
         if r2_calls > 0:
             tracker.add_search(calls=r2_calls, provider=search_provider_name)
+        if r2_qlogs:
+            await emit("bocha_followup", f"第 2 轮追证明细：{'；'.join(r2_qlogs)}", None)
         if followup_web:
             judge_r1["followup_web_sources"] = [
                 {"title": x["title"], "url": x["url"], "dim_label": x.get("dim_label", "争议核查")}
@@ -639,18 +811,21 @@ async def run_weekly_debate(
                 if x.get("url")
             ]
 
-    # Step 4.6: Low-cost DeepSeek neutral dispute fact-checker before Round 2
+    # Step 4.6: Upgraded flagship-reasoning neutral dispute fact-checker before Round 2
     dispute_fact_check: dict[str, Any] = {}
     if judge_r1.get("key_disputes"):
-        await emit("fact_check", "DeepSeek 正在对核心争议焦点与追加资料进行中立事实核查...", None)
+        await emit("fact_check", f"主推理模型（{gemini_client.model}）正在对照无损卷宗对核心争议焦点做中立审计核查...", None)
         try:
-            fc_sys, fc_usr = build_dispute_fact_check_prompts(packet, fact_sheet, judge_r1, followup_web)
-            dispute_fact_check = await _call_json_deepseek(
-                deepseek_client,
+            fc_sys, fc_usr = build_dispute_fact_check_prompts(
+                packet, fact_sheet, judge_r1, followup_web, time_ctx=time_ctx, shared_prefix=shared_prefix
+            )
+            dispute_fact_check, _ = await _call_json_gemini(
+                gemini_client,
                 stage="dispute_fact_check",
                 system_prompt=fc_sys,
                 user_prompt=fc_usr,
                 tracker=tracker,
+                use_google_search=False,
                 temperature=0.1,
             )
             if dispute_fact_check:
@@ -664,7 +839,7 @@ async def run_weekly_debate(
     if followup_web:
         extra_parts.append(f"补充 {len(followup_web)} 篇高相关核查资料")
     if verified_cnt:
-        extra_parts.append(f"完成 {verified_cnt} 项争议中立事实核验")
+        extra_parts.append(f"完成 {verified_cnt} 项争议中立事实审计")
     extra_note = f"（{'，'.join(extra_parts)}）" if extra_parts else ""
 
     await emit(
@@ -673,13 +848,15 @@ async def run_weekly_debate(
         {"judge_r1": judge_r1},
     )
 
-    # Step 5: Round 2 Bull & Bear parallel rebuttal (with Round-2 verification evidence & neutral fact-check)
-    await emit("round2_debate", "第 2 轮：多方 & 空方针对争议焦点、中立事实核查与裁判质证展开交叉反击...", None)
+    # Step 5: Round 2 Bull & Bear parallel rebuttal (all seeing identical lossless prefix!)
+    await emit("round2_debate", "第 2 轮：多方 & 空方针对争议焦点、中立事实审计与裁判质证展开交叉反击...", None)
     b2_sys, b2_usr = build_round2_rebuttal_prompts(
-        "bull", packet, fact_sheet, bull_r1, bear_r1, judge_r1, target_week, followup_web, dispute_fact_check
+        "bull", packet, fact_sheet, bull_r1, bear_r1, judge_r1, target_week, followup_web, dispute_fact_check,
+        time_ctx=time_ctx, shared_prefix=shared_prefix,
     )
     r2_sys, r2_usr = build_round2_rebuttal_prompts(
-        "bear", packet, fact_sheet, bear_r1, bull_r1, judge_r1, target_week, followup_web, dispute_fact_check
+        "bear", packet, fact_sheet, bear_r1, bull_r1, judge_r1, target_week, followup_web, dispute_fact_check,
+        time_ctx=time_ctx, shared_prefix=shared_prefix,
     )
 
     (bull_r2, _), (bear_r2, _) = await asyncio.gather(
@@ -691,15 +868,17 @@ async def run_weekly_debate(
     # Step 6: Round 2 Judge final blind market verdict
     await emit("judge_r2", "裁判终审落槌：计算关灯评级、预期区间、支撑/压力位与证伪线...", None)
     j2_sys, j2_usr = build_judge_r2_verdict_prompts(
-        packet, fact_sheet, bull_r1, bear_r1, judge_r1, bull_r2, bear_r2, target_week, followup_web, dispute_fact_check
+        packet, fact_sheet, bull_r1, bear_r1, judge_r1, bull_r2, bear_r2, target_week, followup_web, dispute_fact_check,
+        time_ctx=time_ctx, shared_prefix=shared_prefix,
     )
     judge_r2, _ = await _call_json_gemini(gemini_client, "judge_r2", j2_sys, j2_usr, tracker, use_google_search=False, temperature=0.2)
 
-    # Step 7: Stage B Decoupled Position Strategy Mapper (NOW introduce user's real position & cost!)
+    # Step 7: Stage B Decoupled Position Strategy Mapper
     await emit("position_advice", "客观裁决已锁定！正在结合您的实际持仓与成本生成个性化应对预案...", None)
     last_price = (packet.get("quote") or {}).get("price") or (packet.get("technicals") or {}).get("last_close")
     pos_snapshot = compute_position(code, [dict(r) for r in trade_rows]).with_market_price(last_price)
-    pa_sys, pa_usr = build_position_advice_prompts(packet, judge_r2, pos_snapshot)
+    pos_snapshot["market_price"] = last_price
+    pa_sys, pa_usr = build_position_advice_prompts(packet, judge_r2, pos_snapshot, time_ctx=time_ctx)
     position_advice, _ = await _call_json_gemini(
         gemini_client, "position_advice", pa_sys, pa_usr, tracker, use_google_search=False, temperature=0.2
     )

@@ -98,6 +98,20 @@ class MockGemini(GeminiClient):
                 "evidence_audit": "双方均引用了有效证据。",
             }
             sources = []
+        elif "中立争议事实审计核查员" in system_prompt:
+            payload = {
+                "overall_verification": "经无损卷宗与追加检索交叉审计，核心争议已核验完毕。",
+                "dispute_verifications": [
+                    {
+                        "topic": "量能与抛压",
+                        "verified_facts": "近5日主力净流入转正，但1550上方历史筹码密集。",
+                        "bull_claim_status": "部分成立",
+                        "bear_claim_status": "支持",
+                        "unverified_gaps": "",
+                    }
+                ],
+            }
+            sources = []
         elif "第2轮交叉质证" in system_prompt:
             payload = {
                 "rebuttals": [{"target_opponent_point": "核心分歧", "counter_argument": "正面回应", "evidence_refs": ["E1"]}],
@@ -186,7 +200,11 @@ def _mock_packet() -> dict[str, Any]:
         "sources_status": {"tencent_quote": "ok", "tencent_kline": "ok"},
         "ok_source_count": 2,
         "total_source_count": 2,
-        "evidence_items": [{"id": "Q1", "category": "一手行情", "source": "tencent", "date": "2026-12-06", "text": "现价1513元"}],
+        "evidence_items": [
+            {"id": "Q1", "category": "一手行情", "source": "tencent", "date": "2026-12-06", "text": "现价1513元"},
+            {"id": "T3", "category": "技术指标", "source": "calc_technicals", "date": "2026-12-04", "text": "KDJ(K=73.25,D=62.63,J=94.51)"},
+            {"id": "C6", "category": "个股资金流", "source": "em_fund_flow", "date": "2026-12-04", "text": "12-04主力-3796万(超大单-232/小单+4605)"},
+        ],
     }
 
 
@@ -231,8 +249,8 @@ def test_full_debate_tracking_revision_and_review_loop(tmp_path: Path) -> None:
     assert v1["position_advice"]["position_snapshot"]["shares"] == 200.0
     assert "done" in steps_seen
 
-    # CRITICAL INVARIANT: Verify user's personal cost (1388.88) NEVER leaked into blind Bull/Bear/Judge prompts!
-    assert len(mock_gm.blind_prompts) == 6  # bull_r1, bear_r1, judge_r1, bull_r2, bear_r2, judge_r2
+    # CRITICAL INVARIANT: Verify user's personal cost (1388.88) NEVER leaked into blind Bull/Bear/Judge/FactCheck prompts!
+    assert len(mock_gm.blind_prompts) == 7  # bull_r1, bear_r1, judge_r1, fact_check, bull_r2, bear_r2, judge_r2
     for stage_tag, prompt_text in mock_gm.blind_prompts:
         assert "1388.88" not in prompt_text, f"Position cost leaked into blind stage: {stage_tag}"
 
@@ -363,18 +381,21 @@ def test_deep_web_research_6_plus_2_and_dedupe(tmp_path: Path) -> None:
     # Duplicate URL only appears once across all web extracts
     assert mock_ds.prompts[0].count("https://dup.example.com/same") <= 1
 
-    # Step 4.6 DeepSeek neutral dispute fact-checker ran with full raw evidence index and persisted into judge_r1
-    assert len(mock_ds.prompts) >= 2
-    assert "原始编号证据全量索引" in mock_ds.prompts[1]
-    assert "[Q1]" in mock_ds.prompts[1]
+    # Step 4.6 flagship-reasoning neutral dispute fact-checker ran with shared lossless prefix and persisted into judge_r1
     fc = pred["judge_r1"].get("dispute_fact_check") or {}
     assert len(fc.get("dispute_verifications") or []) == 1
     assert fc["dispute_verifications"][0]["bear_claim_status"] == "支持"
 
+    # All 7 blind stages (Bull/Bear R1, Judge R1, Fact-Check, Bull/Bear R2, Judge R2) share identical lossless prefix!
+    assert len(mock_gm.blind_prompts) == 7
+    prefixes = [u.split("=== 共享卷宗结束 ===")[0] for _, u in mock_gm.blind_prompts]
+    assert all("[Q1]" in p and "J=94.51" in p and "小单+4605" in p for p in prefixes)
+    assert len(set(prefixes)) == 1
+
     # Round-2 follow-up evidence + neutral fact-check injected into Round-2 prompts & Judge R2
     assert len(pred["judge_r1"].get("followup_web_sources") or []) == 2
     assert sum(1 for _, u in mock_gm.blind_prompts if "第2轮针对裁判争议焦点的追加查证资料" in u) == 2
-    assert sum(1 for _, u in mock_gm.blind_prompts if "中立争议事实核查结论" in u) == 3
+    assert sum(1 for _, u in mock_gm.blind_prompts if "中立争议事实审计核查结论" in u) == 3
     assert any("第2轮针对争议焦点的追加核查证据" in u for _, u in mock_gm.blind_prompts)
 
 
@@ -491,15 +512,187 @@ def test_export_full_prediction_markdown_includes_packet_to_logs(tmp_path: Path)
     md = resp.text
     assert "# 贵州茅台 (600519) 周度行情推演全过程报告" in md
     assert "## 一、终审裁决与持仓应对预案" in md
-    assert "## 二、原始资料包与事实清洗" in md
-    assert "DeepSeek 清洗后《中立事实资料包》" in md
+    assert "现价 ¥1513.00" in md
+    assert "## 二、原始资料包与非结构化风控提要" in md
+    assert "非结构化舆情提要与数值风控摘要" in md
     assert "源编号一手证据" in md
     assert "## 三、第 1 轮：多空独立调研" in md
     assert "## 四、裁判一审质证与第 2 轮定向查证" in md
     assert "## 五、第 2 轮：交叉反驳与结辩" in md
-    assert "## 七、完整运行日志与 Token 消耗明细" in md
+    # Contiguous section numbering: NO jumping from 五 to 七 when no review exists!
+    assert "## 六、完整运行日志与 Token 消耗明细" in md
+    assert "## 七、" not in md
     assert "DeepSeek 清洗完成" in md
     assert "模型调用 Token 明细" in md
+
+
+def test_p0_target_week_no_monday_preopen_skip() -> None:
+    from datetime import datetime
+    from src.debate.engine import infer_target_week_context
+
+    # Monday 03:30 pre-open with Friday 2026-12-04 close MUST target THIS week W50 (12/07-12/11), never W51!
+    ctx_mon = infer_target_week_context(
+        now_dt=datetime(2026, 12, 7, 3, 30, 0),
+        latest_close_date="2026-12-04",
+    )
+    assert ctx_mon["week_label"] == "2026-W50 (12/07-12/11)"
+    assert ctx_mon["start_date"] == "2026-12-07"
+    assert ctx_mon["end_date"] == "2026-12-11"
+
+    # Saturday 2026-12-05 -> W50 (12/07-12/11)
+    ctx_sat = infer_target_week_context(
+        now_dt=datetime(2026, 12, 5, 14, 0, 0),
+        latest_close_date="2026-12-04",
+    )
+    assert ctx_sat["week_label"] == "2026-W50 (12/07-12/11)"
+
+    # Friday 16:00 after close -> W50 (12/07-12/11)
+    ctx_fri = infer_target_week_context(
+        now_dt=datetime(2026, 12, 4, 16, 0, 0),
+        latest_close_date="2026-12-04",
+    )
+    assert ctx_fri["week_label"] == "2026-W50 (12/07-12/11)"
+
+    # Monday 16:00 after Monday close -> rolling 5 trading days starting Tuesday 12/08
+    ctx_mon_after = infer_target_week_context(
+        now_dt=datetime(2026, 12, 7, 16, 0, 0),
+        latest_close_date="2026-12-07",
+    )
+    assert ctx_mon_after["start_date"] == "2026-12-08"
+    assert ctx_mon_after["end_date"] == "2026-12-14"
+
+
+def test_p1_zero_hit_web_gate_blocks_fake_highlights(tmp_path: Path) -> None:
+    class EmptyBocha(BochaSearchClient):
+        def __init__(self) -> None:
+            super().__init__(api_key="mock-empty-bocha")
+            self.queries: list[str] = []
+
+        async def search(self, query: str, count: int = 6, freshness: str = "oneWeek", timeout: float = 12.0):
+            self.queries.append(query)
+            return []
+
+    class NoSourceGemini(MockGemini):
+        async def generate(self, system_prompt: str, user_prompt: str, **kwargs: Any) -> LLMResponse:
+            resp = await super().generate(system_prompt, user_prompt, **kwargs)
+            resp.grounding_sources = []
+            return resp
+
+    app = create_app(db_path=tmp_path / "zero_web.db", enable_live_quotes=False)
+    client = TestClient(app)
+    db: Database = app.state.db
+    client.post("/api/watchlist", json={"symbol": "688522", "name": "纳睿雷达", "industry": "国防军工"})
+
+    empty_bocha = EmptyBocha()
+    pred = asyncio.run(
+        run_weekly_debate(
+            db=db,
+            symbol="688522",
+            gemini_client=NoSourceGemini(),
+            deepseek_client=MockDeepSeek(),
+            bocha_client=empty_bocha,
+            preloaded_packet=_mock_packet(),
+        )
+    )
+    # 4 strict + 2 relaxed fallback + 2 Round-2 queries = 8 calls when all return 0
+    assert len(empty_bocha.queries) == 8
+    # Zero external sources -> fake search_highlights forcibly cleared!
+    assert pred["bull_r1"]["web_sources"] == []
+    assert pred["bull_r1"]["search_highlights"] == []
+    assert pred["bear_r1"]["search_highlights"] == []
+
+    md = client.get(f"/api/predictions/{pred['id']}/export.md").text
+    assert "#### 联网检索亮点" not in md
+    assert "本轮外部增量检索无新增有效资料" in md
+
+
+def test_p1_ex_rights_annotation_qa_splitting_and_telegraph_filter() -> None:
+    from src.data.market_intel import (
+        _annotate_pre_ex_rights_price,
+        _extract_stock_split_events,
+        _filter_telegraph_for_stock,
+        _truncate_survey_qa_semantically,
+    )
+
+    # 1. Ex-rights annotation (10转4 on 2026-06-01 -> 2025 price 60元 annotated as ≈42.86元)
+    splits = _extract_stock_split_events(
+        [{"ex_date": "2026-06-01", "plan": "10转4.00股派1.00元(含税)"}]
+    )
+    note_old = _annotate_pre_ex_rights_price(60.0, "2025-11-10", splits)
+    assert "除权前未复权价" in note_old and "42.86" in note_old
+    assert _annotate_pre_ex_rights_price(18.0, "2026-09-01", splits) == ""
+
+    # 2. Semantic Q&A truncation never cuts a question mid-sentence
+    long_qa = "\n".join(
+        f"{i}、问题：第{i}个核心业务问题？回复：这里是关于第{i}个问题的详细经营回复内容，包含产能与在手订单说明。"
+        for i in range(1, 15)
+    )
+    digest = _truncate_survey_qa_semantically(long_qa, max_chars=260)
+    assert "组问答略" in digest
+    assert "。 （以下尚有" in digest or "。（以下尚有" in digest
+
+    # 3. Telegraph relevance filter drops local earthquakes/rain, keeps macro & stock-relevant
+    raw_tels = [
+        {"title": "新疆阿克苏发生4.4级地震", "content": "震源深度10公里", "time": "2026-12-06 20:00"},
+        {"title": "厄瓜多尔强降雨引发内涝", "content": "多地道路受阻", "time": "2026-12-06 20:05"},
+        {"title": "美联储最新表态关注通胀与降息节奏", "content": "美债收益率小幅下行", "time": "2026-12-06 20:10"},
+        {"title": "国防军工电子订单提速", "content": "相控阵雷达产业链景气度回升", "time": "2026-12-06 20:15"},
+    ]
+    kept = _filter_telegraph_for_stock(raw_tels, "纳睿雷达", ["国防军工", "军工电子Ⅱ"])
+    titles = [t["title"] for t in kept]
+    assert len(titles) == 2
+    assert "新疆阿克苏发生4.4级地震" not in titles
+    assert "厄瓜多尔强降雨引发内涝" not in titles
+    assert any("美联储" in t for t in titles)
+    assert any("国防军工" in t for t in titles)
+
+
+def test_p1_multi_sector_board_comparison_no_port_hijack() -> None:
+    from src.data.market_intel import _match_stock_comparison_boards
+
+    all_boards = [
+        {"code": "BK1484", "name": "港口", "rank": 20, "change_pct": 1.1, "main_net_yi": 2.5, "change_5d_pct": 2.0, "main_net_5d_yi": 5.0},
+        {"code": "BK0450", "name": "航运港口", "rank": 55, "change_pct": -0.4, "main_net_yi": -1.2, "change_5d_pct": -1.0, "main_net_5d_yi": -3.1},
+        {"code": "BK1482", "name": "航运", "rank": 68, "change_pct": -0.9, "main_net_yi": -2.1, "change_5d_pct": -2.4, "main_net_5d_yi": -6.0},
+        {"code": "BK1210", "name": "交通运输", "rank": 110, "change_pct": -0.2, "main_net_yi": -3.0, "change_5d_pct": -0.5, "main_net_5d_yi": -5.5},
+        {"code": "BK1204", "name": "国防军工", "rank": 35, "change_pct": 1.8, "main_net_yi": 18.6, "change_5d_pct": 3.4, "main_net_5d_yi": 42.1},
+        {"code": "BK1233", "name": "军工电子Ⅱ", "rank": 41, "change_pct": 1.5, "main_net_yi": 6.4, "change_5d_pct": 2.9, "main_net_5d_yi": 11.2},
+        {"code": "BK1386", "name": "军工电子Ⅲ", "rank": 44, "change_pct": 1.4, "main_net_yi": 5.8, "change_5d_pct": 2.7, "main_net_5d_yi": 9.8},
+        {"code": "BK1047", "name": "电子", "rank": 496, "change_pct": -2.6, "main_net_yi": -120.5, "change_5d_pct": -4.2, "main_net_5d_yi": -310.0},
+    ]
+
+    # Case 1: 招商南油 601975 -> must match 航运/航运港口/交通运输, NEVER hijacked by 港口
+    oil_matched = _match_stock_comparison_boards(
+        all_boards=all_boards,
+        stock_boards=[
+            {"code": "BK1210", "name": "交通运输"},
+            {"code": "BK0450", "name": "航运港口"},
+            {"code": "BK1482", "name": "航运"},
+        ],
+        profile_industry="航运港口",
+        consensus_industry="航运港口",
+    )
+    oil_names = [b["name"] for b in oil_matched]
+    assert "港口" not in oil_names
+    assert "航运港口" in oil_names and "航运" in oil_names
+
+    # Case 2: 高德红外 / 纳睿雷达 -> must compare 国防军工 + 军工电子Ⅱ alongside 电子
+    mil_matched = _match_stock_comparison_boards(
+        all_boards=all_boards,
+        stock_boards=[
+            {"code": "BK1204", "name": "国防军工"},
+            {"code": "BK1233", "name": "军工电子Ⅱ"},
+            {"code": "BK1386", "name": "军工电子Ⅲ"},
+        ],
+        profile_industry="电子",
+        consensus_industry="军工电子Ⅱ",
+    )
+    mil_names = [b["name"] for b in mil_matched]
+    assert "国防军工" in mil_names
+    assert "军工电子Ⅱ" in mil_names
+    assert "电子" in mil_names
+
+
 
 
 
