@@ -3555,60 +3555,20 @@ function startDebateTicker() {
   }, 1000);
 }
 
-let _dataHealthDismissed = false;
+let _checkingDataHealth = false;
 
-function renderDataHealthBanner() {
-  const banner = document.getElementById("data-health-banner");
-  const msgEl = document.getElementById("data-health-msg");
-  if (!banner || !msgEl) return;
-  const h = state.dataHealth;
-  if (!h || h.status !== "degraded" || _dataHealthDismissed) {
-    banner.style.display = "none";
-    return;
-  }
-  msgEl.textContent = h.message || "部分上游基础数据接口暂不可用，建议稍后再启动推演。";
-  banner.style.display = "flex";
-}
-
-async function loadDataHealth(fresh = false) {
+async function checkDataHealthBeforeDebate() {
   try {
-    const res = await api(`/api/market/data-health${fresh ? "?fresh=true" : ""}`);
+    const res = await api("/api/market/data-health?fresh=true");
     state.dataHealth = res || { status: "ok", degraded_modules: [], message: "" };
-    if (state.dataHealth.status === "ok") {
-      _dataHealthDismissed = false;
-    }
-    renderDataHealthBanner();
     return state.dataHealth;
   } catch (_) {
-    return state.dataHealth || { status: "ok", degraded_modules: [], message: "" };
+    return { status: "ok", degraded_modules: [], message: "" };
   }
 }
 
-document.getElementById("btn-recheck-data-health")?.addEventListener("click", async () => {
-  const btn = document.getElementById("btn-recheck-data-health");
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = "检测中...";
-  }
-  const h = await loadDataHealth(true);
-  if (btn) {
-    btn.disabled = false;
-    btn.textContent = "重新检测";
-  }
-  if (h.status === "ok") {
-    showToast("基础数据接口已全部恢复正常");
-  } else {
-    showToast("上游接口仍在维护中，请稍后再试");
-  }
-});
-
-document.getElementById("btn-dismiss-data-health")?.addEventListener("click", () => {
-  _dataHealthDismissed = true;
-  renderDataHealthBanner();
-});
-
 async function startDebateForSelected() {
-  if (state.debateRunning || !state.selectedSymbol) return;
+  if (state.debateRunning || _checkingDataHealth || !state.selectedSymbol) return;
   const symbol = state.selectedSymbol;
   const item = state.watchlist.find((x) => x.symbol === symbol);
   const stockName = item?.name || state.overviewCache[symbol]?.name || symbol;
@@ -3617,8 +3577,23 @@ async function startDebateForSelected() {
   closeModal("modal-debate-focus");
   syncFocusTriggerState();
 
-  const health = await loadDataHealth(false);
+  const preCardEl = document.getElementById("pred-launch-card");
+  const preStatusEl = document.getElementById("pred-launch-status");
+  _checkingDataHealth = true;
+  if (preCardEl) preCardEl.classList.add("running");
+  if (preStatusEl) {
+    preStatusEl.textContent = "正在检测基础数据接口...";
+    preStatusEl.style.display = "inline";
+  }
+  const health = await checkDataHealthBeforeDebate();
+  _checkingDataHealth = false;
+
   if (health?.status === "degraded") {
+    if (preCardEl) preCardEl.classList.remove("running");
+    if (preStatusEl) {
+      preStatusEl.textContent = "";
+      preStatusEl.style.display = "none";
+    }
     const proceed = await showConfirmDialog({
       title: "基础数据接口维护提醒",
       message: `${health.message}\n\n如果现在继续推演，缺失的资金流/板块数据将不参与分析，是否仍要继续？`,
@@ -4841,12 +4816,5 @@ setInterval(async () => {
   } catch (_) {}
 
   await loadSettings();
-  await Promise.all([loadIndices(), loadUsageSummary(), loadWatchlist(!!savedSymbol), loadDataHealth(false)]);
+  await Promise.all([loadIndices(), loadUsageSummary(), loadWatchlist(!!savedSymbol)]);
 })();
-
-// Re-check upstream data health every 5 minutes when degraded so the banner clears automatically once recovered
-setInterval(() => {
-  if (document.visibilityState === "visible" && state.dataHealth?.status === "degraded") {
-    loadDataHealth(true);
-  }
-}, 300000);
