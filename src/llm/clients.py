@@ -236,7 +236,7 @@ class GeminiClient:
         temperature: float = 0.35,
         use_google_search: bool = False,
         json_mode: bool = False,
-        timeout: float = 150.0,
+        timeout: float = 180.0,
         thinking_budget: int | None = None,
     ) -> LLMResponse:
         if not self.api_key:
@@ -317,9 +317,14 @@ class GeminiClient:
         user_prompt: str,
         temperature: float = 0.2,
         json_mode: bool = False,
-        timeout: float = 90.0,
+        timeout: float = 150.0,
+        thinking_budget: int | None = 1024,
     ) -> LLMResponse:
-        """Drop-in cleaning/light-check interface compatible with DeepSeekClient.chat()."""
+        """Drop-in cleaning/light-check interface compatible with DeepSeekClient.chat().
+
+        Caps thinking_budget (default 1024) on Gemini thinking models so structured JSON
+        cleaning/fast-checks complete in ~10-20s instead of over-thinking into ReadTimeout.
+        """
         return await self.generate(
             system_prompt=system_prompt,
             user_prompt=user_prompt,
@@ -327,6 +332,7 @@ class GeminiClient:
             use_google_search=False,
             json_mode=json_mode,
             timeout=timeout,
+            thinking_budget=thinking_budget,
         )
 
 

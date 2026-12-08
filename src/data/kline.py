@@ -172,6 +172,60 @@ async def _fetch_tx_kline_chunk(
     return parse_tx_kline_rows(raw_rows)
 
 
+async def _fetch_sina_kline_async(
+    tx_code: str,
+    period: str,
+    count: int,
+    timeout: float = 8.0,
+) -> list[dict[str, Any]]:
+    """3rd-tier backup K-line fetcher via Sina Finance when both Eastmoney and Tencent hiccup."""
+    scale_map = {"day": "240", "week": "1200", "month": "7200"}
+    scale = scale_map.get(period, "240")
+    params = {
+        "symbol": tx_code,
+        "scale": scale,
+        "ma": "no",
+        "datalen": str(min(max(1, int(count)), 1023)),
+    }
+    try:
+        async with httpx.AsyncClient(
+            timeout=timeout,
+            trust_env=False,
+            headers={**HEADERS, "Referer": "https://finance.sina.com.cn/"},
+        ) as client:
+            resp = await client.get(SINA_KLINE_URL, params=params)
+            resp.raise_for_status()
+            rows = resp.json()
+        if not isinstance(rows, list):
+            return []
+        bars: list[dict[str, Any]] = []
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            dt_s = str(r.get("day") or "")[:10]
+            if not dt_s:
+                continue
+            try:
+                # Sina returns volume in shares; convert to lots (÷100) to match Eastmoney/Tencent bars
+                vol_lots = round(float(r.get("volume") or 0.0) / 100.0, 2)
+                bars.append(
+                    {
+                        "date": dt_s,
+                        "open": float(r["open"]),
+                        "close": float(r["close"]),
+                        "high": float(r["high"]),
+                        "low": float(r["low"]),
+                        "volume": vol_lots,
+                    }
+                )
+            except (KeyError, TypeError, ValueError):
+                continue
+        return bars
+    except Exception as exc:
+        logger.debug("_fetch_sina_kline_async(%s) failed: %s", tx_code, exc)
+        return []
+
+
 async def fetch_tx_kline_async(
     symbol: str,
     period: str = "day",
@@ -179,7 +233,7 @@ async def fetch_tx_kline_async(
     adjust: str = "qfq",
     timeout: float = 10.0,
 ) -> dict[str, Any]:
-    """Fetch A-share K-line bars from Tencent (`period`: day/week/month, `adjust`: qfq/hfq/none)."""
+    """Fetch A-share K-line bars with 3-tier failover: Eastmoney -> Tencent -> Sina."""
     tx_code = _to_tx_code(symbol)
     norm_period = period if period in {"day", "week", "month"} else "day"
     norm_adjust = adjust if adjust in {"qfq", "hfq", "none", ""} else "qfq"
@@ -198,58 +252,77 @@ async def fetch_tx_kline_async(
             "as_of": datetime.now().isoformat(timespec="seconds"),
         }
 
-    # 2. Fallback to Tencent fqkline (supports multi-chunk stitching for >640 bars)
-    try:
-        merged: dict[str, dict[str, Any]] = {}
-        max_per_req = 640
-        target_count = max(1, int(count))
+    # 2. Fallback to Tencent fqkline (supports multi-chunk stitching for >640 bars, with 1 retry on transient error)
+    tx_err = ""
+    for attempt in range(2):
+        try:
+            merged: dict[str, dict[str, Any]] = {}
+            max_per_req = 640
+            target_count = max(1, int(count))
 
-        async with httpx.AsyncClient(timeout=timeout, trust_env=False, headers=HEADERS) as client:
-            chunk = await _fetch_tx_kline_chunk(
-                client, tx_code, norm_period, min(target_count, max_per_req), adj_param
-            )
-            for b in chunk:
-                merged[b["date"]] = b
-
-            # If caller asks for >640 bars (e.g. 1200 daily bars ~ 5 years), fetch earlier chunk(s)
-            attempts = 0
-            while len(merged) < target_count and chunk and attempts < 2:
-                attempts += 1
-                earliest = min(b["date"] for b in chunk)
-                try:
-                    prev_end = (datetime.strptime(earliest, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
-                except ValueError:
-                    break
-                remaining = min(target_count - len(merged) + 20, max_per_req)
-                older = await _fetch_tx_kline_chunk(
-                    client, tx_code, norm_period, remaining, adj_param, end_date=prev_end
+            async with httpx.AsyncClient(timeout=timeout, trust_env=False, headers=HEADERS) as client:
+                chunk = await _fetch_tx_kline_chunk(
+                    client, tx_code, norm_period, min(target_count, max_per_req), adj_param
                 )
-                if not older:
-                    break
-                added = 0
-                for b in older:
-                    if b["date"] not in merged:
-                        merged[b["date"]] = b
-                        added += 1
-                if added == 0:
-                    break
-                chunk = older
+                for b in chunk:
+                    merged[b["date"]] = b
 
-        bars = [merged[d] for d in sorted(merged.keys())][-target_count:]
-        if not bars:
-            return {"status": "failed", "source": "tencent_kline", "bars": [], "error": "K线返回为空"}
+                # If caller asks for >640 bars (e.g. 1200 daily bars ~ 5 years), fetch earlier chunk(s)
+                attempts = 0
+                while len(merged) < target_count and chunk and attempts < 2:
+                    attempts += 1
+                    earliest = min(b["date"] for b in chunk)
+                    try:
+                        prev_end = (datetime.strptime(earliest, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
+                    except ValueError:
+                        break
+                    remaining = min(target_count - len(merged) + 20, max_per_req)
+                    older = await _fetch_tx_kline_chunk(
+                        client, tx_code, norm_period, remaining, adj_param, end_date=prev_end
+                    )
+                    if not older:
+                        break
+                    added = 0
+                    for b in older:
+                        if b["date"] not in merged:
+                            merged[b["date"]] = b
+                            added += 1
+                    if added == 0:
+                        break
+                    chunk = older
+
+            bars = [merged[d] for d in sorted(merged.keys())][-target_count:]
+            if bars:
+                return {
+                    "status": "ok",
+                    "source": "tencent_kline",
+                    "tx_code": tx_code,
+                    "period": norm_period,
+                    "adjust": norm_adjust or "none",
+                    "bars": bars,
+                    "as_of": datetime.now().isoformat(timespec="seconds"),
+                }
+            tx_err = "K线返回为空"
+        except Exception as exc:
+            tx_err = str(exc)
+            if attempt == 0:
+                await asyncio.sleep(0.6)
+
+    # 3. 3rd-tier backup: Sina K-line so midnight maintenance on EM+Tencent never kills technicals/chips
+    sina_bars = await _fetch_sina_kline_async(tx_code, norm_period, count, timeout=min(timeout, 8.0))
+    if sina_bars:
         return {
             "status": "ok",
-            "source": "tencent_kline",
+            "source": "sina_kline",
             "tx_code": tx_code,
             "period": norm_period,
             "adjust": norm_adjust or "none",
-            "bars": bars,
+            "bars": sina_bars[-max(1, int(count)):],
             "as_of": datetime.now().isoformat(timespec="seconds"),
         }
-    except Exception as exc:
-        logger.warning("fetch_tx_kline_async(%s) failed: %s", symbol, exc)
-        return {"status": "failed", "source": "tencent_kline", "bars": [], "error": str(exc)}
+
+    logger.warning("fetch_tx_kline_async(%s) failed across EM/Tencent/Sina: %s", symbol, tx_err)
+    return {"status": "failed", "source": "tencent_kline", "bars": [], "error": tx_err or "K线返回为空"}
 
 
 async def fetch_actual_week_performance(
