@@ -2575,11 +2575,19 @@ function renderStockPredictionsUI() {
   const gridEl = document.getElementById("stock-prediction-grid");
   if (!gridEl) return;
 
-  // Sync launch card spinning state
+  // Sync launch card spinning state (only show status text during pre-check; hide once debate enters running stage)
   const launchCard = document.getElementById("pred-launch-card");
   const launchStatus = document.getElementById("pred-launch-status");
-  if (launchCard) launchCard.classList.toggle("running", !!state.debateRunning);
-  if (launchStatus) launchStatus.style.display = state.debateRunning ? "inline" : "none";
+  if (launchCard) launchCard.classList.toggle("running", !!(state.debateRunning || _checkingDataHealth));
+  if (launchStatus) {
+    if (_checkingDataHealth && !state.debateRunning) {
+      launchStatus.textContent = "检测接口...";
+      launchStatus.style.display = "inline";
+    } else {
+      launchStatus.textContent = "";
+      launchStatus.style.display = "none";
+    }
+  }
 
   // Preserve the leftmost launch card; refresh running, failed, and historical cards
   gridEl.querySelectorAll(".pred-running-card, .pred-history-card").forEach((el) => el.remove());
@@ -3640,11 +3648,15 @@ async function startDebateForSelected() {
   _checkingDataHealth = true;
   if (preCardEl) preCardEl.classList.add("running");
   if (preStatusEl) {
-    preStatusEl.textContent = "正在检测基础数据接口...";
+    preStatusEl.textContent = "检测接口...";
     preStatusEl.style.display = "inline";
   }
   const health = await checkDataHealthBeforeDebate();
   _checkingDataHealth = false;
+  if (preStatusEl) {
+    preStatusEl.textContent = "";
+    preStatusEl.style.display = "none";
+  }
 
   if (health?.status === "degraded") {
     if (preCardEl) preCardEl.classList.remove("running");
@@ -3713,7 +3725,10 @@ async function startDebateForSelected() {
   const cardEl = document.getElementById("pred-launch-card");
   const statusEl = document.getElementById("pred-launch-status");
   if (cardEl) cardEl.classList.add("running");
-  if (statusEl) statusEl.style.display = "inline";
+  if (statusEl) {
+    statusEl.textContent = "";
+    statusEl.style.display = "none";
+  }
 
   try {
     const res = await fetch("/api/debate/stream", {
