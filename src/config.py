@@ -9,11 +9,11 @@ from typing import Any
 from dotenv import load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = PROJECT_ROOT / "data"
-DB_PATH = DATA_DIR / "app.db"
-STATIC_DIR = PROJECT_ROOT / "src" / "app" / "static"
-
 load_dotenv(PROJECT_ROOT / ".env", override=False)
+
+DATA_DIR = Path(os.getenv("APP_DATA_DIR") or (PROJECT_ROOT / "data"))
+DB_PATH = Path(os.getenv("APP_DB_PATH") or (DATA_DIR / "app.db"))
+STATIC_DIR = PROJECT_ROOT / "src" / "app" / "static"
 
 SECRET_SETTING_KEYS = {
     "gemini_api_key",

@@ -3393,6 +3393,12 @@ body.watchlist-dragging * {
   color: #fff;
 }
 
+/* Hide frameless desktop-only window chrome when accessed in a standard web browser */
+html:not(.is-desktop-client) #btn-win-min,
+html:not(.is-desktop-client) #btn-win-close {
+  display: none;
+}
+
 /* Blurred Workspace Preview Empty State */
 .empty-welcome {
   position: relative;

@@ -94,8 +94,34 @@ function showToast(msg) {
   el._timer = setTimeout(() => el.classList.remove("show"), 3000);
 }
 
+const APP_BASE = (() => {
+  const p = window.location.pathname || "/";
+  if (p === "/") return "";
+  return p.endsWith("/") ? p.slice(0, -1) : p.replace(/\/[^/]*$/, "");
+})();
+
+function apiUrl(path) {
+  if (!path) return APP_BASE || "/";
+  if (/^https?:\/\//i.test(path)) return path;
+  const norm = path.startsWith("/") ? path : `/${path}`;
+  return `${APP_BASE}${norm}`;
+}
+
+function _syncDesktopWindowChrome() {
+  const isDesktop = Boolean(window.pywebview?.api?.minimize || window.pywebview?.api?.close);
+  document.documentElement.classList.toggle("is-desktop-client", isDesktop);
+  const dragLayer = document.querySelector(".topbar-drag-layer");
+  if (dragLayer) {
+    if (isDesktop) dragLayer.setAttribute("title", "按住空白处拖动窗口");
+    else dragLayer.removeAttribute("title");
+  }
+}
+_syncDesktopWindowChrome();
+window.addEventListener("pywebviewready", _syncDesktopWindowChrome);
+
 async function api(url, options = {}) {
-  const res = await fetch(url, {
+  const res = await fetch(apiUrl(url), {
+    credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
     ...options,
   });
@@ -2923,7 +2949,7 @@ window.retryFromLiveView = function () {
 };
 
 async function _downloadMarkdownFromEndpoint(url, fallbackFilename) {
-  const res = await fetch(url);
+  const res = await fetch(apiUrl(url), { credentials: "same-origin" });
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
     throw new Error(errText || `导出失败 (${res.status})`);
@@ -3731,8 +3757,9 @@ async function startDebateForSelected() {
   }
 
   try {
-    const res = await fetch("/api/debate/stream", {
+    const res = await fetch(apiUrl("/api/debate/stream"), {
       method: "POST",
+      credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ symbol, custom_focus: customFocus }),
     });
