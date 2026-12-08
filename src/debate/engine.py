@@ -505,10 +505,27 @@ def _classify_web_source_tier(url: str, site: str = "") -> tuple[int, str]:
         return 0, "权威一手"
     if host and any(host == d or host.endswith("." + d) for d in _MAINSTREAM_FIN_DOMAINS):
         return 1, "主流财经"
-    site_l = (site or "").strip()
-    if any(k in site_l for k in ("巨潮", "上交所", "上海证券交易所", "深交所", "深圳证券交易所", "北交所", "北京证券交易所", "证监会", "互动易", "上证e互动", "e互动")):
+    site_l = (site or "").strip().lower()
+    if any(
+        k in site_l
+        for k in (
+            "巨潮", "上交所", "上海证券交易所", "深交所", "深圳证券交易所", "北交所", "北京证券交易所",
+            "证监会", "互动易", "上证e互动", "e互动",
+            "海关总署", "发改委", "工信部", "商务部", "财政部", "统计局", "央行", "中国人民银行", "国资委",
+            "ustr", "美国贸易代表", "sec", "imo", "国际海事组织", "baltic exchange", "波罗的海交易所",
+            "opec", "eia", "美联储",
+        )
+    ):
         return 0, "权威一手"
-    if any(k in site_l for k in ("财联社", "证券时报", "中国证券报", "上海证券报", "证券日报", "第一财经", "财新", "每日经济新闻", "21世纪经济报道", "界面新闻", "人民日报", "新华社", "央视", "经济日报", "路透", "彭博")):
+    if any(
+        k in site_l
+        for k in (
+            "财联社", "证券时报", "中国证券报", "上海证券报", "证券日报", "第一财经", "财新",
+            "每日经济新闻", "21世纪经济报道", "21财经", "南方财经", "界面新闻", "澎湃",
+            "人民日报", "新华社", "央视", "经济日报", "联合早报", "南华早报",
+            "路透", "reuters", "彭博", "bloomberg", "wsj", "financial times", "gibson", "clarksons", "克拉克森",
+        )
+    ):
         return 1, "主流财经"
     return 2, "一般网媒/需甄别软文"
 

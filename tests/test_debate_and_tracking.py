@@ -1042,6 +1042,15 @@ def test_etf_news_cap_staleness_folding_dividend_and_web_spam_filter() -> None:
     assert "e互动" in cleaned_web[0]["title"]
     assert cleaned_web[1]["source_tier"] == "一般网媒/需甄别软文"
     assert _classify_web_source_tier("https://www.cls.cn/detail/123")[1] == "主流财经"
+    assert _classify_web_source_tier("", site="美国贸易代表办公室(USTR)")[1] == "权威一手"
+    assert _classify_web_source_tier("", site="海关总署/财联社")[1] == "权威一手"
+    assert _classify_web_source_tier("", site="IMO/Reuters")[1] == "权威一手"
+    assert _classify_web_source_tier("", site="Baltic Exchange/Gibson")[1] == "权威一手"
+    assert _classify_web_source_tier("", site="Gibson Shipbrokers")[1] == "主流财经"
+    from src.llm.pricing import estimate_llm_cost_cny
+    assert estimate_llm_cost_cny(10_000, 50_000, model="gemini-4-neon", provider="gemini") < (
+        estimate_llm_cost_cny(10_000, 50_000, model="gemini-4-carbon", provider="gemini") * 0.2
+    )
 
 
 def test_gemini_search_provider_wiring_and_anti_spam_routing() -> None:

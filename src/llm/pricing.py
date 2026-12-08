@@ -10,9 +10,10 @@ USD_TO_CNY = 7.25
 MODEL_PRICING_CNY_PER_1M: list[tuple[str, tuple[float, float]]] = [
     # Gemini Flash Lite
     ("flash-lite", (0.075 * USD_TO_CNY, 0.30 * USD_TO_CNY)),
-    # Gemini Flash (3.8 / 2.5 / 2.0)
+    # Gemini Flash / Neon lightweight tier (4 Neon / 3.8 / 2.5 / 2.0)
+    ("neon", (0.15 * USD_TO_CNY, 0.60 * USD_TO_CNY)),
     ("flash", (0.15 * USD_TO_CNY, 0.60 * USD_TO_CNY)),
-    # Gemini Pro / Gemini 4 flagship family (Carbon / Neon / Argon / 3.1-pro / 2.5-pro)
+    # Gemini Pro / Gemini 4 flagship family (Carbon / Argon / 3.1-pro / 2.5-pro)
     ("gemini", (1.25 * USD_TO_CNY, 10.0 * USD_TO_CNY)),
     # DeepSeek official RMB pricing
     ("deepseek-reasoner", (4.0, 16.0)),
