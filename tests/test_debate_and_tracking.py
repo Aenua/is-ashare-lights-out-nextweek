@@ -1661,6 +1661,76 @@ def test_zombie_run_sweep_r1_web_archive_sideways_hit_and_delete_cascade(tmp_pat
         assert v3_row["parent_id"] == v2["id"]
 
 
+def test_telegraph_macro_precision_and_structured_verdict_points_export() -> None:
+    from src.data.market_intel import _filter_telegraph_for_stock
+    from src.debate.exporter import render_prediction_markdown
+
+    # 1) Unrelated foreign gilts / foreign ministry / other-company HK deal flashes must NOT leak via bare "美元"/"国债"/"财政部"
+    raw_tels = [
+        {"title": "中国船舶租赁：拟以9918.5万美元购买两艘船舶", "content": "中国船舶租赁(03877.HK)公告签约购船。", "time": "2026-12-10 19:00"},
+        {"title": "英国30年期国债收益率升至5.4%", "content": "英国国债遭抛售。", "time": "2026-12-10 19:05"},
+        {"title": "美国财政部长：伊朗经济面临巨大挑战", "content": "海外地缘表态。", "time": "2026-12-10 19:10"},
+        {"title": "中国央行今日开展1200亿元逆回购操作", "content": "维护银行体系流动性合理充裕。", "time": "2026-12-10 19:15"},
+        {"title": "纳睿雷达：新签相控阵天气雷达采购合同", "content": "合同金额4800万元。", "time": "2026-12-10 19:20"},
+    ]
+    kept = _filter_telegraph_for_stock(raw_tels, "纳睿雷达", ["国防军工", "军工电子Ⅱ"])
+    kept_titles = [t["title"] for t in kept]
+    assert len(kept_titles) == 2
+    assert any("中国央行" in t for t in kept_titles)
+    assert any("纳睿雷达" in t for t in kept_titles)
+    assert not any("中国船舶租赁" in t for t in kept_titles)
+    assert not any("英国30年期国债" in t for t in kept_titles)
+    assert not any("美国财政部长" in t for t in kept_titles)
+
+    # 2) Structured verdict_points render cleanly in exported Markdown
+    sample_pred = {
+        "id": 99,
+        "symbol": "688522",
+        "stock_name": "纳睿雷达",
+        "week_label": "2026-W50 (12/07-12/11)",
+        "version": 1,
+        "created_at": "2026-12-06T20:00:00",
+        "lights_rating": "中性震荡",
+        "expected_direction": "SIDEWAYS",
+        "confidence": 72,
+        "expected_low_pct": -3.5,
+        "expected_high_pct": 4.2,
+        "support_price": 46.5,
+        "resistance_price": 50.2,
+        "invalidation_triggers": ["放量跌破46.5元支撑位"],
+        "judge_r2": {
+            "verdict_summary": "缩量震荡消化套牢盘，区间高抛低吸",
+            "verdict_points": [
+                {
+                    "title": "订单催化尚不足以突破上方筹码压制",
+                    "reasoning": "尽管新签合同提供基本面托底，但上方60日均线换手不充分，冲高易受阻。",
+                    "evidence_refs": ["A1", "T3"],
+                },
+                {
+                    "title": "行业资金分流制约单边上攻斜率",
+                    "reasoning": "军工电子板块近5日主力净流出，缺乏板块共振。",
+                    "evidence_refs": ["T5"],
+                },
+            ],
+            "detailed_rationale": "综合裁定维持区间震荡。",
+            "bull_score_r2": 68,
+            "bear_score_r2": 72,
+        },
+        "position_advice": {"action_summary": "触及50.2元压力位分批减仓"},
+        "bull_r1": {},
+        "bear_r1": {},
+        "judge_r1": {},
+        "bull_r2": {},
+        "bear_r2": {},
+        "data_packet": {"evidence_items": []},
+    }
+    _, md_out = render_prediction_markdown(sample_pred)
+    assert "### 裁判终审核心论点" in md_out
+    assert "订单催化尚不足以突破上方筹码压制" in md_out
+    assert "`A1`" in md_out
+
+
+
 
 
 

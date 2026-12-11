@@ -198,6 +198,19 @@ def render_prediction_markdown(prediction: dict[str, Any]) -> tuple[str, str]:
             lines.append(f"{idx}. {t}")
         lines.append("")
 
+    v_pts = j2.get("verdict_points") or []
+    if v_pts:
+        lines.append("### 裁判终审核心论点")
+        for idx, pt in enumerate(v_pts, start=1):
+            if not isinstance(pt, dict):
+                continue
+            p_title = str(pt.get("title") or "核心裁定").strip()
+            p_reason = str(pt.get("reasoning") or "").strip()
+            p_refs = [str(r).strip() for r in (pt.get("evidence_refs") or []) if str(r).strip()]
+            ref_tail = f"（证据：{', '.join(f'`{r}`' for r in p_refs)}）" if p_refs else ""
+            lines.append(f"{idx}. **{p_title}**：{p_reason}{ref_tail}")
+        lines.append("")
+
     if j2.get("detailed_rationale"):
         lines.append("### 裁判终审裁决书（严格盲测）")
         lines.append("")

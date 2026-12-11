@@ -2578,11 +2578,15 @@ def _annotate_pre_ex_rights_price(
 
 _MACRO_TELEGRAPH_KWS = (
     "央行", "人民银行", "美联储", "降息", "加息", "降准", "LPR", "MLF", "社融", "PMI", "CPI", "PPI", "GDP",
-    "财政部", "发改委", "证监会", "国务院", "国常会", "政治局", "关税", "汇率", "人民币", "美元", "美债", "国债",
-    "A股", "上证", "沪指", "深成指", "创业板", "科创", "北向", "外资", "两融", "成交额", "涨停",
-    "纳斯达克", "道指", "标普", "费城半导体", "英伟达", "黄金", "原油", "布伦特", "WTI", "铜", "中东", "霍尔木兹", "红海",
+    "发改委", "证监会", "国务院", "国常会", "政治局", "关税", "离岸人民币", "在岸人民币", "人民币汇率", "美元指数", "美债", "中债", "特别国债",
+    "A股", "上证", "沪指", "深成指", "创业板", "科创50", "北向资金", "两融", "沪深两市成交",
+    "纳斯达克", "纳指", "道指", "标普500", "费城半导体",
 )
-_NOISE_TELEGRAPH_KWS = ("地震", "暴雨", "强降雨", "台风", "降雪", "天气", "气象", "车祸", "火灾", "溺水", "足球", "篮球", "演唱会")
+_NOISE_TELEGRAPH_KWS = (
+    "地震", "暴雨", "强降雨", "台风", "降雪", "天气", "气象", "车祸", "火灾", "溺水", "足球", "篮球", "演唱会",
+    "英国30年期", "英国10年期", "日本国债", "伊朗经济",
+)
+_OTHER_COMPANY_FLASH_RE = re.compile(r"^【?[^】\s：:]{2,14}(?:（\d{5,6}\.[A-Z]{2}）|\(\d{5,6}\.[A-Z]{2}\))?[：:]")
 
 
 def _filter_telegraph_for_stock(
@@ -2609,7 +2613,16 @@ def _filter_telegraph_for_stock(
         if sig in seen:
             continue
         is_stock_rel = any(kw in text for kw in clean_kws)
-        is_macro = any(kw in text for kw in _MACRO_TELEGRAPH_KWS)
+        # Drop single-company corporate flashes (e.g. "【中国船舶租赁：拟购买船舶...9918万美元】") unrelated to this stock
+        if not is_stock_rel and (
+            ".HK）" in text
+            or ".HK)" in text
+            or (_OTHER_COMPANY_FLASH_RE.match(text) and not any(g in text[:18] for g in ("央行", "证监会", "发改委", "国务院", "财政部", "商务部", "工信部", "统计局", "海关总署", "美联储")))
+        ):
+            continue
+        is_macro = any(kw in text for kw in _MACRO_TELEGRAPH_KWS) or (
+            "财政部" in text and "美国财政部" not in text
+        )
         is_noise = any(kw in text for kw in _NOISE_TELEGRAPH_KWS) and not is_stock_rel
         if is_noise or (not is_stock_rel and not is_macro):
             continue

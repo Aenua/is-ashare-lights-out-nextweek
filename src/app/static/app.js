@@ -24,6 +24,7 @@ const state = {
   stockScoreboard: null,
   debateRunning: false,
   midweekChecks: {},
+  activeWeekStackId: {}, // transient { [wkKey]: predId }, resets to latest version on page refresh
   drawerSymbol: null,
   mobilePane: "list", // "list" | "detail" (active on <= 820px viewport)
 };
@@ -473,6 +474,7 @@ function renderUsageStrip() {
 }
 
 async function loadUsageSummary() {
+  if (!document.getElementById("cost-trigger")) return;
   try {
     state.usageSummary = await api("/api/usage/summary");
     renderUsageStrip();
@@ -3035,8 +3037,8 @@ function renderStockPredictionsUI() {
     }
   }
 
-  // Preserve the leftmost launch card; refresh running, failed, and historical cards
-  gridEl.querySelectorAll(".pred-running-card, .pred-history-card").forEach((el) => el.remove());
+  // Preserve the leftmost launch card; refresh running, failed, and historical cards/stacks
+  gridEl.querySelectorAll(".pred-running-card, .pred-history-card, .pred-week-stack").forEach((el) => el.remove());
 
   const dynamicChunks = [];
 
@@ -3054,21 +3056,17 @@ function renderStockPredictionsUI() {
     dynamicChunks.push(buildRunningCardHtml(fr, false));
   }
 
-  // 3. Completed historical prediction playing cards (1 clean Natural-Week Dossier card per iso_week!)
+  // 3. Completed historical prediction playing cards (overlapping deck per natural week; defaults to latest on refresh!)
   const rawItems = state.stockPredictions || [];
   const dossierMap = new Map();
   for (const p of rawItems) {
     const wkKey = p.iso_week || p.week_label || `id_${p.root_id || p.id}`;
     if (!dossierMap.has(wkKey)) {
-      dossierMap.set(wkKey, { latest: p, count: 1, reviewed: (p.review_count || 0) > 0, ids: [p.id] });
+      dossierMap.set(wkKey, { wkKey, items: [p], reviewed: (p.review_count || 0) > 0 });
     } else {
       const g = dossierMap.get(wkKey);
-      g.count += 1;
-      g.ids.push(p.id);
+      g.items.push(p);
       if ((p.review_count || 0) > 0) g.reviewed = true;
-      if ((p.version || 1) > (g.latest.version || 1) || ((p.version || 1) === (g.latest.version || 1) && p.id > g.latest.id)) {
-        g.latest = p;
-      }
     }
   }
   const dossiers = Array.from(dossierMap.values());
@@ -3077,11 +3075,10 @@ function renderStockPredictionsUI() {
   const iconReview = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/></svg>`;
   const iconTrash = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>`;
 
-  for (const g of dossiers) {
-    const p = g.latest;
+  const buildSingleHistoryCardHtml = (p, g, { isStacked = false, depth = 0 } = {}) => {
     const timeShort = (p.created_at || "").replace("T", " ").slice(5, 16);
     const wkShort = p.iso_week || "";
-    const verMeta = g.count > 1 ? ` · v${p.version}(${g.count}版)` : ` · v${p.version || 1}`;
+    const verNum = p.version || 1;
     const revTag = g.reviewed ? " · 已复盘" : "";
     const rangeStr = (p.expected_low_pct != null && p.expected_high_pct != null)
       ? `${fmtPct(p.expected_low_pct)} ~ ${fmtPct(p.expected_high_pct)}`
@@ -3089,11 +3086,11 @@ function renderStockPredictionsUI() {
     const supStr = p.support_price != null ? `¥${fmtPrice(p.support_price)}` : "--";
     const resStr = p.resistance_price != null ? `¥${fmtPrice(p.resistance_price)}` : "--";
 
-    const mw = state.midweekChecks[p.id] || g.ids.map((id) => state.midweekChecks[id]).find(Boolean) || null;
+    const mw = state.midweekChecks[p.id] || null;
     const mwTargetId = mw?.targetPredId || p.id;
-    const isChecking = mw?.status === "running";
-    const isCheckDone = mw?.status === "done";
-    const isCheckErr = mw?.status === "error";
+    const isChecking = depth === 0 && mw?.status === "running";
+    const isCheckDone = depth === 0 && mw?.status === "done";
+    const isCheckErr = depth === 0 && mw?.status === "error";
 
     let cardStateCls = "";
     let fxHtml = "";
@@ -3105,7 +3102,12 @@ function renderStockPredictionsUI() {
             <button type="button" class="pred-icon-btn warn" data-tip="删除此版" aria-label="删除推演记录" onclick="event.stopPropagation(); deletePrediction(${p.id}, false)">${iconTrash}</button>
           </div>`;
 
-    if (isChecking) {
+    if (depth > 0) {
+      footerHtml = `
+          <div class="pred-card-footer pred-stack-back-hint">
+            <span>点击切至 v${verNum}</span>
+          </div>`;
+    } else if (isChecking) {
       cardStateCls = " is-checking";
       fxHtml = `
         <div class="pred-check-fx" aria-hidden="true">
@@ -3154,15 +3156,47 @@ function renderStockPredictionsUI() {
           </div>`;
     }
 
-    dynamicChunks.push(`
-      <div class="pred-card pred-history-card${cardStateCls}" data-pred-id="${p.id}" onclick="openPredictionReport(${p.id})" title="点击查看完整自然周卷宗与历次版本">
+    const wkKeySafe = esc(g.wkKey).replace(/'/g, "\\'");
+    const clickHandler = depth === 0
+      ? `openPredictionReport(${p.id})`
+      : `event.stopPropagation(); selectWeekStackVersion('${wkKeySafe}', ${p.id})`;
+    const cardTitle = depth === 0
+      ? "点击查看完整推演报告"
+      : `点击将 v${verNum} 切换至顶层查看`;
+
+    const verPillsHtml = isStacked && depth === 0
+      ? `<span class="pred-stack-dots" onclick="event.stopPropagation()">${g.items
+          .map(
+            (vp) =>
+              `<button type="button" class="pred-stack-dot ${Number(vp.id) === Number(p.id) ? "active" : ""}" onclick="event.stopPropagation(); selectWeekStackVersion('${wkKeySafe}', ${vp.id})" title="切换查看 v${vp.version || 1}">v${vp.version || 1}</button>`
+          )
+          .join("")}</span>`
+      : "";
+
+    const rightHeadMeta = isStacked
+      ? `<span class="pred-ver-badge">v${verNum}</span>`
+      : (p.confidence != null ? `<span class="pred-card-conf">${p.confidence}%</span>` : "");
+
+    const subTimeLine = isStacked
+      ? `${esc(wkShort || timeShort || "--")}${p.confidence != null ? ` · ${p.confidence}%` : ""}${esc(revTag)}`
+      : esc(wkShort ? `${wkShort} · v${verNum}${revTag}` : `${timeShort || "--"} · v${verNum}`);
+
+    return `
+      <div class="pred-card pred-history-card${cardStateCls}${isStacked ? " in-stack" : ""}"
+           data-pred-id="${p.id}"
+           ${isStacked ? `data-stack-depth="${depth}"` : ""}
+           onclick="${clickHandler}"
+           title="${cardTitle}">
         ${fxHtml}
         <div class="pred-card-banner ${ratingClass(p.lights_rating)}">
           <div class="pred-card-head">
             <span class="pred-banner-verdict">${esc(p.lights_rating || "--")}</span>
-            ${p.confidence != null ? `<span class="pred-card-conf">${p.confidence}%</span>` : ""}
+            ${rightHeadMeta}
           </div>
-          <div class="pred-card-time">${esc(wkShort ? `${wkShort}${verMeta}${revTag}` : `${timeShort || "--"}${verMeta}`)}</div>
+          <div class="pred-card-time-row">
+            <span class="pred-card-time">${subTimeLine}</span>
+            ${verPillsHtml}
+          </div>
         </div>
 
         <div class="pred-card-content">
@@ -3185,6 +3219,30 @@ function renderStockPredictionsUI() {
           ${footerHtml}
         </div>
       </div>
+    `;
+  };
+
+  for (const g of dossiers) {
+    g.items.sort((a, b) => ((b.version || 1) - (a.version || 1)) || (b.id - a.id));
+    if (g.items.length === 1) {
+      dynamicChunks.push(buildSingleHistoryCardHtml(g.items[0], g, { isStacked: false, depth: 0 }));
+      continue;
+    }
+    const selKey = `${state.selectedSymbol || ""}::${g.wkKey}`;
+    const chosenId = state.activeWeekStackId[selKey];
+    let activeIdx = chosenId != null ? g.items.findIndex((x) => Number(x.id) === Number(chosenId)) : 0;
+    if (activeIdx < 0) activeIdx = 0;
+
+    const ordered = [g.items[activeIdx], ...g.items.filter((_, idx) => idx !== activeIdx)].slice(0, 4);
+    const extraWidth = (ordered.length - 1) * 10;
+    // Render back-to-front in DOM or front-first with explicit z-index; back-to-front paints naturally too
+    const cardsHtml = ordered
+      .map((item, depth) => buildSingleHistoryCardHtml(item, g, { isStacked: true, depth }))
+      .join("");
+    dynamicChunks.push(`
+      <div class="pred-week-stack" data-week-key="${esc(g.wkKey)}" data-stack-count="${ordered.length}" style="--stack-extra:${extraWidth}px;">
+        ${cardsHtml}
+      </div>
     `);
   }
 
@@ -3192,6 +3250,17 @@ function renderStockPredictionsUI() {
     gridEl.insertAdjacentHTML("beforeend", dynamicChunks.join(""));
   }
 }
+
+window.selectWeekStackVersion = function (wkKey, predId) {
+  const sym = state.selectedSymbol || "";
+  state.activeWeekStackId[`${sym}::${wkKey}`] = Number(predId);
+  const target = (state.stockPredictions || []).find((x) => Number(x.id) === Number(predId));
+  if (target) {
+    state.currentPrediction = target;
+    klineChart.setPrediction(target);
+  }
+  renderStockPredictionsUI();
+};
 
 function saveDetailScrollIfVisible() {
   const detailView = document.getElementById("stock-detail-content");
@@ -3502,6 +3571,9 @@ window.deletePrediction = async function (predId, fromReportView = false) {
   try {
     await api(`/api/predictions/${predId}`, { method: "DELETE" });
     state.stockPredictions = (state.stockPredictions || []).filter((x) => Number(x.id) !== Number(predId));
+    for (const [k, v] of Object.entries(state.activeWeekStackId || {})) {
+      if (Number(v) === Number(predId)) delete state.activeWeekStackId[k];
+    }
     if (fromReportView) closePredictionReportView();
 
     if (state.stockPredictions.length) {
@@ -3530,91 +3602,197 @@ window.deletePrediction = async function (predId, fromReportView = false) {
   }
 };
 
+function extractInlineEvidenceRefs(text) {
+  const s = String(text || "");
+  if (!s) return [];
+  const found = [];
+  const pushUnique = (tag) => {
+    if (tag && !found.includes(tag)) found.push(tag);
+  };
+  const bracketRe = /\[([^\]]{2,32})\]/g;
+  let bm;
+  while ((bm = bracketRe.exec(s)) !== null) {
+    const inner = bm[1].trim();
+    if (/^追证\d+(?:[/、,]\d+)+$/.test(inner)) {
+      const nums = inner.replace(/^追证/, "").split(/[/、,]/);
+      nums.forEach((n) => pushUnique(`追证${n.trim()}`));
+      continue;
+    }
+    const parts = inner.split(/[/、,\s]+/);
+    for (const part of parts) {
+      const p = part.trim();
+      if (/^(?:MEM\d+|[QTCFRMANWG]\d+|WEB\d+|追证\d+)$/.test(p)) {
+        pushUnique(p);
+      }
+    }
+  }
+  return found.slice(0, 10);
+}
+
+function stripDisclaimerNoise(text) {
+  return String(text || "")
+    .replace(/[（(]\s*仅供[^）)]*参考[^）)]*[）)]/g, "")
+    .replace(/；?\s*仅供研究参考[，,]?不构成投资建议[。.]?/g, "")
+    .trim();
+}
+
 function splitRationaleIntoClaims(rawText) {
-  const txt = String(rawText || "").trim();
+  const txt = stripDisclaimerNoise(rawText);
   if (!txt) return [];
 
-  // Split by newlines or explicit numbered prefixes like "1." / "1、" / "一、" / "（1）"
+  // 1. Prefer explicit multi-line or ordinal markers ("第一，", "其一，", "1.", "一、", "节奏上：")
+  const ordinalSplitRe = /(?=(?:^|[。；！？\n]\s*)(?:第[一二三四五六七八九十]+[，、:：]|其[一二三四五六七八九十]+[，、:：]|\d+[.、)）]\s*|[一二三四五六七八九十]+、|（\d+）|\(\d+\)|节奏上[：:，]))/;
   let rawSegments = txt
-    .split(/\n+/)
-    .map((s) => s.trim())
+    .split(ordinalSplitRe)
+    .map((s) => s.replace(/^[。；！？\s]+/, "").trim())
     .filter(Boolean);
 
+  const hasOrdinalPrefix = (s) =>
+    /^(?:第[一二三四五六七八九十]+[，、:：]|其[一二三四五六七八九十]+[，、:：]|\d+[.、)）]|[一二三四五六七八九十]+、|（\d+）|\(\d+\)|节奏上[：:，])/.test(s);
+
+  // Drop opening preamble sentence ("本庭最终裁定...") if followed by >= 2 explicit ordinal points
+  if (rawSegments.length >= 3 && !hasOrdinalPrefix(rawSegments[0]) && hasOrdinalPrefix(rawSegments[1])) {
+    rawSegments = rawSegments.slice(1);
+  }
+
   if (rawSegments.length === 1) {
-    const byNum = txt
-      .split(/(?=(?:^|\s)(?:\d+[.、)）]|[一二三四五六七八九十]+、|（\d+）|\(\d+\)))/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (byNum.length >= 2) {
-      rawSegments = byNum;
+    const byNewline = txt.split(/\n+/).map((s) => s.trim()).filter(Boolean);
+    if (byNewline.length >= 2) {
+      rawSegments = byNewline;
     } else {
-      // Fallback: group Chinese sentences cleanly into 2~4 digestible points
       const sents = txt
-        .split(/(?<=[。！？；])/)
+        .split(/(?<=[。！？])/)
         .map((s) => s.trim())
         .filter(Boolean);
-      if (sents.length >= 3) {
-        const grouped = [];
-        for (let i = 0; i < sents.length; i += 2) {
-          grouped.push(sents.slice(i, i + 2).join(""));
-        }
-        rawSegments = grouped;
-      }
+      rawSegments = sents.length >= 2 ? sents : [txt];
     }
   }
 
   return rawSegments.map((seg) => {
-    const cleaned = seg.replace(/^(?:#{1,4}\s*|\*{1,2}|[-•]\s*|\d+[.、)）]\s*|[一二三四五六七八九十]+、\s*|（\d+）\s*|\(\d+\)\s*)/, "").replace(/\*{1,2}/g, "").trim();
+    const refs = extractInlineEvidenceRefs(seg);
+    if (/^节奏上[：:，]/.test(seg)) {
+      const body = seg.replace(/^节奏上[：:，]\s*/, "").trim();
+      return { claim: "周期节奏与关键节点", evidence: body, refs };
+    }
+    const cleaned = seg
+      .replace(/^(?:#{1,4}\s*|\*{1,2}|[-•]\s*|第[一二三四五六七八九十]+[，、:：]\s*|其[一二三四五六七八九十]+[，、:：]\s*|\d+[.、)）]\s*|[一二三四五六七八九十]+、\s*|（\d+）\s*|\(\d+\)\s*)/, "")
+      .replace(/\*{1,2}/g, "")
+      .trim();
+
     const colonIdx = cleaned.search(/[：:]/);
-    if (colonIdx > 1 && colonIdx <= 34) {
+    if (colonIdx >= 2 && colonIdx <= 26) {
       const claim = cleaned.slice(0, colonIdx).trim();
       const evidence = cleaned.slice(colonIdx + 1).trim();
-      return { claim, evidence: evidence || cleaned };
+      return { claim, evidence: evidence || cleaned, refs };
     }
-    const firstBreak = cleaned.search(/[。；！？]/);
-    if (firstBreak > 4 && firstBreak < cleaned.length - 4) {
-      const claim = cleaned.slice(0, firstBreak).trim();
-      const evidence = cleaned.slice(firstBreak + 1).trim();
-      return { claim, evidence: evidence || cleaned };
+    const firstSentenceBreak = cleaned.search(/[。！？]/);
+    if (firstSentenceBreak >= 6 && firstSentenceBreak <= 34 && firstSentenceBreak < cleaned.length - 6) {
+      return {
+        claim: cleaned.slice(0, firstSentenceBreak).trim(),
+        evidence: cleaned.slice(firstSentenceBreak + 1).trim(),
+        refs,
+      };
     }
-    if (cleaned.length > 36) {
-      const commaIdx = cleaned.slice(12, 38).search(/[，,]/);
-      const cut = commaIdx >= 0 ? 12 + commaIdx : 34;
-      return { claim: cleaned.slice(0, cut).trim() + "…", evidence: cleaned };
+    const clauseBreak = cleaned.search(/[，；]/);
+    if (clauseBreak >= 6 && clauseBreak <= 26 && cleaned.length > clauseBreak + 6) {
+      return {
+        claim: cleaned.slice(0, clauseBreak).trim(),
+        evidence: cleaned,
+        refs,
+      };
     }
-    return { claim: cleaned, evidence: "" };
+    if (cleaned.length > 30) {
+      return { claim: cleaned.slice(0, 26).trim() + "…", evidence: cleaned, refs };
+    }
+    return { claim: cleaned, evidence: "", refs };
   });
 }
 
-function renderClaimCard({ index, claim, evidence = "", refs = [], tone = "judge", kindTag = "", conf = null }) {
-  const hasEvidence = Boolean((evidence && evidence.trim()) || (refs && refs.length));
+function extractVerdictClaims(j2) {
+  if (Array.isArray(j2?.verdict_points) && j2.verdict_points.length) {
+    return j2.verdict_points
+      .filter((pt) => pt && (pt.title || pt.reasoning))
+      .map((pt) => ({
+        claim: stripDisclaimerNoise(pt.title || "核心裁定"),
+        evidence: stripDisclaimerNoise(pt.reasoning || ""),
+        refs:
+          Array.isArray(pt.evidence_refs) && pt.evidence_refs.length
+            ? pt.evidence_refs
+            : extractInlineEvidenceRefs(pt.reasoning || ""),
+      }));
+  }
+  return splitRationaleIntoClaims(j2?.detailed_rationale);
+}
+
+function parsePlaybookScenario(kindTag, rawText) {
+  const cleaned = stripDisclaimerNoise(rawText);
+  if (!cleaned) return null;
+  const colonIdx = cleaned.search(/[：:]/);
+  if (colonIdx >= 3 && colonIdx <= 28 && colonIdx < cleaned.length - 4) {
+    return {
+      kindTag,
+      claim: cleaned.slice(0, colonIdx).trim(),
+      evidence: cleaned.slice(colonIdx + 1).trim(),
+    };
+  }
+  // Extract a crisp 1-line action summary for legacy long-form playbook paragraphs
+  const semiOrPeriod = cleaned.search(/[；。]/);
+  const firstSent = semiOrPeriod > 0 ? cleaned.slice(0, semiOrPeriod).trim() : cleaned;
+  const clauses = firstSent.split(/[，,]/).map((c) => c.trim()).filter(Boolean);
+  // Prefer an actionable clause (containing key action verbs) if the opening clause is just a "若..." condition
+  const actionRe = /(减仓|止损|做T|反T|倒做T|卖出|高抛|回补|买回|持有|暂停|观望|卧倒|风控线|止盈)/;
+  let summary = "";
+  if (clauses.length >= 2 && /^若/.test(clauses[0])) {
+    const actClause = clauses.slice(1).find((c) => actionRe.test(c)) || clauses[1];
+    summary = actClause;
+  } else {
+    summary = clauses[0] || firstSent;
+  }
+  if (summary.length > 32) summary = summary.slice(0, 30).trim() + "…";
+  return {
+    kindTag,
+    claim: summary,
+    evidence: cleaned,
+  };
+}
+
+const CHEVRON_SVG = `<svg class="arg-chevron-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`;
+
+function renderClaimCard({ index, claim, evidence = "", evidenceHtml = "", refs = [], tone = "judge", kindTag = "", conf = null }) {
+  const idxStr = String(index).padStart(2, "0");
+  const hasEvidence = Boolean((evidenceHtml && evidenceHtml.trim()) || (evidence && evidence.trim()) || (refs && refs.length));
   if (!hasEvidence) {
     return `
       <div class="arg-static-row">
-        <span class="arg-num ${tone}">${index}</span>
+        <span class="arg-num ${tone}">${idxStr}</span>
         <div class="arg-claim-wrap">
-          ${kindTag ? `<span class="arg-kind-tag">${esc(kindTag)}</span>` : ""}
+          ${kindTag ? `<span class="arg-kind-tag ${tone}">${esc(kindTag)}</span>` : ""}
           <span class="arg-claim">${esc(claim)}</span>
         </div>
         ${conf != null ? `<span class="arg-conf">${conf}%</span>` : ""}
       </div>
     `;
   }
+  const bodyContent = evidenceHtml
+    ? evidenceHtml
+    : evidence
+      ? `<div class="arg-evidence-text">${esc(evidence)}</div>`
+      : "";
   return `
     <details class="arg-card">
       <summary class="arg-summary">
-        <span class="arg-num ${tone}">${index}</span>
+        <span class="arg-num ${tone}">${idxStr}</span>
         <div class="arg-claim-wrap">
-          ${kindTag ? `<span class="arg-kind-tag">${esc(kindTag)}</span>` : ""}
+          ${kindTag ? `<span class="arg-kind-tag ${tone}">${esc(kindTag)}</span>` : ""}
           <span class="arg-claim">${esc(claim)}</span>
         </div>
         <div class="arg-right">
           ${conf != null ? `<span class="arg-conf">${conf}%</span>` : ""}
-          <span class="arg-toggle-pill">论据 <span class="arg-chevron">▾</span></span>
+          ${CHEVRON_SVG}
         </div>
       </summary>
       <div class="arg-evidence">
-        ${evidence ? `<div class="arg-evidence-text ${tone}">${esc(evidence)}</div>` : ""}
+        ${bodyContent}
         ${
           refs && refs.length
             ? `<div class="arg-evidence-refs">${refs.map((r) => `<span class="ev-tag">${esc(r)}</span>`).join("")}</div>`
@@ -3634,7 +3812,7 @@ function bindToggleAllIn(containerEl) {
       if (!cards.length) return;
       const anyClosed = cards.some((d) => !d.open);
       cards.forEach((d) => { d.open = anyClosed; });
-      btn.textContent = anyClosed ? "收起全部论据" : "展开全部论据";
+      btn.textContent = anyClosed ? "收起全部" : "展开全部";
     });
   });
 }
@@ -3668,16 +3846,20 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
     renderReportPageActions(p);
   }
 
-  const renderSideR1 = (cls, title, data) => {
+  const renderSideR1 = (cls, labelText, data) => {
     const pts = data?.points || [];
     const sources = (data?.web_sources || []).slice(0, 10);
     return `
       <div class="side-box ${cls}">
-        <div style="display:flex; justify-content:space-between; align-items:center;">
-          <strong>${title}</strong>
-          <span class="tag-pill tag-neutral">力度 ${data?.stance_strength ?? "--"}/10</span>
+        <div class="ed-side-head">
+          <div class="ed-side-title">
+            <span class="ed-dot ${cls}"></span>
+            <span>${esc(labelText)}</span>
+            <span class="ed-round-badge">R1</span>
+          </div>
+          <span class="ed-meta-stat">力度 ${data?.stance_strength ?? "--"}/10</span>
         </div>
-        ${data?.core_thesis ? `<div class="side-thesis-banner">${esc(data.core_thesis)}</div>` : ""}
+        ${data?.core_thesis ? `<p class="ed-lead-thesis">${esc(stripDisclaimerNoise(data.core_thesis))}</p>` : ""}
         <div class="claim-list">
           ${pts
             .map((pt, idx) =>
@@ -3695,13 +3877,13 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
         ${
           data?.weak_link || sources.length
             ? `<details class="arg-sub-details">
-                <summary>展开短板自省与引用来源 (${sources.length}) ▾</summary>
-                <div style="margin-top:8px; display:flex; flex-direction:column; gap:8px;">
-                  ${data?.weak_link ? `<div class="muted small"><strong>自省短板：</strong>${esc(data.weak_link)}</div>` : ""}
+                <summary><span>短板自省与溯源 (${sources.length})</span>${CHEVRON_SVG}</summary>
+                <div class="ed-sub-drawer">
+                  ${data?.weak_link ? `<div class="ed-footnote-row"><span class="ed-micro-k">自省短板</span><span>${esc(data.weak_link)}</span></div>` : ""}
                   ${
                     sources.length
                       ? `<div class="arg-evidence-refs">${sources
-                          .map((s) => `<a class="ev-tag" href="${esc(s.url)}" target="_blank">🔗 ${esc((s.title || s.url).slice(0, 22))}</a>`)
+                          .map((s) => `<a class="ev-tag ev-link" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc((s.title || s.url).slice(0, 24))} ↗</a>`)
                           .join("")}</div>`
                       : ""
                   }
@@ -3713,7 +3895,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
     `;
   };
 
-  const renderSideR2 = (cls, title, data) => {
+  const renderSideR2 = (cls, labelText, data) => {
     const items = [
       ...(data?.rebuttals || []).map((r) => ({
         kindTag: "反驳",
@@ -3722,19 +3904,24 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
         refs: r.evidence_refs || [],
       })),
       ...(data?.answers_to_judge || []).map((a) => ({
-        kindTag: "答裁判",
+        kindTag: "答质证",
         claim: a.question || "回应裁判质证",
         evidence: a.answer || "",
-        refs: [],
+        refs: extractInlineEvidenceRefs(a.answer || ""),
       })),
     ];
+    const concessions = (data?.concessions || []).filter(Boolean);
     return `
       <div class="side-box ${cls}">
-        <div style="display:flex; justify-content:space-between; align-items:center;">
-          <strong>${title}</strong>
-          <span class="tag-pill tag-neutral">二轮信心 ${data?.updated_confidence ?? "--"}%</span>
+        <div class="ed-side-head">
+          <div class="ed-side-title">
+            <span class="ed-dot ${cls}"></span>
+            <span>${esc(labelText)}</span>
+            <span class="ed-round-badge">R2</span>
+          </div>
+          <span class="ed-meta-stat">信心 ${data?.updated_confidence ?? "--"}%</span>
         </div>
-        ${data?.closing_statement ? `<div class="side-thesis-banner">${esc(data.closing_statement)}</div>` : ""}
+        ${data?.closing_statement ? `<p class="ed-lead-thesis">${esc(stripDisclaimerNoise(data.closing_statement))}</p>` : ""}
         <div class="claim-list">
           ${items
             .map((it, idx) =>
@@ -3749,17 +3936,43 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
             )
             .join("")}
         </div>
+        ${
+          concessions.length
+            ? `<details class="arg-sub-details">
+                <summary><span>坦承边界与让步 (${concessions.length})</span>${CHEVRON_SVG}</summary>
+                <div class="ed-sub-drawer">
+                  ${concessions.map((c) => `<div class="ed-footnote-row"><span class="ed-micro-k">让步</span><span>${esc(c)}</span></div>`).join("")}
+                </div>
+              </details>`
+            : ""
+        }
       </div>
     `;
   };
 
-  const rationaleClaims = splitRationaleIntoClaims(j2.detailed_rationale);
+  const rationaleClaims = extractVerdictClaims(j2);
   const paScenarios = [
-    { claim: "突破压力位应对", evidence: pa.if_breakout_resistance },
-    { claim: "跌破支撑 / 证伪线风控", evidence: pa.if_break_support },
-    { claim: "缩量震荡处理", evidence: pa.if_sideways },
-    { claim: "风控纪律线", evidence: pa.risk_control_line },
-  ].filter((x) => x.evidence);
+    parsePlaybookScenario("突破压力", pa.if_breakout_resistance),
+    parsePlaybookScenario("跌破支撑", pa.if_break_support),
+    parsePlaybookScenario("区间震荡", pa.if_sideways),
+    parsePlaybookScenario("风控底线", pa.risk_control_line),
+  ].filter(Boolean);
+
+  const posSnap = pa.position_snapshot || {};
+  const snapShares = Number(posSnap.shares || 0);
+  const posQuickChip =
+    snapShares > 0
+      ? `持仓 ${snapShares.toLocaleString("zh-CN")} 股 · 均价 ¥${fmtCost(posSnap.avg_cost)}${
+          posSnap.unrealized_pnl_pct != null ? ` · ${fmtPct(posSnap.unrealized_pnl_pct)}` : ""
+        }`
+      : (pa.position_snapshot ? "当前空仓" : "");
+  const cleanActionSummary = stripDisclaimerNoise(pa.action_summary || "");
+  const cleanPosStatus = stripDisclaimerNoise(pa.position_status || "");
+
+  const scoreChipHtml =
+    j2.bull_score_r2 != null && j2.bear_score_r2 != null
+      ? `<span class="verdict-score-chip">多 ${j2.bull_score_r2} : 空 ${j2.bear_score_r2}</span>`
+      : "";
 
   const disputes = j1.key_disputes || [];
   const fcData = j1.dispute_fact_check || {};
@@ -3789,7 +4002,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
     .filter(([, st]) => st === "failed")
     .map(([k]) => SOURCE_CN_MAP[k] || k);
   const reportDataWarnHtml = failedSources.length
-    ? `<div class="report-data-warn">⚠ 本次推演采集时有 <strong>${failedSources.length} 项</strong>基础数据接口因维护或网络原因暂不可用（${esc(failedSources.join("、"))}），相关维度未计入推演，建议待接口恢复后重跑以获取完整结论。</div>`
+    ? `<div class="report-data-warn">本次推演采集时有 <strong>${failedSources.length} 项</strong>基础数据接口因维护或网络原因暂不可用（${esc(failedSources.join("、"))}），相关维度未计入推演。</div>`
     : "";
 
   const versions = Array.isArray(p.versions) ? p.versions : [];
@@ -3813,19 +4026,28 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
     (p.bear_r2 && ((p.bear_r2.rebuttals || []).length || p.bear_r2.closing_statement))
   );
   const envCit = j1.env_citation_audit || null;
-  const envCitHtml = envCit
-    ? `<div class="muted small" style="margin-top:8px; line-height:1.55;">
-        <strong>Python 环境层证据真值对账：</strong>多方有效编号 ${(envCit.bull_verified_ids || []).length} 项${
-          (envCit.bull_unverified_refs || []).length ? `（未命中：${esc(envCit.bull_unverified_refs.join("、"))}）` : ""
-        } · 空方有效编号 ${(envCit.bear_verified_ids || []).length} 项${
-          (envCit.bear_unverified_refs || []).length ? `（未命中：${esc(envCit.bear_unverified_refs.join("、"))}）` : ""
+  const envCitSummaryHtml = envCit
+    ? `<div class="ed-audit-strip">
+        <span class="ed-micro-k">编号真值核验</span>
+        <span>多方命中 ${(envCit.bull_verified_ids || []).length} 项${
+          (envCit.bull_unverified_refs || []).length ? `（存疑：${esc(envCit.bull_unverified_refs.join("、"))}）` : ""
+        } · 空方命中 ${(envCit.bear_verified_ids || []).length} 项${
+          (envCit.bear_unverified_refs || []).length ? `（存疑：${esc(envCit.bear_unverified_refs.join("、"))}）` : ""
         }${
-          (envCit.ex_rights_cited_ids || []).length
-            ? ` · ⚠ 除权口径核验：${esc(envCit.ex_rights_cited_ids.join("、"))}`
-            : ""
-        }
+          (envCit.ex_rights_cited_ids || []).length ? ` · 含除权折算项 ${esc(envCit.ex_rights_cited_ids.join("、"))}` : ""
+        }</span>
       </div>`
     : "";
+
+  const allEvItems = dp.evidence_items || [];
+  const stockEvItems = allEvItems.filter((ev) => {
+    const idStr = String(ev.id || "");
+    return !idStr.startsWith("M") && !idStr.startsWith("W");
+  });
+  const macroEvItems = allEvItems.filter((ev) => {
+    const idStr = String(ev.id || "");
+    return idStr.startsWith("M") || idStr.startsWith("W");
+  });
 
   bodyEl.innerHTML = `
     ${versionSwitcherHtml}
@@ -3833,36 +4055,56 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
       <button class="sub-tab-btn ${initialTab === "verdict" ? "active" : ""}" data-sub="verdict">终审与持仓预案</button>
       <button class="sub-tab-btn ${initialTab === "rounds" ? "active" : ""}" data-sub="rounds">${hasRound2 ? "两轮辩论实录" : "多空辩论实录"}</button>
       <button class="sub-tab-btn ${initialTab === "track" ? "active" : ""}" data-sub="track">周中追踪 (${checks.length}) & 复盘</button>
-      <button class="sub-tab-btn ${initialTab === "evidence" ? "active" : ""}" data-sub="evidence">${dp.total_source_count || 45}源一手证据 (${(dp.evidence_items || []).length + (dp.r1_web_items || []).length})</button>
+      <button class="sub-tab-btn ${initialTab === "evidence" ? "active" : ""}" data-sub="evidence">${dp.total_source_count || 45}源一手证据 (${allEvItems.length + (dp.r1_web_items || []).length})</button>
       ${runLogs.length ? `<button class="sub-tab-btn ${initialTab === "logs" ? "active" : ""}" data-sub="logs">推演日志 (${runLogs.length})</button>` : ""}
     </div>
 
     <div class="sub-pane ${initialTab === "verdict" ? "active" : ""}" id="rep-sub-verdict">
       ${reportDataWarnHtml}
-      <div class="verdict-banner">
-        <div class="lights-tile ${ratingClass(p.lights_rating)}">
-          <span class="muted small">盲测关灯评级 · v${p.version}</span>
-          <div class="lights-big">${esc(p.lights_rating || "--")}</div>
-          <span class="muted small" style="margin-top:3px;">置信度 ${p.confidence ?? "--"}%</span>
-        </div>
-        <div>
-          <div style="font-size:15px; font-weight:700; line-height:1.5; color:var(--text-primary);">${esc(j2.verdict_summary || j2.revision_reason || "--")}</div>
-          <div class="mini-metrics">
-            <div class="mini-metric"><div class="k">预测方向</div><div class="v">${esc(p.expected_direction || "--")}</div></div>
-            <div class="mini-metric"><div class="k">预期区间</div><div class="v">${fmtPct(p.expected_low_pct)}~${fmtPct(p.expected_high_pct)}</div></div>
-            <div class="mini-metric"><div class="k">支撑位</div><div class="v down">¥${fmtPrice(p.support_price)}</div></div>
-            <div class="mini-metric"><div class="k">压力位</div><div class="v up">¥${fmtPrice(p.resistance_price)}</div></div>
+      <div class="verdict-hero-card">
+        <div class="verdict-banner">
+          <div class="lights-tile ${ratingClass(p.lights_rating)}">
+            <span class="lights-eyebrow">盲测评级 · v${p.version}</span>
+            <div class="lights-big">${esc(p.lights_rating || "--")}</div>
+            <div class="lights-sub-meta">置信度 ${p.confidence ?? "--"}%${scoreChipHtml ? ` · ${scoreChipHtml}` : ""}</div>
+          </div>
+          <div class="verdict-right-col">
+            <div class="verdict-headline">${esc(stripDisclaimerNoise(j2.verdict_summary || j2.revision_reason || "--"))}</div>
+            <div class="mini-metrics">
+              <div class="mini-metric"><div class="k">预测方向</div><div class="v">${esc(p.expected_direction || "--")}</div></div>
+              <div class="mini-metric"><div class="k">预期区间</div><div class="v">${fmtPct(p.expected_low_pct)} ~ ${fmtPct(p.expected_high_pct)}</div></div>
+              <div class="mini-metric"><div class="k">压力位</div><div class="v up">¥${fmtPrice(p.resistance_price)}</div></div>
+              <div class="mini-metric"><div class="k">支撑位</div><div class="v down">¥${fmtPrice(p.support_price)}</div></div>
+            </div>
           </div>
         </div>
+        ${
+          triggers.length
+            ? `<div class="verdict-triggers-strip">
+                <span class="verdict-triggers-k">证伪红线</span>
+                <div class="verdict-triggers-list">
+                  ${triggers
+                    .map(
+                      (t, idx) =>
+                        `<div class="verdict-trigger-item"><span class="vt-idx">${idx + 1}</span><span>${esc(stripDisclaimerNoise(t))}</span></div>`
+                    )
+                    .join("")}
+                </div>
+              </div>`
+            : ""
+        }
       </div>
       ${priorAuditHtml}
 
       ${
         rationaleClaims.length
-          ? `<div class="inner-block" id="verdict-rationale-block">
+          ? `<div class="inner-block ed-panel" id="verdict-rationale-block">
               <div class="claim-section-head">
-                <h4>裁判终审核心论点</h4>
-                <button type="button" class="toggle-all-btn" data-toggle-scope="#verdict-rationale-block">展开全部论据</button>
+                <div class="ed-panel-title-group">
+                  <h4>终审核心论据</h4>
+                  <span class="ed-panel-sub">点击分论点查看详细量化依据</span>
+                </div>
+                <button type="button" class="toggle-all-btn" data-toggle-scope="#verdict-rationale-block">展开全部</button>
               </div>
               <div class="claim-list">
                 ${rationaleClaims
@@ -3871,6 +4113,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
                       index: idx + 1,
                       claim: c.claim,
                       evidence: c.evidence,
+                      refs: c.refs || [],
                       tone: "judge",
                     })
                   )
@@ -3881,38 +4124,25 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
       }
 
       ${
-        triggers.length
-          ? `<div class="inner-block">
-              <div class="claim-section-head"><h4>核心证伪红线</h4></div>
-              <div class="claim-list">
-                ${triggers
-                  .map((t, idx) =>
-                    renderClaimCard({
-                      index: idx + 1,
-                      claim: t,
-                      tone: "risk",
-                    })
-                  )
-                  .join("")}
-              </div>
-            </div>`
-          : ""
-      }
-
-      ${
-        pa.action_summary
-          ? `<div class="inner-block" id="verdict-pa-block" style="border-color: rgba(245,166,35,0.3);">
+        cleanActionSummary
+          ? `<div class="inner-block ed-panel ed-playbook-panel" id="verdict-pa-block">
               <div class="claim-section-head">
-                <h4>持仓应对预案</h4>
-                ${paScenarios.length ? `<button type="button" class="toggle-all-btn" data-toggle-scope="#verdict-pa-block">展开全部论据</button>` : ""}
+                <div class="ed-panel-title-group">
+                  <h4>持仓应对预案</h4>
+                  ${posQuickChip ? `<span class="ed-pos-chip">${esc(posQuickChip)}</span>` : ""}
+                </div>
+                ${paScenarios.length ? `<button type="button" class="toggle-all-btn" data-toggle-scope="#verdict-pa-block">展开全部</button>` : ""}
               </div>
-              ${pa.position_status ? `<div class="muted small" style="margin-bottom:6px;">${esc(pa.position_status)}</div>` : ""}
-              <div style="font-size:14px; font-weight:700; color:var(--amber); margin-bottom:10px; line-height:1.45;">${esc(pa.action_summary)}</div>
+              <div class="ed-playbook-hero">
+                <div class="ed-playbook-conclusion">${esc(cleanActionSummary)}</div>
+                ${cleanPosStatus && cleanPosStatus.length <= 72 ? `<div class="ed-playbook-sub">${esc(cleanPosStatus)}</div>` : ""}
+              </div>
               <div class="claim-list">
                 ${paScenarios
                   .map((sc, idx) =>
                     renderClaimCard({
                       index: idx + 1,
+                      kindTag: sc.kindTag,
                       claim: sc.claim,
                       evidence: sc.evidence,
                       tone: "risk",
@@ -3927,19 +4157,23 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
 
     <div class="sub-pane ${initialTab === "rounds" ? "active" : ""}" id="rep-sub-rounds">
       <div class="rounds-toolbar">
-        <span class="rounds-stage-label">第 1 轮 · 多空独立论点（点击论点展开详细论据）</span>
-        <button type="button" class="toggle-all-btn" data-toggle-scope="#rep-sub-rounds">展开全部论据</button>
+        <span class="rounds-stage-label">第 1 轮 · 多空独立立论</span>
+        <button type="button" class="toggle-all-btn" data-toggle-scope="#rep-sub-rounds">展开全部</button>
       </div>
       <div class="versus-grid">
-        ${renderSideR1("bull", "多方第 1 轮", p.bull_r1)}
-        ${renderSideR1("bear", "空方第 1 轮", p.bear_r1)}
+        ${renderSideR1("bull", "多方立论", p.bull_r1)}
+        ${renderSideR1("bear", "空方风控", p.bear_r1)}
       </div>
 
-      <div class="inner-block" style="margin-top:14px;">
-        <div class="claim-section-head">
-          <h4>裁判一审 · 核心争议焦点</h4>
+      <div class="inner-block ed-panel ed-judge-panel">
+        <div class="ed-side-head">
+          <div class="ed-side-title">
+            <span class="ed-dot judge"></span>
+            <span>裁判一审 · 核心争议与事实核验</span>
+          </div>
+          <span class="ed-meta-stat">${disputes.length} 项争议焦点</span>
         </div>
-        ${j1.preliminary_observation ? `<div class="side-thesis-banner" style="margin-top:0;">${esc(j1.preliminary_observation)}</div>` : ""}
+        ${j1.preliminary_observation ? `<p class="ed-lead-thesis">${esc(j1.preliminary_observation)}</p>` : ""}
         ${
           disputes.length
             ? `<div class="claim-list">
@@ -3948,21 +4182,22 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
                     const topic = d.topic || "核心争议";
                     const fcItem = fcMap[String(topic).trim()] || (fcData.dispute_verifications || [])[idx];
                     const fcTag = fcItem
-                      ? `多:${fcItem.bull_claim_status || "--"} / 空:${fcItem.bear_claim_status || "--"}`
+                      ? `多 ${fcItem.bull_claim_status || "--"} · 空 ${fcItem.bear_claim_status || "--"}`
                       : "";
+                    const structuredRows = [
+                      d.bull_claim ? `<div class="ed-dispute-row"><span class="ed-dispute-k bull">多方</span><span>${esc(d.bull_claim)}</span></div>` : "",
+                      d.bear_claim ? `<div class="ed-dispute-row"><span class="ed-dispute-k bear">空方</span><span>${esc(d.bear_claim)}</span></div>` : "",
+                      fcItem?.verified_facts ? `<div class="ed-dispute-row"><span class="ed-dispute-k judge">核实</span><span>${esc(fcItem.verified_facts)}</span></div>` : "",
+                      d.why_it_matters ? `<div class="ed-dispute-row"><span class="ed-dispute-k">权重</span><span>${esc(d.why_it_matters)}</span></div>` : "",
+                      fcItem?.unverified_gaps ? `<div class="ed-dispute-row"><span class="ed-dispute-k">盲区</span><span>${esc(fcItem.unverified_gaps)}</span></div>` : "",
+                    ]
+                      .filter(Boolean)
+                      .join("");
                     return renderClaimCard({
                       index: idx + 1,
                       claim: topic,
                       kindTag: fcTag,
-                      evidence: [
-                        d.bull_claim ? `多方主张：${d.bull_claim}` : "",
-                        d.bear_claim ? `空方主张：${d.bear_claim}` : "",
-                        d.why_it_matters ? `关键影响：${d.why_it_matters}` : "",
-                        fcItem?.verified_facts ? `中立事实核查：${fcItem.verified_facts}` : "",
-                        fcItem?.unverified_gaps ? `信息缺口：${fcItem.unverified_gaps}` : "",
-                      ]
-                        .filter(Boolean)
-                        .join("\n"),
+                      evidenceHtml: `<div class="ed-dispute-grid">${structuredRows}</div>`,
                       tone: "judge",
                     });
                   })
@@ -3970,36 +4205,44 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
               </div>`
             : ""
         }
-        ${fcData.overall_verification ? `<div class="muted small" style="margin-top:8px;"><strong>中立事实核查摘要：</strong>${esc(fcData.overall_verification)}</div>` : ""}
-        ${envCitHtml}
-        ${j1.evidence_audit ? `<div class="muted small" style="margin-top:6px; line-height:1.55;"><strong>裁判证据审计：</strong>${esc(j1.evidence_audit)}</div>` : ""}
+        ${envCitSummaryHtml}
         <details class="arg-sub-details">
-          <summary>展开裁判质证问题与第 2 轮追加查证 (${(j1.questions_for_bull || []).length + (j1.questions_for_bear || []).length} 问 · ${followupSources.length} 源) ▾</summary>
-          <div class="two-col" style="margin-top:10px;">
-            <div class="mini-metric"><div class="k up">质证多方</div><div class="small" style="margin-top:4px; line-height:1.55;">${(j1.questions_for_bull || []).map((q, i) => `${i + 1}. ${esc(q)}`).join("<br/>") || "--"}</div></div>
-            <div class="mini-metric"><div class="k down">质证空方</div><div class="small" style="margin-top:4px; line-height:1.55;">${(j1.questions_for_bear || []).map((q, i) => `${i + 1}. ${esc(q)}`).join("<br/>") || "--"}</div></div>
+          <summary><span>一审质证必答题与追加追证 (${(j1.questions_for_bull || []).length + (j1.questions_for_bear || []).length} 问${followupSources.length ? ` · ${followupSources.length} 源` : ""})</span>${CHEVRON_SVG}</summary>
+          <div class="ed-sub-drawer">
+            ${fcData.overall_verification ? `<div class="ed-footnote-row"><span class="ed-micro-k">审计总览</span><span>${esc(fcData.overall_verification)}</span></div>` : ""}
+            ${j1.evidence_audit ? `<div class="ed-footnote-row"><span class="ed-micro-k">引证审查</span><span>${esc(j1.evidence_audit)}</span></div>` : ""}
+            <div class="two-col" style="margin-top:6px;">
+              <div class="ed-q-box">
+                <div class="ed-q-head bull">质证多方</div>
+                <div class="ed-q-list">${(j1.questions_for_bull || []).map((q, i) => `<div>${i + 1}. ${esc(q)}</div>`).join("") || "--"}</div>
+              </div>
+              <div class="ed-q-box">
+                <div class="ed-q-head bear">质证空方</div>
+                <div class="ed-q-list">${(j1.questions_for_bear || []).map((q, i) => `<div>${i + 1}. ${esc(q)}</div>`).join("") || "--"}</div>
+              </div>
+            </div>
+            ${
+              followupSources.length
+                ? `<div class="arg-evidence-refs" style="margin-top:8px;">${followupSources
+                    .map((s) => `<a class="ev-tag ev-link" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc((s.title || s.url).slice(0, 26))} ↗</a>`)
+                    .join("")}</div>`
+                : ""
+            }
           </div>
-          ${
-            followupSources.length
-              ? `<div class="arg-evidence-refs" style="margin-top:10px;">${followupSources
-                  .map((s) => `<a class="ev-tag" href="${esc(s.url)}" target="_blank">🔗 ${esc((s.title || s.url).slice(0, 24))}</a>`)
-                  .join("")}</div>`
-              : ""
-          }
         </details>
       </div>
 
       ${
         hasRound2
-          ? `<div class="rounds-toolbar" style="margin-top:16px;">
+          ? `<div class="rounds-toolbar" style="margin-top:18px;">
               <span class="rounds-stage-label">第 2 轮 · 交叉反驳与答裁判质证</span>
             </div>
             <div class="versus-grid">
-              ${renderSideR2("bull", "多方第 2 轮反击", p.bull_r2)}
-              ${renderSideR2("bear", "空方第 2 轮反击", p.bear_r2)}
+              ${renderSideR2("bull", "多方反击", p.bull_r2)}
+              ${renderSideR2("bear", "空方反击", p.bear_r2)}
             </div>`
-          : `<div class="inner-block" style="margin-top:14px;">
-              <div class="muted small" style="line-height:1.6;">⚡ <strong>自适应单轮直裁</strong>：首轮 45 源无损卷宗与增量检索已完整覆盖可查证事实（无未解外部信息盲区），已自动消融无信息增量的二轮复述，由裁判结合环境层证据对账直接终审落槌。</div>
+          : `<div class="inner-block ed-panel" style="margin-top:14px;">
+              <div class="muted small" style="line-height:1.6;">本场为单轮直裁记录（无第 2 轮交锋数据）。</div>
             </div>`
       }
     </div>
@@ -4072,17 +4315,19 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
     </div>
 
     <div class="sub-pane ${initialTab === "evidence" ? "active" : ""}" id="rep-sub-evidence">
-      <div class="inner-block">
+      <div class="inner-block ed-panel">
         <h4>数据源健康度 (${dp.ok_source_count ?? "--"}/${dp.total_source_count ?? "--"})</h4>
         <div>${Object.entries(dp.sources_status || {})
           .map(([k, v]) => `<span class="ev-tag" style="color:${v === "ok" ? "#2eb86b" : "#e24c4b"}">${esc(k)}: ${esc(v)}</span>`)
           .join("")}</div>
       </div>
-      <div class="inner-block">
-        <h4>编号一手证据 (${(dp.evidence_items || []).length})</h4>
-        ${(dp.evidence_items || [])
+      <div class="inner-block ed-panel">
+        <div class="claim-section-head">
+          <h4>个股专属一手证据 (${stockEvItems.length})</h4>
+        </div>
+        ${stockEvItems
           .map(
-            (ev) => `<div style="padding:6px 0; border-bottom:1px solid var(--border-subtle); font-size:12.5px;">
+            (ev) => `<div class="ed-ev-row">
               <span class="ev-tag">${esc(ev.id)}</span> <strong>[${esc(ev.category)}]</strong> ${esc(ev.text)}
             </div>`
           )
@@ -4090,8 +4335,10 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
       </div>
       ${
         (dp.r1_web_items || []).length
-          ? `<div class="inner-block">
-              <h4>第 1 轮联网增量情报底稿 ([G1]~[G${(dp.r1_web_items || []).length}])</h4>
+          ? `<div class="inner-block ed-panel">
+              <div class="claim-section-head">
+                <h4>第 1 轮联网增量情报底稿 ([G1]~[G${(dp.r1_web_items || []).length}])</h4>
+              </div>
               ${(dp.r1_web_items || [])
                 .map((w, idx) => {
                   const gId = `G${idx + 1}`;
@@ -4102,13 +4349,31 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
                     ? `<a href="${esc(w.url)}" target="_blank" rel="noopener noreferrer" style="color:var(--text-primary); text-decoration:underline;"><strong>${esc(w.title || w.url)}</strong></a>`
                     : `<strong>${esc(w.title || "")}</strong>`;
                   const siteTail = w.site ? ` <span class="muted small">(${esc(w.site)})</span>` : "";
-                  return `<div style="padding:6px 0; border-bottom:1px solid var(--border-subtle); font-size:12.5px; line-height:1.55;">
+                  return `<div class="ed-ev-row">
                     <span class="ev-tag">${gId}</span> <span class="muted small">${tier}${dim}${dt}</span> ${titleHtml}${
                       w.snippet ? ` — ${esc(w.snippet)}` : ""
                     }${siteTail}
                   </div>`;
                 })
                 .join("")}
+            </div>`
+          : ""
+      }
+      ${
+        macroEvItems.length
+          ? `<div class="inner-block ed-panel">
+              <details class="arg-sub-details" style="margin-top:0; border-top:none; padding-top:0;">
+                <summary><span>全市场流动性与宏观背景底座 (${macroEvItems.length} 项 · 供裁判校准大盘风格与情绪)</span>${CHEVRON_SVG}</summary>
+                <div style="margin-top:10px;">
+                  ${macroEvItems
+                    .map(
+                      (ev) => `<div class="ed-ev-row">
+                        <span class="ev-tag">${esc(ev.id)}</span> <strong>[${esc(ev.category)}]</strong> ${esc(ev.text)}
+                      </div>`
+                    )
+                    .join("")}
+                </div>
+              </details>
             </div>`
           : ""
       }
@@ -4242,6 +4507,9 @@ async function _completeDebateUIFromPrediction(run, finishedPred) {
 
   await new Promise((r) => setTimeout(r, 750));
   state.activeDebate = null;
+  for (const k of Object.keys(state.activeWeekStackId || {})) {
+    if (k.startsWith(`${run.symbol}::`)) delete state.activeWeekStackId[k];
+  }
   await Promise.all([loadWatchlist(true), loadUsageSummary()]);
   if (state.selectedSymbol === run.symbol) {
     await selectStock(run.symbol, true);
