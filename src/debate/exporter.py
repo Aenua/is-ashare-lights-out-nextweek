@@ -306,6 +306,24 @@ def render_prediction_markdown(prediction: dict[str, Any]) -> tuple[str, str]:
             lines.append(f"- **`[{ev.get('id')}]` [{ev.get('category')}]**{dt} {ev.get('text')} _(来源: {ev.get('source')})_")
         lines.append("")
 
+    r1_web = dp.get("r1_web_items") or []
+    if r1_web:
+        lines.append(f"### 第 1 轮联网增量情报底稿（`[G1]~[G{len(r1_web)}]`，共 {len(r1_web)} 条）")
+        lines.append("")
+        for idx, item in enumerate(r1_web, start=1):
+            tier = f"[{item['source_tier']}] " if item.get("source_tier") else ""
+            dim = f"[{item['dim_label']}] " if item.get("dim_label") else ""
+            dt = f" ({item['date']})" if item.get("date") else ""
+            title = str(item.get("title") or "").strip()
+            snippet = str(item.get("snippet") or "").strip()
+            site = str(item.get("site") or "").strip()
+            url = str(item.get("url") or "").strip()
+            title_md = f"[{title}]({url})" if (title and url) else (title or url)
+            src_tail = f" _(来源: {site})_" if site else ""
+            body_md = f"{title_md} — {snippet}" if (title_md and snippet) else (title_md or snippet)
+            lines.append(f"- **`[G{idx}]` {tier}{dim}**{dt} {body_md}{src_tail}")
+        lines.append("")
+
     # 3. Round 1 Bull & Bear
     lines.append(_sec("第 1 轮：多空独立调研（信息隔离）"))
     lines.append("")

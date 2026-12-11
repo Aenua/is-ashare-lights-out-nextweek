@@ -127,6 +127,21 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
     db = Database(db_path=db_path)
     app.state.db = db
     app.state.enable_live_quotes = enable_live_quotes
+    active_debate_tasks: dict[int, asyncio.Task[None]] = {}
+    app.state.active_debate_tasks = active_debate_tasks
+
+    # Clean up any orphaned RUNNING debate_runs left behind by a prior hard crash or service restart
+    with db.connect() as conn:
+        conn.execute(
+            """
+            UPDATE debate_runs
+            SET status = 'FAILED',
+                error_message = COALESCE(NULLIF(error_message, ''), '服务重启，前序未完成推演已中止'),
+                finished_at = COALESCE(finished_at, ?)
+            WHERE status = 'RUNNING'
+            """,
+            (now_iso(),),
+        )
 
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -946,32 +961,36 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+        client_connected = True
+
         async def on_progress(step: str, message: str, data: dict[str, Any] | None) -> None:
             pct, label = append_debate_run_log(db, run_id, step, message)
-            await queue.put(
-                {
-                    "run_id": run_id,
-                    "step": step,
-                    "label": label,
-                    "pct": pct,
-                    "ts": now_iso(),
-                    "message": message,
-                    "data": data,
-                }
-            )
+            if client_connected:
+                await queue.put(
+                    {
+                        "run_id": run_id,
+                        "step": step,
+                        "label": label,
+                        "pct": pct,
+                        "ts": now_iso(),
+                        "message": message,
+                        "data": data,
+                    }
+                )
 
         async def worker() -> None:
-            await queue.put(
-                {
-                    "run_id": run_id,
-                    "step": "run_started",
-                    "label": "启动推演",
-                    "pct": 4,
-                    "ts": now_iso(),
-                    "message": f"推演任务 #{run_id} 已建立并开始记录完整过程日志...",
-                    "data": {"run_id": run_id},
-                }
-            )
+            if client_connected:
+                await queue.put(
+                    {
+                        "run_id": run_id,
+                        "step": "run_started",
+                        "label": "启动推演",
+                        "pct": 4,
+                        "ts": now_iso(),
+                        "message": f"推演任务 #{run_id} 已建立并开始记录完整过程日志...",
+                        "data": {"run_id": run_id},
+                    }
+                )
             try:
                 record = await run_weekly_debate(
                     db=db,
@@ -986,6 +1005,14 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
                     status="COMPLETED",
                     prediction_id=int(record["id"]) if isinstance(record, dict) and record.get("id") else None,
                 )
+            except asyncio.CancelledError:
+                finish_debate_run(
+                    db,
+                    run_id,
+                    status="FAILED",
+                    error_message="CancelledError: 后台推演任务被系统取消",
+                )
+                raise
             except Exception as exc:
                 import traceback
                 from src.config import DATA_DIR
@@ -1007,36 +1034,44 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
                         fp.write(tb_str)
                 except Exception:
                     pass
-                await queue.put(
-                    {
-                        "run_id": run_id,
-                        "step": "error",
-                        "label": "推演中断",
-                        "pct": None,
-                        "ts": now_iso(),
-                        "message": err_msg,
-                        "data": {"run_id": run_id, "traceback": tb_str[-1500:]},
-                    }
-                )
+                if client_connected:
+                    await queue.put(
+                        {
+                            "run_id": run_id,
+                            "step": "error",
+                            "label": "推演中断",
+                            "pct": None,
+                            "ts": now_iso(),
+                            "message": err_msg,
+                            "data": {"run_id": run_id, "traceback": tb_str[-1500:]},
+                        }
+                    )
             finally:
-                await queue.put(None)
+                active_debate_tasks.pop(run_id, None)
+                if client_connected:
+                    await queue.put(None)
 
         task = asyncio.create_task(worker())
+        active_debate_tasks[run_id] = task
 
         async def event_generator() -> AsyncIterator[str]:
+            nonlocal client_connected
             try:
                 while True:
                     try:
                         event = await asyncio.wait_for(queue.get(), timeout=8.0)
                     except asyncio.TimeoutError:
+                        if task.done() and queue.empty():
+                            break
                         yield ": keepalive\n\n"
                         continue
                     if event is None:
                         break
                     yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
             finally:
-                if not task.done():
-                    task.cancel()
+                # Detach SSE stream WITHOUT cancelling `task`: mobile screen lock / tab refresh
+                # must allow the debate to finish in the background and archive cleanly to SQLite!
+                client_connected = False
 
         return StreamingResponse(
             event_generator(),
@@ -1119,9 +1154,54 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
     @app.delete("/api/predictions/{prediction_id}")
     def api_delete_prediction(prediction_id: int) -> dict[str, Any]:
         with db.connect() as conn:
-            cur = conn.execute("DELETE FROM predictions WHERE id = ?", (prediction_id,))
-            if cur.rowcount == 0:
+            row = conn.execute(
+                "SELECT id, parent_id FROM predictions WHERE id = ?",
+                (prediction_id,),
+            ).fetchone()
+            if not row:
                 raise HTTPException(status_code=404, detail="推演记录不存在")
+
+            # 1. Cascade delete derived memories & weekly reviews attached to this prediction
+            rv_ids = [
+                int(r["id"])
+                for r in conn.execute(
+                    "SELECT id FROM weekly_reviews WHERE prediction_id = ?",
+                    (prediction_id,),
+                ).fetchall()
+            ]
+            if rv_ids:
+                ph = ",".join("?" for _ in rv_ids)
+                conn.execute(f"DELETE FROM stock_memories WHERE source_review_id IN ({ph})", rv_ids)
+                conn.execute(f"DELETE FROM weekly_reviews WHERE id IN ({ph})", rv_ids)
+
+            # 2. Cascade delete midweek checks & unlink revised_prediction_id / debate_runs references
+            conn.execute("DELETE FROM midweek_checks WHERE prediction_id = ?", (prediction_id,))
+            conn.execute(
+                "UPDATE midweek_checks SET revised_prediction_id = NULL WHERE revised_prediction_id = ?",
+                (prediction_id,),
+            )
+            conn.execute(
+                "UPDATE debate_runs SET prediction_id = NULL WHERE prediction_id = ?",
+                (prediction_id,),
+            )
+
+            # 3. Re-parent any child versions if this was the root (v1) of a natural-week chain
+            children = conn.execute(
+                "SELECT id FROM predictions WHERE parent_id = ? ORDER BY version ASC, id ASC",
+                (prediction_id,),
+            ).fetchall()
+            if children:
+                new_root_id = int(children[0]["id"])
+                conn.execute("UPDATE predictions SET parent_id = NULL WHERE id = ?", (new_root_id,))
+                if len(children) > 1:
+                    rest_ids = [int(c["id"]) for c in children[1:]]
+                    r_ph = ",".join("?" for _ in rest_ids)
+                    conn.execute(
+                        f"UPDATE predictions SET parent_id = ? WHERE id IN ({r_ph})",
+                        [new_root_id, *rest_ids],
+                    )
+
+            conn.execute("DELETE FROM predictions WHERE id = ?", (prediction_id,))
         return {"status": "ok", "deleted_id": prediction_id}
 
     # ---------- Mid-Week Tracking & Weekend Review (Stage 4) ----------

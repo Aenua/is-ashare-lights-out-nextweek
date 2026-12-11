@@ -40,14 +40,6 @@ WEEKLY_REVIEW_SYSTEM = """你是【A股投研复盘教练】。
 
 def evaluate_objective_hit(pred: dict[str, Any], actual_pct: float) -> tuple[int, int]:
     """Deterministically evaluate direction_hit (0/1) and range_hit (0/1)."""
-    direction = str(pred.get("expected_direction") or "SIDEWAYS").upper()
-    if direction == "UP":
-        direction_hit = 1 if actual_pct > 0.3 else 0
-    elif direction == "DOWN":
-        direction_hit = 1 if actual_pct < -0.3 else 0
-    else:
-        direction_hit = 1 if abs(actual_pct) <= 2.5 else 0
-
     low = pred.get("expected_low_pct")
     high = pred.get("expected_high_pct")
     if low is not None and high is not None:
@@ -55,6 +47,15 @@ def evaluate_objective_hit(pred: dict[str, Any], actual_pct: float) -> tuple[int
         range_hit = 1 if lo <= actual_pct <= hi else 0
     else:
         range_hit = 0
+
+    direction = str(pred.get("expected_direction") or "SIDEWAYS").upper()
+    if direction == "UP":
+        direction_hit = 1 if actual_pct > 0.3 else 0
+    elif direction == "DOWN":
+        direction_hit = 1 if actual_pct < -0.3 else 0
+    else:
+        # SIDEWAYS hits if return stays within ±2.5% OR lands inside the Judge's own calibrated sideways band
+        direction_hit = 1 if (abs(actual_pct) <= 2.5 or range_hit == 1) else 0
     return direction_hit, range_hit
 
 

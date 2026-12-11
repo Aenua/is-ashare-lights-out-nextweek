@@ -1542,6 +1542,126 @@ def test_environmental_verifiers_and_adaptive_round2_ablation() -> None:
     assert len(fixed.get("env_guardrail_notes") or []) >= 3
 
 
+def test_zombie_run_sweep_r1_web_archive_sideways_hit_and_delete_cascade(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    from src.app.server import create_app
+    from src.debate.engine import create_debate_run
+    from src.debate.exporter import render_prediction_markdown
+    from src.tracking.review import evaluate_objective_hit
+
+    db_file = tmp_path / "cascade.db"
+    db = Database(db_path=db_file)
+    with db.connect() as conn:
+        conn.execute(
+            "INSERT INTO watchlist (symbol, name, market, created_at, updated_at) VALUES ('688522', '纳睿雷达', 'sh', '2026-12-08', '2026-12-08')"
+        )
+    orphan_run_id = create_debate_run(db, "688522")
+
+    # 1) Startup sweep marks orphaned RUNNING debate_runs as FAILED cleanly
+    app = create_app(db_path=db_file, enable_live_quotes=False)
+    client = TestClient(app)
+    r_run = client.get(f"/api/debate/runs/{orphan_run_id}").json()["run"]
+    assert r_run["status"] == "FAILED"
+    assert "服务重启" in (r_run["error_message"] or "")
+
+    # 2) Paradox-free SIDEWAYS direction hit when actual_pct lands inside calibrated sideways band
+    sideways_pred = {"expected_direction": "SIDEWAYS", "expected_low_pct": -4.3, "expected_high_pct": 2.2}
+    assert evaluate_objective_hit(sideways_pred, -2.8) == (1, 1)
+    assert evaluate_objective_hit(sideways_pred, -6.0) == (0, 0)
+
+    # 3) r1_web_items archived & rendered in Markdown export
+    class SimpleBocha(BochaSearchClient):
+        def __init__(self) -> None:
+            super().__init__("mock-key")
+
+        async def search(self, query: str, count: int = 5, freshness: str = "oneMonth") -> list[dict[str, str]]:
+            return [{"title": "贵州茅台渠道批价稳中有升", "snippet": "贵州茅台终端库存保持良性", "url": "https://fin.example.com/1", "date": "2026-12-06", "site": "证券时报"}]
+
+    mock_gm = MockGemini()
+    mock_ds = MockDeepSeek()
+    mock_bocha = SimpleBocha()
+    v1 = asyncio.run(
+        run_weekly_debate(
+            db=db,
+            symbol="688522",
+            week_label="2026-W50",
+            gemini_client=mock_gm,
+            deepseek_client=mock_ds,
+            bocha_client=mock_bocha,
+            preloaded_packet=_mock_packet(),
+        )
+    )
+    assert len(v1["data_packet"].get("r1_web_items") or []) > 0
+    _, md_text = render_prediction_markdown(v1)
+    assert "第 1 轮联网增量情报底稿" in md_text
+    assert "`[G1]`" in md_text
+
+    # 4) Cascade delete cleans up midweek_checks, weekly_reviews, stock_memories & re-parents v2/v3
+    v2 = asyncio.run(
+        run_weekly_debate(
+            db=db,
+            symbol="688522",
+            week_label="2026-W50",
+            gemini_client=mock_gm,
+            deepseek_client=mock_ds,
+            bocha_client=mock_bocha,
+            preloaded_packet=_mock_packet(),
+        )
+    )
+    v3 = asyncio.run(
+        run_weekly_debate(
+            db=db,
+            symbol="688522",
+            week_label="2026-W50",
+            gemini_client=mock_gm,
+            deepseek_client=mock_ds,
+            bocha_client=mock_bocha,
+            preloaded_packet=_mock_packet(),
+        )
+    )
+    assert v2["parent_id"] == v1["id"] and v3["parent_id"] == v1["id"]
+
+    asyncio.run(
+        run_midweek_light_check(
+            db=db,
+            prediction_id=v1["id"],
+            deepseek_client=mock_ds,
+            live_quote_override={"price": 1490.0, "change_pct": -1.5},
+            skip_external_fetch=True,
+        )
+    )
+    with db.connect() as conn:
+        cur_rv = conn.execute(
+            """
+            INSERT INTO weekly_reviews (
+                prediction_id, symbol, week_label, actual_open, actual_close, actual_high, actual_low,
+                actual_pct, direction_hit, range_hit, bull_score, bear_score, judge_score,
+                review_markdown, lessons_json, created_at
+            ) VALUES (?, '688522', '2026-W50', 15.0, 15.2, 15.5, 14.8, 1.3, 1, 1, 80, 75, 82, 'ok', '[]', '2026-12-12')
+            """,
+            (v1["id"],),
+        )
+        rv_id = int(cur_rv.lastrowid)
+        conn.execute(
+            "INSERT INTO stock_memories (symbol, source_review_id, lesson, category, active, created_at) VALUES ('688522', ?, '教训1', '风险控制', 1, '2026-12-12')",
+            (rv_id,),
+        )
+
+    del_res = client.delete(f"/api/predictions/{v1['id']}")
+    assert del_res.status_code == 200
+
+    with db.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM midweek_checks WHERE prediction_id = ?", (v1["id"],)).fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM weekly_reviews WHERE prediction_id = ?", (v1["id"],)).fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM stock_memories WHERE source_review_id = ?", (rv_id,)).fetchone()[0] == 0
+        v2_row = conn.execute("SELECT parent_id FROM predictions WHERE id = ?", (v2["id"],)).fetchone()
+        v3_row = conn.execute("SELECT parent_id FROM predictions WHERE id = ?", (v3["id"],)).fetchone()
+        assert v2_row["parent_id"] is None
+        assert v3_row["parent_id"] == v2["id"]
+
+
+
 
 
 

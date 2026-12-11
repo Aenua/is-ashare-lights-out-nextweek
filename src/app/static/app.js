@@ -178,12 +178,30 @@ function _syncDesktopWindowChrome() {
 _syncDesktopWindowChrome();
 window.addEventListener("pywebviewready", _syncDesktopWindowChrome);
 
+let _redirectingWebAuth = false;
+function _handleWebAuthExpired(status) {
+  if ((status === 401 || status === 403) && !document.documentElement.classList.contains("is-desktop-client")) {
+    if (!_redirectingWebAuth) {
+      _redirectingWebAuth = true;
+      showToast("门禁会话已过期，正在返回验证页...");
+      setTimeout(() => {
+        window.location.href = "/";
+      }, 650);
+    }
+    return true;
+  }
+  return false;
+}
+
 async function api(url, options = {}) {
   const res = await fetch(apiUrl(url), {
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
     ...options,
   });
+  if (_handleWebAuthExpired(res.status)) {
+    throw new Error("门禁会话已过期，请重新验证");
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.detail || `请求失败 (${res.status})`);
   return data;
@@ -883,13 +901,18 @@ window.selectStock = async function (symbol) {
   ])
     .then(([predList, sb, runsRes]) => {
       const predictions = predList.items || [];
-      const failedRuns = (runsRes?.items || []).filter((r) => r.status === "FAILED");
+      const allRuns = runsRes?.items || [];
+      const failedRuns = allRuns.filter((r) => r.status === "FAILED");
+      const runningRun = allRuns.find((r) => r.status === "RUNNING");
       state.localStockCache[symbol] = { predictions, failedRuns, scoreboard: sb };
       if (state.selectedSymbol !== symbol) return;
       state.stockPredictions = predictions;
       state.stockFailedRuns = failedRuns;
       state.stockScoreboard = sb;
       state.currentPrediction = predictions[0] || null;
+      if (runningRun && !state.debateRunning) {
+        _attachToRunningDebateFromServer(runningRun, item?.name || symbol);
+      }
       renderStockPredictionsUI();
       renderStockScoreboard(sb);
       klineChart.setPrediction(state.currentPrediction);
@@ -3417,6 +3440,9 @@ window.retryFromLiveView = function () {
 
 async function _downloadMarkdownFromEndpoint(url, fallbackFilename) {
   const res = await fetch(apiUrl(url), { credentials: "same-origin" });
+  if (_handleWebAuthExpired(res.status)) {
+    throw new Error("门禁会话已过期，请重新验证");
+  }
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
     throw new Error(errText || `导出失败 (${res.status})`);
@@ -3807,7 +3833,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
       <button class="sub-tab-btn ${initialTab === "verdict" ? "active" : ""}" data-sub="verdict">终审与持仓预案</button>
       <button class="sub-tab-btn ${initialTab === "rounds" ? "active" : ""}" data-sub="rounds">${hasRound2 ? "两轮辩论实录" : "多空辩论实录"}</button>
       <button class="sub-tab-btn ${initialTab === "track" ? "active" : ""}" data-sub="track">周中追踪 (${checks.length}) & 复盘</button>
-      <button class="sub-tab-btn ${initialTab === "evidence" ? "active" : ""}" data-sub="evidence">${dp.total_source_count || 45}源一手证据 (${(dp.evidence_items || []).length})</button>
+      <button class="sub-tab-btn ${initialTab === "evidence" ? "active" : ""}" data-sub="evidence">${dp.total_source_count || 45}源一手证据 (${(dp.evidence_items || []).length + (dp.r1_web_items || []).length})</button>
       ${runLogs.length ? `<button class="sub-tab-btn ${initialTab === "logs" ? "active" : ""}" data-sub="logs">推演日志 (${runLogs.length})</button>` : ""}
     </div>
 
@@ -4053,7 +4079,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
           .join("")}</div>
       </div>
       <div class="inner-block">
-        <h4>编号一手证据</h4>
+        <h4>编号一手证据 (${(dp.evidence_items || []).length})</h4>
         ${(dp.evidence_items || [])
           .map(
             (ev) => `<div style="padding:6px 0; border-bottom:1px solid var(--border-subtle); font-size:12.5px;">
@@ -4062,6 +4088,30 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
           )
           .join("")}
       </div>
+      ${
+        (dp.r1_web_items || []).length
+          ? `<div class="inner-block">
+              <h4>第 1 轮联网增量情报底稿 ([G1]~[G${(dp.r1_web_items || []).length}])</h4>
+              ${(dp.r1_web_items || [])
+                .map((w, idx) => {
+                  const gId = `G${idx + 1}`;
+                  const tier = w.source_tier ? `[${esc(w.source_tier)}] ` : "";
+                  const dim = w.dim_label ? `[${esc(w.dim_label)}] ` : "";
+                  const dt = w.date ? ` (${esc(w.date)})` : "";
+                  const titleHtml = w.url
+                    ? `<a href="${esc(w.url)}" target="_blank" rel="noopener noreferrer" style="color:var(--text-primary); text-decoration:underline;"><strong>${esc(w.title || w.url)}</strong></a>`
+                    : `<strong>${esc(w.title || "")}</strong>`;
+                  const siteTail = w.site ? ` <span class="muted small">(${esc(w.site)})</span>` : "";
+                  return `<div style="padding:6px 0; border-bottom:1px solid var(--border-subtle); font-size:12.5px; line-height:1.55;">
+                    <span class="ev-tag">${gId}</span> <span class="muted small">${tier}${dim}${dt}</span> ${titleHtml}${
+                      w.snippet ? ` — ${esc(w.snippet)}` : ""
+                    }${siteTail}
+                  </div>`;
+                })
+                .join("")}
+            </div>`
+          : ""
+      }
     </div>
 
     ${
@@ -4169,6 +4219,137 @@ async function checkDataHealthBeforeDebate() {
   }
 }
 
+let _pollingRunId = null;
+
+async function _completeDebateUIFromPrediction(run, finishedPred) {
+  stopDebateTicker();
+  const dir = String(finishedPred?.expected_direction || "").toUpperCase();
+  const toneByRating = ratingClass(finishedPred?.lights_rating);
+  const doneTone =
+    toneByRating !== "neutral" ? toneByRating : dir === "UP" ? "bullish" : dir === "DOWN" ? "bearish" : "neutral";
+  run.status = "COMPLETED";
+  run.doneTone = doneTone;
+  run.pct = 100;
+  run.displayPct = 100;
+  run.label = finishedPred?.lights_rating || "推演完成";
+  updateActiveDebateCardInPlace();
+  const wasViewingLive = state.viewingLiveDebate === "active";
+  if (wasViewingLive) renderLiveDebateView(run, true);
+  if (finishedPred && state.selectedSymbol === run.symbol) {
+    state.currentPrediction = finishedPred;
+  }
+  showToast("本周推演完成并已存档！");
+
+  await new Promise((r) => setTimeout(r, 750));
+  state.activeDebate = null;
+  await Promise.all([loadWatchlist(true), loadUsageSummary()]);
+  if (state.selectedSymbol === run.symbol) {
+    await selectStock(run.symbol, true);
+  }
+  if (wasViewingLive && finishedPred?.id) {
+    openPredictionReport(finishedPred.id, "verdict");
+  }
+}
+
+async function _pollRunningDebateUntilDone(runId) {
+  if (!runId || _pollingRunId === runId) return;
+  _pollingRunId = runId;
+  try {
+    while (state.activeDebate && state.activeDebate.runId === runId) {
+      await new Promise((r) => setTimeout(r, 2500));
+      let res;
+      try {
+        res = await api(`/api/debate/runs/${runId}`);
+      } catch (_) {
+        continue;
+      }
+      const remote = res?.run;
+      const run = state.activeDebate;
+      if (!remote || !run || run.runId !== runId) break;
+
+      const rPct = Number(remote.progress_pct || 0);
+      if (rPct > 0) {
+        run.pct = Math.max(run.pct, rPct);
+        run.displayPct = Math.max(run.displayPct, rPct);
+      }
+      if (remote.current_step) run.step = remote.current_step;
+      if (Array.isArray(remote.logs) && remote.logs.length) {
+        const lastLog = remote.logs[remote.logs.length - 1];
+        if (lastLog?.label) run.label = lastLog.label;
+        run.logs = remote.logs.map((lg) => ({
+          ts: String(lg.ts || "").replace("T", " ").slice(11, 19) || lg.ts || "",
+          step: lg.step || "",
+          label: lg.label || "",
+          pct: lg.pct ?? run.pct,
+          message: lg.message || "",
+        }));
+      }
+
+      if (remote.status === "COMPLETED") {
+        let finishedPred = null;
+        if (remote.prediction_id) {
+          const pd = await api(`/api/predictions/${remote.prediction_id}`).catch(() => null);
+          finishedPred = pd?.prediction || null;
+        }
+        await _completeDebateUIFromPrediction(run, finishedPred);
+        break;
+      }
+      if (remote.status === "FAILED") {
+        stopDebateTicker();
+        run.status = "FAILED";
+        run.label = "推演中断";
+        run.errorMessage = remote.error_message || "后台推演中断";
+        run.errorTraceback = remote.error_traceback || "";
+        updateActiveDebateCardInPlace();
+        if (state.viewingLiveDebate === "active") renderLiveDebateView(run, true);
+        showToast("推演中断，点击红色卡片查看详细日志");
+        break;
+      }
+      updateActiveDebateCardInPlace();
+      if (state.viewingLiveDebate === "active") renderLiveDebateView(run, true);
+    }
+  } finally {
+    if (_pollingRunId === runId) _pollingRunId = null;
+    state.debateRunning = false;
+    stopDebateTicker();
+    const cardEl = document.getElementById("pred-launch-card");
+    if (cardEl) cardEl.classList.remove("running");
+  }
+}
+
+function _attachToRunningDebateFromServer(remote, stockName) {
+  if (!remote || state.debateRunning) return;
+  const pct = Math.max(5, Number(remote.progress_pct || 5));
+  const logs = Array.isArray(remote.logs)
+    ? remote.logs.map((lg) => ({
+        ts: String(lg.ts || "").replace("T", " ").slice(11, 19) || lg.ts || "",
+        step: lg.step || "",
+        label: lg.label || "",
+        pct: lg.pct ?? pct,
+        message: lg.message || "",
+      }))
+    : [];
+  const lastLabel = (logs[logs.length - 1] && logs[logs.length - 1].label) || "后台推演中";
+  state.debateRunning = true;
+  state.activeDebate = {
+    symbol: remote.symbol,
+    stockName: remote.stock_name || stockName || remote.symbol,
+    runId: remote.id,
+    status: "RUNNING",
+    step: remote.current_step || "round1_research",
+    label: lastLabel,
+    pct,
+    displayPct: pct,
+    startedAtMs: Date.now(),
+    logs,
+    intermediate: {},
+    errorMessage: "",
+    errorTraceback: "",
+  };
+  startDebateTicker();
+  void _pollRunningDebateUntilDone(remote.id);
+}
+
 async function startDebateForSelected() {
   if (state.debateRunning || _checkingDataHealth || !state.selectedSymbol) return;
   const symbol = state.selectedSymbol;
@@ -4273,6 +4454,7 @@ async function startDebateForSelected() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ symbol, custom_focus: customFocus }),
     });
+    if (_handleWebAuthExpired(res.status)) return;
     if (!res.ok) throw new Error(`启动失败 (${res.status})`);
 
     const reader = res.body.getReader();
@@ -4366,6 +4548,11 @@ async function startDebateForSelected() {
       }
     }
     if (!sawTerminal && state.activeDebate && state.activeDebate.status === "RUNNING") {
+      if (state.activeDebate.runId) {
+        // SSE disconnected (e.g. mobile screen locked or network switch), but backend continues running!
+        await _pollRunningDebateUntilDone(state.activeDebate.runId);
+        return;
+      }
       stopDebateTicker();
       const msg = "推演流连接意外断开，可点击卡片查看已记录步骤。";
       state.activeDebate.status = "FAILED";
@@ -4385,6 +4572,11 @@ async function startDebateForSelected() {
       showToast(msg);
     }
   } catch (err) {
+    if (state.activeDebate && state.activeDebate.status === "RUNNING" && state.activeDebate.runId) {
+      // Mid-stream network suspension after run started -> seamlessly switch to background polling!
+      await _pollRunningDebateUntilDone(state.activeDebate.runId);
+      return;
+    }
     stopDebateTicker();
     if (state.activeDebate) {
       state.activeDebate.status = "FAILED";

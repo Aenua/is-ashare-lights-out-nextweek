@@ -1392,6 +1392,7 @@ async def run_weekly_debate(
         "ok_source_count": packet.get("ok_source_count"),
         "total_source_count": packet.get("total_source_count"),
         "evidence_items": packet.get("evidence_items"),
+        "r1_web_items": all_r1_web,
         "fact_sheet": fact_sheet,
     }
 
