@@ -15,7 +15,8 @@ const state = {
   prewarmTimer: null,
   usageSummary: null,
   costScope: "latest", // "latest" | "total"
-  currentPrediction: null,
+  chartPrediction: null, // strictly latest/current week prediction for K-line & intraday S/R lines
+  currentPrediction: null, // currently opened prediction report in #prediction-report-view
   stockPredictions: [],
   stockFailedRuns: [],
   activeDebate: null,
@@ -889,12 +890,14 @@ window.selectStock = async function (symbol) {
     state.stockPredictions = cachedLocal.predictions;
     state.stockFailedRuns = cachedLocal.failedRuns;
     state.stockScoreboard = cachedLocal.scoreboard;
-    state.currentPrediction = state.stockPredictions[0] || null;
+    state.chartPrediction = state.stockPredictions[0] || null;
+    state.currentPrediction = state.chartPrediction;
     renderStockPredictionsUI();
     renderStockScoreboard(cachedLocal.scoreboard);
   } else {
     state.stockPredictions = [];
     state.stockFailedRuns = [];
+    state.chartPrediction = null;
     state.currentPrediction = null;
   }
 
@@ -917,13 +920,14 @@ window.selectStock = async function (symbol) {
       state.stockPredictions = predictions;
       state.stockFailedRuns = failedRuns;
       state.stockScoreboard = sb;
-      state.currentPrediction = predictions[0] || null;
+      state.chartPrediction = predictions[0] || null;
+      state.currentPrediction = state.chartPrediction;
       if (runningRun && !state.debateRunning) {
         _attachToRunningDebateFromServer(runningRun, item?.name || symbol);
       }
       renderStockPredictionsUI();
       renderStockScoreboard(sb);
-      klineChart.setPrediction(state.currentPrediction);
+      klineChart.setPrediction(state.chartPrediction);
     })
     .catch((err) => {
       if (state.selectedSymbol === symbol) showToast("加载推演记录失败：" + err.message);
@@ -944,7 +948,7 @@ window.selectStock = async function (symbol) {
         dates1m: chartRes?.dates_1m || [],
         preClose: chartRes?.pre_close ?? ovNow?.quote?.prev_close ?? item.quote?.prev_close,
         asOf: chartRes?.as_of,
-        prediction: state.currentPrediction,
+        prediction: state.chartPrediction,
       });
     } else {
       const barsToUse = (chartRes && chartRes.bars && chartRes.bars.length) ? chartRes.bars : (ovNow?.bars || []);
@@ -953,7 +957,7 @@ window.selectStock = async function (symbol) {
         period: state.chartPeriod,
         adjust: state.chartAdjust,
         asOf: chartRes?.as_of || ovNow?.as_of,
-        prediction: state.currentPrediction,
+        prediction: state.chartPrediction,
         stockName: ovNow?.name || item.name || symbol,
       });
     }
@@ -3561,8 +3565,10 @@ window.selectWeekStackVersion = function (wkKey, predId) {
   const dossiers = _buildWeekDossiers(sym);
   const g = dossiers.find((d) => d.wkKey === wkKey);
   const target = g?.items.find((x) => Number(x.id) === Number(predId));
-  if (target) {
-    state.currentPrediction = target;
+  // Only update chart Support/Resistance lines when switching versions of the CURRENT (latest) week!
+  const isCurrentWeek = dossiers.length > 0 && dossiers[0].wkKey === wkKey;
+  if (target && isCurrentWeek) {
+    state.chartPrediction = target;
     klineChart.setPrediction(target);
   }
   if (!g) {
@@ -3731,12 +3737,16 @@ function saveDetailScrollIfVisible() {
 
 function closePredictionReportView({ fromPopState = false } = {}) {
   state.viewingLiveDebate = null;
+  const canvas = document.querySelector(".detail-canvas");
+  if (canvas && canvas._edScrollSpy) {
+    canvas.removeEventListener("scroll", canvas._edScrollSpy);
+    canvas._edScrollSpy = null;
+  }
   const reportView = document.getElementById("prediction-report-view");
   const detailView = document.getElementById("stock-detail-content");
   if (reportView) reportView.style.display = "none";
   if (detailView && state.selectedSymbol) detailView.style.display = "block";
   const targetScroll = state.detailScrollTop || 0;
-  const canvas = document.querySelector(".detail-canvas");
   if (canvas) {
     canvas.scrollTop = targetScroll;
     requestAnimationFrame(() => {
@@ -4042,14 +4052,17 @@ window.deletePrediction = async function (predId, fromReportView = false) {
     if (state.stockPredictions.length) {
       try {
         const detail = await api(`/api/predictions/${state.stockPredictions[0].id}`);
+        state.chartPrediction = detail.prediction;
         state.currentPrediction = detail.prediction;
       } catch (_) {
-        state.currentPrediction = null;
+        state.chartPrediction = state.stockPredictions[0] || null;
+        state.currentPrediction = state.chartPrediction;
       }
     } else {
+      state.chartPrediction = null;
       state.currentPrediction = null;
     }
-    klineChart.setPrediction(state.currentPrediction);
+    klineChart.setPrediction(state.chartPrediction);
     renderStockPredictionsUI();
     await loadUsageSummary();
     if (state.selectedSymbol) {
@@ -4303,13 +4316,15 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
       : `${p.stock_name || p.symbol} (${p.symbol}) · 17 源一手数据预览`;
   }
   if (metaEl) {
-    metaEl.textContent = p.created_at ? `生成时间 ${String(p.created_at).replace("T", " ").slice(0, 16)}` : "实时拉取（0 Token 消耗）";
+    metaEl.textContent = p.created_at
+      ? `ARCHIVE // ${String(p.created_at).replace("T", " ").slice(0, 16)}`
+      : "LIVE PREVIEW // 0 TOKEN";
   }
   if (actionsEl) {
     renderReportPageActions(p);
   }
 
-  const renderSideR1 = (cls, labelText, data) => {
+  const renderSideR1 = (cls, labelText, enRole, data) => {
     const pts = data?.points || [];
     const sources = (data?.web_sources || []).slice(0, 10);
     return `
@@ -4318,12 +4333,12 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
           <div class="ed-side-title">
             <span class="ed-dot ${cls}"></span>
             <span>${esc(labelText)}</span>
-            <span class="ed-round-badge">R1</span>
+            <span class="ed-round-badge">${esc(enRole)}</span>
           </div>
-          <span class="ed-meta-stat">力度 ${data?.stance_strength ?? "--"}/10</span>
+          <span class="ed-meta-stat">STANCE ${data?.stance_strength ?? "--"}/10</span>
         </div>
-        ${data?.core_thesis ? `<p class="ed-lead-thesis">${esc(stripDisclaimerNoise(data.core_thesis))}</p>` : ""}
-        <div class="claim-list">
+        ${data?.core_thesis ? `<blockquote class="ed-pull-quote ${cls}">${esc(stripDisclaimerNoise(data.core_thesis))}</blockquote>` : ""}
+        <div class="ed-hairline-claims">
           ${pts
             .map((pt, idx) =>
               renderClaimCard({
@@ -4358,7 +4373,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
     `;
   };
 
-  const renderSideR2 = (cls, labelText, data) => {
+  const renderSideR2 = (cls, labelText, enRole, data) => {
     const items = [
       ...(data?.rebuttals || []).map((r) => ({
         kindTag: "反驳",
@@ -4380,12 +4395,12 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
           <div class="ed-side-title">
             <span class="ed-dot ${cls}"></span>
             <span>${esc(labelText)}</span>
-            <span class="ed-round-badge">R2</span>
+            <span class="ed-round-badge">${esc(enRole)}</span>
           </div>
-          <span class="ed-meta-stat">信心 ${data?.updated_confidence ?? "--"}%</span>
+          <span class="ed-meta-stat">CONF ${data?.updated_confidence ?? "--"}%</span>
         </div>
-        ${data?.closing_statement ? `<p class="ed-lead-thesis">${esc(stripDisclaimerNoise(data.closing_statement))}</p>` : ""}
-        <div class="claim-list">
+        ${data?.closing_statement ? `<blockquote class="ed-pull-quote ${cls}">${esc(stripDisclaimerNoise(data.closing_statement))}</blockquote>` : ""}
+        <div class="ed-hairline-claims">
           ${items
             .map((it, idx) =>
               renderClaimCard({
@@ -4432,11 +4447,6 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
   const cleanActionSummary = stripDisclaimerNoise(pa.action_summary || "");
   const cleanPosStatus = stripDisclaimerNoise(pa.position_status || "");
 
-  const scoreChipHtml =
-    j2.bull_score_r2 != null && j2.bear_score_r2 != null
-      ? `<span class="verdict-score-chip">多 ${j2.bull_score_r2} : 空 ${j2.bear_score_r2}</span>`
-      : "";
-
   const disputes = j1.key_disputes || [];
   const fcData = j1.dispute_fact_check || {};
   const fcMap = {};
@@ -4470,20 +4480,20 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
 
   const versions = Array.isArray(p.versions) ? p.versions : [];
   const versionSwitcherHtml = versions.length > 1
-    ? `<div class="dossier-version-bar">
-        <span class="dossier-ver-label">本周版本轨迹 (${versions.length})：</span>
-        ${versions
-          .map((v) => {
-            const dtShort = String(v.created_at || "").replace("T", " ").slice(5, 16);
-            const active = Number(v.id) === Number(p.id);
-            return `<button type="button" class="dossier-ver-pill ${active ? "active" : ""}" onclick="openPredictionReport(${v.id}, 'verdict')" title="${esc(v.lights_rating || '')} · ${esc(dtShort)}">v${v.version} · ${esc(v.lights_rating || "--")} <span class="muted">${esc(dtShort.slice(0, 5))}</span></button>`;
-          })
-          .join("")}
+    ? `<div class="ed-version-strip">
+        <span class="ed-mono-k">VERSIONS // 本周轨迹</span>
+        <div class="ed-version-pills">
+          ${versions
+            .map((v) => {
+              const dtShort = String(v.created_at || "").replace("T", " ").slice(5, 16);
+              const active = Number(v.id) === Number(p.id);
+              return `<button type="button" class="ed-ver-chip ${active ? "active" : ""}" onclick="openPredictionReport(${v.id}, 'verdict')" title="${esc(v.lights_rating || "")} · ${esc(dtShort)}">v${v.version} · ${esc(v.lights_rating || "--")}</button>`;
+            })
+            .join("")}
+        </div>
       </div>`
     : "";
-  const priorAuditHtml = j2.prior_version_audit
-    ? `<div class="prior-audit-box"><strong>较本周前序版本逻辑审计：</strong>${esc(j2.prior_version_audit)}</div>`
-    : "";
+
   const hasRound2 = Boolean(
     (p.bull_r2 && ((p.bull_r2.rebuttals || []).length || p.bull_r2.closing_statement)) ||
     (p.bear_r2 && ((p.bear_r2.rebuttals || []).length || p.bear_r2.closing_statement))
@@ -4491,7 +4501,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
   const envCit = j1.env_citation_audit || null;
   const envCitSummaryHtml = envCit
     ? `<div class="ed-audit-strip">
-        <span class="ed-micro-k">编号真值核验</span>
+        <span class="ed-micro-k">CITATION AUDIT</span>
         <span>多方命中 ${(envCit.bull_verified_ids || []).length} 项${
           (envCit.bull_unverified_refs || []).length ? `（存疑：${esc(envCit.bull_unverified_refs.join("、"))}）` : ""
         } · 空方命中 ${(envCit.bear_verified_ids || []).length} 项${
@@ -4511,380 +4521,583 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
     const idStr = String(ev.id || "");
     return idStr.startsWith("M") || idStr.startsWith("W");
   });
+  const totalEvidenceCount = allEvItems.length + (dp.r1_web_items || []).length;
+
+  const verdictTone = ratingClass(p.lights_rating);
+  const confNum = Math.max(0, Math.min(100, Number(p.confidence || 0)));
+  const activeBars = Math.max(1, Math.min(5, Math.round(confNum / 20)));
+  const signalBarsHtml = [1, 2, 3, 4, 5]
+    .map((b) => `<span class="ed-sig-bar ${b <= activeBars ? "on" : ""}"></span>`)
+    .join("");
+
+  const tocItems = [
+    { id: "sec-exec-summary", num: "01", label: "核心摘要" },
+    { id: "sec-verdict-playbook", num: "02", label: "终审与预案" },
+    { id: "sec-debate-rounds", num: "03", label: "多空辩论" },
+    { id: "sec-track-review", num: "04", label: "追踪与复盘", badge: checks.length + (rev ? 1 : 0) || "" },
+    { id: "sec-raw-evidence", num: "05", label: "一手证据", badge: totalEvidenceCount || "" },
+  ];
+  if (runLogs.length) {
+    tocItems.push({ id: "sec-run-logs", num: "06", label: "运行日志", badge: runLogs.length });
+  }
+
+  const sourcesEntries = Object.entries(dp.sources_status || {});
 
   bodyEl.innerHTML = `
     ${versionSwitcherHtml}
-    <div class="sub-tabs" id="report-pred-tabs">
-      <button class="sub-tab-btn ${initialTab === "verdict" ? "active" : ""}" data-sub="verdict">终审与持仓预案</button>
-      <button class="sub-tab-btn ${initialTab === "rounds" ? "active" : ""}" data-sub="rounds">${hasRound2 ? "两轮辩论实录" : "多空辩论实录"}</button>
-      <button class="sub-tab-btn ${initialTab === "track" ? "active" : ""}" data-sub="track">周中追踪 (${checks.length}) & 复盘</button>
-      <button class="sub-tab-btn ${initialTab === "evidence" ? "active" : ""}" data-sub="evidence">${dp.total_source_count || 45}源一手证据 (${allEvItems.length + (dp.r1_web_items || []).length})</button>
-      ${runLogs.length ? `<button class="sub-tab-btn ${initialTab === "logs" ? "active" : ""}" data-sub="logs">推演日志 (${runLogs.length})</button>` : ""}
-    </div>
+    <div class="ed-dossier-shell">
+      <aside class="ed-toc-rail" aria-label="报告章节导航">
+        <div class="ed-toc-eyebrow">CONTENTS // 大纲</div>
+        <nav class="ed-toc-nav" id="ed-report-toc">
+          ${tocItems
+            .map(
+              (it, idx) => `
+            <button type="button" class="ed-toc-link ${idx === 0 ? "active" : ""}" data-target="${it.id}">
+              <span class="ed-toc-num">${it.num}</span>
+              <span class="ed-toc-text">${esc(it.label)}</span>
+              ${it.badge ? `<span class="ed-toc-badge">${it.badge}</span>` : ""}
+            </button>`
+            )
+            .join("")}
+        </nav>
 
-    <div class="sub-pane ${initialTab === "verdict" ? "active" : ""}" id="rep-sub-verdict">
-      ${reportDataWarnHtml}
-      <div class="verdict-hero-card">
-        <div class="verdict-banner">
-          <div class="lights-tile ${ratingClass(p.lights_rating)}">
-            <span class="lights-eyebrow">盲测评级 · v${p.version}</span>
-            <div class="lights-big">${esc(p.lights_rating || "--")}</div>
-            <div class="lights-sub-meta">置信度 ${p.confidence ?? "--"}%${scoreChipHtml ? ` · ${scoreChipHtml}` : ""}</div>
+        <div class="ed-toc-telemetry">
+          <div class="ed-tel-row">
+            <span class="ed-tel-k">VERDICT</span>
+            <span class="ed-tel-v tone-${verdictTone}"><i class="ed-tel-dot"></i>${esc(p.lights_rating || "--")}</span>
           </div>
-          <div class="verdict-right-col">
-            <div class="verdict-headline">${esc(stripDisclaimerNoise(j2.verdict_summary || j2.revision_reason || "--"))}</div>
-            <div class="mini-metrics">
-              <div class="mini-metric"><div class="k">预测方向</div><div class="v">${esc(p.expected_direction || "--")}</div></div>
-              <div class="mini-metric"><div class="k">预期区间</div><div class="v">${fmtPct(p.expected_low_pct)} ~ ${fmtPct(p.expected_high_pct)}</div></div>
-              <div class="mini-metric"><div class="k">压力位</div><div class="v up">¥${fmtPrice(p.resistance_price)}</div></div>
-              <div class="mini-metric"><div class="k">支撑位</div><div class="v down">¥${fmtPrice(p.support_price)}</div></div>
-            </div>
+          <div class="ed-tel-row">
+            <span class="ed-tel-k">CONFIDENCE</span>
+            <span class="ed-tel-v">${p.confidence ?? "--"}%</span>
+          </div>
+          <div class="ed-tel-meter"><span style="width:${confNum}%"></span></div>
+          <div class="ed-tel-row">
+            <span class="ed-tel-k">FEEDS</span>
+            <span class="ed-tel-v">${dp.ok_source_count ?? "--"}/${dp.total_source_count ?? 45}</span>
           </div>
         </div>
-        ${
-          triggers.length
-            ? `<div class="verdict-triggers-strip">
-                <span class="verdict-triggers-k">证伪红线</span>
-                <div class="verdict-triggers-list">
-                  ${triggers
-                    .map(
-                      (t, idx) =>
-                        `<div class="verdict-trigger-item"><span class="vt-idx">${idx + 1}</span><span>${esc(stripDisclaimerNoise(t))}</span></div>`
-                    )
-                    .join("")}
-                </div>
-              </div>`
-            : ""
-        }
-      </div>
-      ${priorAuditHtml}
+      </aside>
 
-      ${
-        rationaleClaims.length
-          ? `<div class="inner-block ed-panel" id="verdict-rationale-block">
-              <div class="claim-section-head">
-                <div class="ed-panel-title-group">
-                  <h4>终审核心论据</h4>
-                  <span class="ed-panel-sub">点击分论点查看详细量化依据</span>
-                </div>
-                <button type="button" class="toggle-all-btn" data-toggle-scope="#verdict-rationale-block">展开全部</button>
-              </div>
-              <div class="claim-list">
-                ${rationaleClaims
-                  .map((c, idx) =>
-                    renderClaimCard({
-                      index: idx + 1,
-                      claim: c.claim,
-                      evidence: c.evidence,
-                      refs: c.refs || [],
-                      tone: "judge",
-                    })
-                  )
-                  .join("")}
-              </div>
-            </div>`
-          : ""
-      }
+      <article class="ed-article-col">
+        ${reportDataWarnHtml}
 
-      ${
-        cleanActionSummary
-          ? `<div class="inner-block ed-panel ed-playbook-panel" id="verdict-pa-block">
-              <div class="claim-section-head">
-                <div class="ed-panel-title-group">
-                  <h4>持仓应对预案</h4>
-                  ${posQuickChip ? `<span class="ed-pos-chip">${esc(posQuickChip)}</span>` : ""}
-                </div>
-                ${paScenarios.length ? `<button type="button" class="toggle-all-btn" data-toggle-scope="#verdict-pa-block">展开全部</button>` : ""}
+        <!-- 01 // EXECUTIVE SUMMARY CALLOUT BOX -->
+        <section class="ed-chapter" id="sec-exec-summary">
+          <div class="ed-exec-callout tone-${verdictTone}">
+            <div class="ed-exec-top">
+              <div class="ed-exec-eyebrow">
+                <span class="ed-mono-idx">01 // EXECUTIVE SUMMARY</span>
+                <span class="ed-verdict-pill tone-${verdictTone}">
+                  <i class="ed-tel-dot"></i>
+                  <span>${esc(p.lights_rating || "--")}</span>
+                  <span class="ed-verdict-dir">${esc(p.expected_direction || "--")}</span>
+                </span>
               </div>
-              <div class="ed-playbook-hero">
-                <div class="ed-playbook-conclusion">${esc(cleanActionSummary)}</div>
-                ${cleanPosStatus && cleanPosStatus.length <= 72 ? `<div class="ed-playbook-sub">${esc(cleanPosStatus)}</div>` : ""}
-              </div>
-              <div class="claim-list">
-                ${paScenarios
-                  .map((sc, idx) =>
-                    renderClaimCard({
-                      index: idx + 1,
-                      kindTag: sc.kindTag,
-                      claim: sc.claim,
-                      evidence: sc.evidence,
-                      tone: "risk",
-                    })
-                  )
-                  .join("")}
-              </div>
-            </div>`
-          : ""
-      }
-    </div>
-
-    <div class="sub-pane ${initialTab === "rounds" ? "active" : ""}" id="rep-sub-rounds">
-      <div class="rounds-toolbar">
-        <span class="rounds-stage-label">第 1 轮 · 多空独立立论</span>
-        <button type="button" class="toggle-all-btn" data-toggle-scope="#rep-sub-rounds">展开全部</button>
-      </div>
-      <div class="inner-block ed-panel ed-versus-panel">
-        <div class="versus-grid">
-          ${renderSideR1("bull", "多方立论", p.bull_r1)}
-          ${renderSideR1("bear", "空方风控", p.bear_r1)}
-        </div>
-      </div>
-
-      <div class="inner-block ed-panel ed-judge-panel">
-        <div class="ed-side-head">
-          <div class="ed-side-title">
-            <span class="ed-dot judge"></span>
-            <span>裁判一审 · 核心争议与事实核验</span>
-          </div>
-          <span class="ed-meta-stat">${disputes.length} 项争议焦点</span>
-        </div>
-        ${j1.preliminary_observation ? `<p class="ed-lead-thesis">${esc(j1.preliminary_observation)}</p>` : ""}
-        ${
-          disputes.length
-            ? `<div class="claim-list">
-                ${disputes
-                  .map((d, idx) => {
-                    const topic = d.topic || "核心争议";
-                    const fcItem = fcMap[String(topic).trim()] || (fcData.dispute_verifications || [])[idx];
-                    const fcTag = fcItem
-                      ? `多 ${fcItem.bull_claim_status || "--"} · 空 ${fcItem.bear_claim_status || "--"}`
-                      : "";
-                    const structuredRows = [
-                      d.bull_claim ? `<div class="ed-dispute-row"><span class="ed-dispute-k bull">多方</span><span>${esc(d.bull_claim)}</span></div>` : "",
-                      d.bear_claim ? `<div class="ed-dispute-row"><span class="ed-dispute-k bear">空方</span><span>${esc(d.bear_claim)}</span></div>` : "",
-                      fcItem?.verified_facts ? `<div class="ed-dispute-row"><span class="ed-dispute-k judge">核实</span><span>${esc(fcItem.verified_facts)}</span></div>` : "",
-                      d.why_it_matters ? `<div class="ed-dispute-row"><span class="ed-dispute-k">权重</span><span>${esc(d.why_it_matters)}</span></div>` : "",
-                      fcItem?.unverified_gaps ? `<div class="ed-dispute-row"><span class="ed-dispute-k">盲区</span><span>${esc(fcItem.unverified_gaps)}</span></div>` : "",
-                    ]
-                      .filter(Boolean)
-                      .join("");
-                    return renderClaimCard({
-                      index: idx + 1,
-                      claim: topic,
-                      kindTag: fcTag,
-                      evidenceHtml: `<div class="ed-dispute-grid">${structuredRows}</div>`,
-                      tone: "judge",
-                    });
-                  })
-                  .join("")}
-              </div>`
-            : ""
-        }
-        ${envCitSummaryHtml}
-        <details class="arg-sub-details">
-          <summary><span>一审质证必答题与追加追证 (${(j1.questions_for_bull || []).length + (j1.questions_for_bear || []).length} 问${followupSources.length ? ` · ${followupSources.length} 源` : ""})</span>${CHEVRON_SVG}</summary>
-          <div class="ed-sub-drawer">
-            ${fcData.overall_verification ? `<div class="ed-footnote-row"><span class="ed-micro-k">审计总览</span><span>${esc(fcData.overall_verification)}</span></div>` : ""}
-            ${j1.evidence_audit ? `<div class="ed-footnote-row"><span class="ed-micro-k">引证审查</span><span>${esc(j1.evidence_audit)}</span></div>` : ""}
-            <div class="two-col" style="margin-top:6px;">
-              <div class="ed-q-box">
-                <div class="ed-q-head bull">质证多方</div>
-                <div class="ed-q-list">${(j1.questions_for_bull || []).map((q, i) => `<div>${i + 1}. ${esc(q)}</div>`).join("") || "--"}</div>
-              </div>
-              <div class="ed-q-box">
-                <div class="ed-q-head bear">质证空方</div>
-                <div class="ed-q-list">${(j1.questions_for_bear || []).map((q, i) => `<div>${i + 1}. ${esc(q)}</div>`).join("") || "--"}</div>
+              <div class="ed-exec-telemetry">
+                ${
+                  j2.bull_score_r2 != null && j2.bear_score_r2 != null
+                    ? `<span class="ed-tech-chip">R2 ${j2.bull_score_r2}:${j2.bear_score_r2}</span>`
+                    : ""
+                }
+                <span class="ed-tech-chip">BLIND v${p.version || 1}</span>
               </div>
             </div>
+
+            <h2 class="ed-display-headline">${esc(stripDisclaimerNoise(j2.verdict_summary || j2.revision_reason || "--"))}</h2>
+
             ${
-              followupSources.length
-                ? `<div class="arg-evidence-refs" style="margin-top:8px;">${followupSources
-                    .map((s) => `<a class="ev-tag ev-link" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc((s.title || s.url).slice(0, 26))} ↗</a>`)
-                    .join("")}</div>`
+              j2.prior_version_audit
+                ? `<div class="ed-prior-delta"><span class="ed-mono-k">VERSION DELTA</span><span>${esc(j2.prior_version_audit)}</span></div>`
+                : ""
+            }
+
+            <div class="ed-quant-matrix">
+              <div class="ed-quant-cell">
+                <span class="ed-quant-k">EXPECTED RANGE // 预期区间</span>
+                <span class="ed-quant-v">${fmtPct(p.expected_low_pct)} ~ ${fmtPct(p.expected_high_pct)}</span>
+              </div>
+              <div class="ed-quant-cell">
+                <span class="ed-quant-k">RESISTANCE // 压力位</span>
+                <span class="ed-quant-v up">¥${fmtPrice(p.resistance_price)}</span>
+              </div>
+              <div class="ed-quant-cell">
+                <span class="ed-quant-k">SUPPORT // 支撑位</span>
+                <span class="ed-quant-v down">¥${fmtPrice(p.support_price)}</span>
+              </div>
+              <div class="ed-quant-cell">
+                <span class="ed-quant-k">CONFIDENCE // 置信度</span>
+                <div class="ed-quant-conf-wrap">
+                  <span class="ed-quant-v">${p.confidence ?? "--"}%</span>
+                  <span class="ed-sig-bars" aria-hidden="true">${signalBarsHtml}</span>
+                </div>
+              </div>
+            </div>
+
+            ${
+              triggers.length
+                ? `<div class="ed-redline-strip">
+                    <span class="ed-redline-tag">INVALIDATION // 证伪红线</span>
+                    <div class="ed-redline-items">
+                      ${triggers
+                        .map(
+                          (t, idx) =>
+                            `<div class="ed-redline-item"><span class="ed-redline-idx">${String(idx + 1).padStart(2, "0")}</span><span>${esc(stripDisclaimerNoise(t))}</span></div>`
+                        )
+                        .join("")}
+                    </div>
+                  </div>`
                 : ""
             }
           </div>
-        </details>
-      </div>
+        </section>
 
-      ${
-        hasRound2
-          ? `<div class="rounds-toolbar" style="margin-top:18px;">
-              <span class="rounds-stage-label">第 2 轮 · 交叉反驳与答裁判质证</span>
+        <!-- 02 // VERDICT ARGUMENTS & PLAYBOOK CALLOUT -->
+        <section class="ed-chapter" id="sec-verdict-playbook">
+          <header class="ed-chapter-head">
+            <div>
+              <div class="ed-chapter-eyebrow">02 // VERDICT &amp; PLAYBOOK</div>
+              <h3 class="ed-chapter-title">终审核心论据与持仓预案</h3>
             </div>
-            <div class="inner-block ed-panel ed-versus-panel">
-              <div class="versus-grid">
-                ${renderSideR2("bull", "多方反击", p.bull_r2)}
-                ${renderSideR2("bear", "空方反击", p.bear_r2)}
-              </div>
-            </div>`
-          : `<div class="inner-block ed-panel" style="margin-top:14px;">
-              <div class="muted small" style="line-height:1.6;">本场为单轮直裁记录（无第 2 轮交锋数据）。</div>
-            </div>`
-      }
-    </div>
+            ${
+              rationaleClaims.length || paScenarios.length
+                ? `<button type="button" class="toggle-all-btn" data-toggle-scope="#sec-verdict-playbook">展开全部</button>`
+                : ""
+            }
+          </header>
 
-    <div class="sub-pane ${initialTab === "track" ? "active" : ""}" id="rep-sub-track">
-      ${
-        checks.length
-          ? checks
-              .map((c) => {
-                const ag = c.action_guide && typeof c.action_guide === "object" ? c.action_guide : null;
-                const pb = ag?.position_basis || {};
-                const sharesNum = Number(pb.shares || 0);
-                const sellableNum = Number(pb.sellable_shares ?? sharesNum);
-                const lockedNum = Number(pb.t1_locked_shares || 0);
-                const posMetaStr =
-                  sharesNum > 0
-                    ? `持仓 ${sharesNum}股 · 今日可卖 ${sellableNum}股${lockedNum > 0 ? ` (T+1锁${lockedNum}股)` : ""} · 均价 ¥${fmtCost(pb.avg_cost)} (${fmtPct(pb.unrealized_pnl_pct)})`
-                    : "当前空仓 (0股)";
-                const evTags = [...(c.price_alerts || []), ...(c.matched_events || [])].filter(Boolean).slice(0, 4);
-                const agHtml = ag?.label
-                  ? `
-                    <div class="mw-action-guide tone-${esc(ag.tone || "neutral")}">
-                      <div class="mw-action-head">
-                        <div class="mw-action-left">
-                          <span class="mw-action-pill tone-${esc(ag.tone || "neutral")}">${esc(ag.label)}</span>
-                          ${ag.matched_playbook ? `<span class="mw-action-playbook">对照预案：${esc(ag.matched_playbook)}</span>` : ""}
-                        </div>
-                        <span class="mw-action-pos">${esc(posMetaStr)}</span>
-                      </div>
-                      <div class="mw-action-detail">${esc(ag.detail || "")}</div>
-                    </div>`
-                  : "";
-                const evHtml = evTags.length
-                  ? `<div class="arg-evidence-refs" style="margin-top:8px;">${evTags.map((ev) => `<span class="ev-tag">${esc(ev)}</span>`).join("")}</div>`
-                  : "";
-                return `
-              <div class="inner-block">
-                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">
-                  <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                    <span class="tag-pill ${c.severity === "BLACK_SWAN" ? "tag-up" : c.severity === "WARNING" ? "tag-down" : "tag-neutral"}">${esc(c.severity)}</span>
-                    ${
-                      c.recommend_revision
-                        ? `<span class="tag-pill tag-up">建议更新本周推演</span>`
-                        : `<span class="tag-pill tag-neutral">暂无需更新</span>`
-                    }
-                  </div>
-                  <span class="muted small">${esc(String(c.check_time || "").replace("T", " ").slice(0, 16))} · 现价 ¥${fmtPrice(c.current_price)} (${fmtPct(c.pct_since_pred)})</span>
-                </div>
-                <div class="small" style="line-height:1.55;">${esc(c.summary)}</div>
-                ${evHtml}
-                ${agHtml}
-                ${
-                  c.recommend_revision
-                    ? `<div style="margin-top:10px;"><button type="button" class="pill-btn primary sm" onclick="triggerUpdateWeekDebate()">立即更新本周推演（生成新版）</button></div>`
-                    : ""
-                }
-              </div>`;
-              })
-              .join("")
-          : `<div class="muted small" style="margin-bottom:10px;">暂无周中快检记录，可点击右上角「周中快检」3秒核对是否需要更新推演。</div>`
-      }
-      ${
-        rev
-          ? `<div class="inner-block">
-              <h4>本周统一复盘（实盘 ${fmtPct(rev.actual_pct)} · 多 ${rev.bull_score} / 空 ${rev.bear_score} / 裁判 ${rev.judge_score}）</h4>
-              <div class="prose-pre">${esc(rev.review_markdown)}</div>
-            </div>`
-          : ""
-      }
-    </div>
-
-    <div class="sub-pane ${initialTab === "evidence" ? "active" : ""}" id="rep-sub-evidence">
-      <div class="inner-block ed-panel">
-        <h4>数据源健康度 (${dp.ok_source_count ?? "--"}/${dp.total_source_count ?? "--"})</h4>
-        <div>${Object.entries(dp.sources_status || {})
-          .map(([k, v]) => `<span class="ev-tag" style="color:${v === "ok" ? "#2eb86b" : "#e24c4b"}">${esc(k)}: ${esc(v)}</span>`)
-          .join("")}</div>
-      </div>
-      <div class="inner-block ed-panel">
-        <div class="claim-section-head">
-          <h4>个股专属一手证据 (${stockEvItems.length})</h4>
-        </div>
-        ${stockEvItems
-          .map(
-            (ev) => `<div class="ed-ev-row">
-              <span class="ev-tag">${esc(ev.id)}</span> <strong>[${esc(ev.category)}]</strong> ${esc(ev.text)}
-            </div>`
-          )
-          .join("")}
-      </div>
-      ${
-        (dp.r1_web_items || []).length
-          ? `<div class="inner-block ed-panel">
-              <div class="claim-section-head">
-                <h4>第 1 轮联网增量情报底稿 ([G1]~[G${(dp.r1_web_items || []).length}])</h4>
-              </div>
-              ${(dp.r1_web_items || [])
-                .map((w, idx) => {
-                  const gId = `G${idx + 1}`;
-                  const tier = w.source_tier ? `[${esc(w.source_tier)}] ` : "";
-                  const dim = w.dim_label ? `[${esc(w.dim_label)}] ` : "";
-                  const dt = w.date ? ` (${esc(w.date)})` : "";
-                  const titleHtml = w.url
-                    ? `<a href="${esc(w.url)}" target="_blank" rel="noopener noreferrer" style="color:var(--text-primary); text-decoration:underline;"><strong>${esc(w.title || w.url)}</strong></a>`
-                    : `<strong>${esc(w.title || "")}</strong>`;
-                  const siteTail = w.site ? ` <span class="muted small">(${esc(w.site)})</span>` : "";
-                  return `<div class="ed-ev-row">
-                    <span class="ev-tag">${gId}</span> <span class="muted small">${tier}${dim}${dt}</span> ${titleHtml}${
-                      w.snippet ? ` — ${esc(w.snippet)}` : ""
-                    }${siteTail}
-                  </div>`;
-                })
-                .join("")}
-            </div>`
-          : ""
-      }
-      ${
-        macroEvItems.length
-          ? `<div class="inner-block ed-panel">
-              <details class="arg-sub-details" style="margin-top:0; border-top:none; padding-top:0;">
-                <summary><span>全市场流动性与宏观背景底座 (${macroEvItems.length} 项 · 供裁判校准大盘风格与情绪)</span>${CHEVRON_SVG}</summary>
-                <div style="margin-top:10px;">
-                  ${macroEvItems
-                    .map(
-                      (ev) => `<div class="ed-ev-row">
-                        <span class="ev-tag">${esc(ev.id)}</span> <strong>[${esc(ev.category)}]</strong> ${esc(ev.text)}
-                      </div>`
+          ${
+            rationaleClaims.length
+              ? `<div class="ed-hairline-claims" id="verdict-rationale-block">
+                  ${rationaleClaims
+                    .map((c, idx) =>
+                      renderClaimCard({
+                        index: idx + 1,
+                        claim: c.claim,
+                        evidence: c.evidence,
+                        refs: c.refs || [],
+                        tone: "judge",
+                      })
                     )
                     .join("")}
-                </div>
-              </details>
-            </div>`
-          : ""
-      }
-    </div>
+                </div>`
+              : ""
+          }
 
-    ${
-      runLogs.length
-        ? `<div class="sub-pane ${initialTab === "logs" ? "active" : ""}" id="rep-sub-logs">
-            <div class="inner-block">
-              <h4>完整推演过程日志（共 ${runLogs.length} 步）</h4>
-              <div class="live-log-timeline">
-                ${runLogs
-                  .map(
-                    (lg) => `
-                  <div class="live-log-item ${lg.step === "error" ? "is-error" : lg.step === "done" ? "is-done" : ""}">
-                    <span style="color:${lg.step === "error" ? "#f87171" : "#6ee7b7"};">${lg.step === "error" ? "✕" : "✓"}</span>
-                    <span class="live-log-ts">${esc(String(lg.ts || "").replace("T", " ").slice(11, 19))}</span>
-                    ${lg.pct != null ? `<span class="live-log-pct">${lg.pct}%</span>` : ""}
-                    <span style="flex:1;">${esc(lg.message || lg.label || "")}</span>
-                  </div>`
-                  )
-                  .join("")}
-              </div>
+          ${
+            cleanActionSummary
+              ? `<div class="ed-callout-box playbook" id="verdict-pa-block">
+                  <div class="ed-callout-head">
+                    <span class="ed-callout-tag">ACTION PLAYBOOK // 持仓执行摘要</span>
+                    ${posQuickChip ? `<span class="ed-pos-chip">${esc(posQuickChip)}</span>` : ""}
+                  </div>
+                  <div class="ed-callout-headline">${esc(cleanActionSummary)}</div>
+                  ${cleanPosStatus && cleanPosStatus.length <= 72 ? `<div class="ed-callout-sub">${esc(cleanPosStatus)}</div>` : ""}
+
+                  ${
+                    paScenarios.length
+                      ? `<div class="ed-scenario-grid">
+                          ${paScenarios
+                            .map((sc, idx) =>
+                              renderClaimCard({
+                                index: idx + 1,
+                                kindTag: sc.kindTag,
+                                claim: sc.claim,
+                                evidence: sc.evidence,
+                                tone: "risk",
+                              })
+                            )
+                            .join("")}
+                        </div>`
+                      : ""
+                  }
+                </div>`
+              : ""
+          }
+        </section>
+
+        <!-- 03 // ADVERSARIAL DEBATE -->
+        <section class="ed-chapter" id="sec-debate-rounds">
+          <header class="ed-chapter-head">
+            <div>
+              <div class="ed-chapter-eyebrow">03 // ADVERSARIAL DEBATE</div>
+              <h3 class="ed-chapter-title">${hasRound2 ? "两轮多空对抗与裁判质证" : "多空对抗与裁判质证"}</h3>
             </div>
-          </div>`
-        : ""
-    }
+            <button type="button" class="toggle-all-btn" data-toggle-scope="#sec-debate-rounds">展开全部</button>
+          </header>
+
+          <div class="ed-sub-eyebrow">ROUND 01 // INDEPENDENT THESIS · 独立立论</div>
+          <div class="inner-block ed-panel ed-versus-panel">
+            <div class="versus-grid">
+              ${renderSideR1("bull", "多方立论", "BULL R1", p.bull_r1)}
+              ${renderSideR1("bear", "空方风控", "BEAR R1", p.bear_r1)}
+            </div>
+          </div>
+
+          <div class="ed-callout-box judge-audit">
+            <div class="ed-callout-head">
+              <div class="ed-side-title">
+                <span class="ed-dot judge"></span>
+                <span>裁判一审 · 核心争议与事实核验</span>
+                <span class="ed-round-badge">JUDGE R1</span>
+              </div>
+              <span class="ed-meta-stat">${disputes.length} DISPUTES</span>
+            </div>
+            ${j1.preliminary_observation ? `<p class="ed-callout-lead">${esc(j1.preliminary_observation)}</p>` : ""}
+            ${
+              disputes.length
+                ? `<div class="ed-hairline-claims">
+                    ${disputes
+                      .map((d, idx) => {
+                        const topic = d.topic || "核心争议";
+                        const fcItem = fcMap[String(topic).trim()] || (fcData.dispute_verifications || [])[idx];
+                        const fcTag = fcItem
+                          ? `多 ${fcItem.bull_claim_status || "--"} · 空 ${fcItem.bear_claim_status || "--"}`
+                          : "";
+                        const structuredRows = [
+                          d.bull_claim ? `<div class="ed-dispute-row"><span class="ed-dispute-k bull">多方</span><span>${esc(d.bull_claim)}</span></div>` : "",
+                          d.bear_claim ? `<div class="ed-dispute-row"><span class="ed-dispute-k bear">空方</span><span>${esc(d.bear_claim)}</span></div>` : "",
+                          fcItem?.verified_facts ? `<div class="ed-dispute-row"><span class="ed-dispute-k judge">核实</span><span>${esc(fcItem.verified_facts)}</span></div>` : "",
+                          d.why_it_matters ? `<div class="ed-dispute-row"><span class="ed-dispute-k">权重</span><span>${esc(d.why_it_matters)}</span></div>` : "",
+                          fcItem?.unverified_gaps ? `<div class="ed-dispute-row"><span class="ed-dispute-k">盲区</span><span>${esc(fcItem.unverified_gaps)}</span></div>` : "",
+                        ]
+                          .filter(Boolean)
+                          .join("");
+                        return renderClaimCard({
+                          index: idx + 1,
+                          claim: topic,
+                          kindTag: fcTag,
+                          evidenceHtml: `<div class="ed-dispute-grid">${structuredRows}</div>`,
+                          tone: "judge",
+                        });
+                      })
+                      .join("")}
+                  </div>`
+                : ""
+            }
+            ${envCitSummaryHtml}
+            <details class="arg-sub-details">
+              <summary><span>一审质证必答题与追加追证 (${(j1.questions_for_bull || []).length + (j1.questions_for_bear || []).length} 问${followupSources.length ? ` · ${followupSources.length} 源` : ""})</span>${CHEVRON_SVG}</summary>
+              <div class="ed-sub-drawer">
+                ${fcData.overall_verification ? `<div class="ed-footnote-row"><span class="ed-micro-k">审计总览</span><span>${esc(fcData.overall_verification)}</span></div>` : ""}
+                ${j1.evidence_audit ? `<div class="ed-footnote-row"><span class="ed-micro-k">引证审查</span><span>${esc(j1.evidence_audit)}</span></div>` : ""}
+                <div class="two-col" style="margin-top:6px;">
+                  <div class="ed-q-box">
+                    <div class="ed-q-head bull">质证多方</div>
+                    <div class="ed-q-list">${(j1.questions_for_bull || []).map((q, i) => `<div>${i + 1}. ${esc(q)}</div>`).join("") || "--"}</div>
+                  </div>
+                  <div class="ed-q-box">
+                    <div class="ed-q-head bear">质证空方</div>
+                    <div class="ed-q-list">${(j1.questions_for_bear || []).map((q, i) => `<div>${i + 1}. ${esc(q)}</div>`).join("") || "--"}</div>
+                  </div>
+                </div>
+                ${
+                  followupSources.length
+                    ? `<div class="arg-evidence-refs" style="margin-top:8px;">${followupSources
+                        .map((s) => `<a class="ev-tag ev-link" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc((s.title || s.url).slice(0, 26))} ↗</a>`)
+                        .join("")}</div>`
+                    : ""
+                }
+              </div>
+            </details>
+          </div>
+
+          ${
+            hasRound2
+              ? `<div class="ed-sub-eyebrow" style="margin-top:20px;">ROUND 02 // CROSS-REBUTTAL · 交叉反驳与答质证</div>
+                <div class="inner-block ed-panel ed-versus-panel">
+                  <div class="versus-grid">
+                    ${renderSideR2("bull", "多方反击", "BULL R2", p.bull_r2)}
+                    ${renderSideR2("bear", "空方反击", "BEAR R2", p.bear_r2)}
+                  </div>
+                </div>`
+              : `<div class="ed-quiet-note">本场为单轮直裁记录（无第 2 轮交锋数据）。</div>`
+          }
+        </section>
+
+        <!-- 04 // TRACKING & REVIEW -->
+        <section class="ed-chapter" id="sec-track-review">
+          <header class="ed-chapter-head">
+            <div>
+              <div class="ed-chapter-eyebrow">04 // TRACKING &amp; REVIEW</div>
+              <h3 class="ed-chapter-title">周中追踪与周末复盘</h3>
+            </div>
+          </header>
+
+          ${
+            checks.length
+              ? checks
+                  .map((c) => {
+                    const ag = c.action_guide && typeof c.action_guide === "object" ? c.action_guide : null;
+                    const pb = ag?.position_basis || {};
+                    const sharesNum = Number(pb.shares || 0);
+                    const sellableNum = Number(pb.sellable_shares ?? sharesNum);
+                    const lockedNum = Number(pb.t1_locked_shares || 0);
+                    const posMetaStr =
+                      sharesNum > 0
+                        ? `持仓 ${sharesNum}股 · 今日可卖 ${sellableNum}股${lockedNum > 0 ? ` (T+1锁${lockedNum}股)` : ""} · 均价 ¥${fmtCost(pb.avg_cost)} (${fmtPct(pb.unrealized_pnl_pct)})`
+                        : "当前空仓 (0股)";
+                    const evTags = [...(c.price_alerts || []), ...(c.matched_events || [])].filter(Boolean).slice(0, 4);
+                    const agHtml = ag?.label
+                      ? `
+                        <div class="mw-action-guide tone-${esc(ag.tone || "neutral")}">
+                          <div class="mw-action-head">
+                            <div class="mw-action-left">
+                              <span class="mw-action-pill tone-${esc(ag.tone || "neutral")}">${esc(ag.label)}</span>
+                              ${ag.matched_playbook ? `<span class="mw-action-playbook">对照预案：${esc(ag.matched_playbook)}</span>` : ""}
+                            </div>
+                            <span class="mw-action-pos">${esc(posMetaStr)}</span>
+                          </div>
+                          <div class="mw-action-detail">${esc(ag.detail || "")}</div>
+                        </div>`
+                      : "";
+                    const evHtml = evTags.length
+                      ? `<div class="arg-evidence-refs" style="margin-top:8px;">${evTags.map((ev) => `<span class="ev-tag">${esc(ev)}</span>`).join("")}</div>`
+                      : "";
+                    return `
+                  <div class="inner-block ed-panel">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">
+                      <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                        <span class="tag-pill ${c.severity === "BLACK_SWAN" ? "tag-up" : c.severity === "WARNING" ? "tag-down" : "tag-neutral"}">${esc(c.severity)}</span>
+                        ${
+                          c.recommend_revision
+                            ? `<span class="tag-pill tag-up">建议更新本周推演</span>`
+                            : `<span class="tag-pill tag-neutral">暂无需更新</span>`
+                        }
+                      </div>
+                      <span class="ed-meta-stat">${esc(String(c.check_time || "").replace("T", " ").slice(0, 16))} · ¥${fmtPrice(c.current_price)} (${fmtPct(c.pct_since_pred)})</span>
+                    </div>
+                    <div class="small" style="line-height:1.65;">${esc(c.summary)}</div>
+                    ${evHtml}
+                    ${agHtml}
+                    ${
+                      c.recommend_revision
+                        ? `<div style="margin-top:10px;"><button type="button" class="pill-btn primary sm" onclick="triggerUpdateWeekDebate()">立即更新本周推演（生成新版）</button></div>`
+                        : ""
+                    }
+                  </div>`;
+                  })
+                  .join("")
+              : `<div class="ed-quiet-note">暂无周中快检记录，可点击右上角「周中快检」按钮 3 秒核对盘中偏离与预案匹配度。</div>`
+          }
+          ${
+            rev
+              ? `<div class="ed-callout-box review-box">
+                  <div class="ed-callout-head">
+                    <span class="ed-callout-tag">WEEKEND POST-MORTEM // 周末实盘复盘</span>
+                    <span class="ed-meta-stat">实盘 ${fmtPct(rev.actual_pct)} · 多 ${rev.bull_score} / 空 ${rev.bear_score} / 裁判 ${rev.judge_score}</span>
+                  </div>
+                  <div class="prose-pre">${esc(rev.review_markdown)}</div>
+                </div>`
+              : ""
+          }
+        </section>
+
+        <!-- 05 // GROUNDING ARCHIVE -->
+        <section class="ed-chapter" id="sec-raw-evidence">
+          <header class="ed-chapter-head">
+            <div>
+              <div class="ed-chapter-eyebrow">05 // GROUNDING ARCHIVE</div>
+              <h3 class="ed-chapter-title">${dp.total_source_count || 45}源一手证据底稿 (${totalEvidenceCount})</h3>
+            </div>
+          </header>
+
+          ${
+            sourcesEntries.length
+              ? `<details class="ed-feed-health-bar">
+                  <summary>
+                    <span class="ed-mono-k">TELEMETRY // 数据源健康度 ${dp.ok_source_count ?? "--"} / ${dp.total_source_count ?? "--"} ONLINE</span>
+                    ${CHEVRON_SVG}
+                  </summary>
+                  <div class="ed-feed-tags">
+                    ${sourcesEntries
+                      .map(([k, v]) => `<span class="ev-tag" style="color:${v === "ok" ? "#2eb86b" : "#e24c4b"}">${esc(k)}: ${esc(v)}</span>`)
+                      .join("")}
+                  </div>
+                </details>`
+              : ""
+          }
+
+          <div class="ed-sub-eyebrow">STOCK-SPECIFIC EVIDENCE // 个股专属证据 (${stockEvItems.length})</div>
+          <div class="ed-ledger-box">
+            ${
+              stockEvItems.length
+                ? stockEvItems
+                    .map(
+                      (ev) => `<div class="ed-ledger-row">
+                        <span class="ed-ledger-id">${esc(ev.id)}</span>
+                        <span class="ed-ledger-cat">${esc(ev.category)}</span>
+                        <span class="ed-ledger-txt">${esc(ev.text)}</span>
+                      </div>`
+                    )
+                    .join("")
+                : `<div class="muted small" style="padding:10px 0;">暂无个股专属证据记录</div>`
+            }
+          </div>
+
+          ${
+            (dp.r1_web_items || []).length
+              ? `<div class="ed-sub-eyebrow" style="margin-top:18px;">WEB INTELLIGENCE // 首轮联网增量底稿 ([G1]~[G${(dp.r1_web_items || []).length}])</div>
+                <div class="ed-ledger-box">
+                  ${(dp.r1_web_items || [])
+                    .map((w, idx) => {
+                      const gId = `G${idx + 1}`;
+                      const tier = w.source_tier ? `${esc(w.source_tier)}` : "联网";
+                      const dt = w.date ? ` (${esc(w.date)})` : "";
+                      const titleHtml = w.url
+                        ? `<a href="${esc(w.url)}" target="_blank" rel="noopener noreferrer" class="ed-ledger-link">${esc(w.title || w.url)} ↗</a>`
+                        : `<strong>${esc(w.title || "")}</strong>`;
+                      const siteTail = w.site ? ` <span class="muted small">(${esc(w.site)})</span>` : "";
+                      return `<div class="ed-ledger-row">
+                        <span class="ed-ledger-id">${gId}</span>
+                        <span class="ed-ledger-cat">${tier}</span>
+                        <span class="ed-ledger-txt">${titleHtml}<span class="muted small">${dt}</span>${
+                          w.snippet ? ` — ${esc(w.snippet)}` : ""
+                        }${siteTail}</span>
+                      </div>`;
+                    })
+                    .join("")}
+                </div>`
+              : ""
+          }
+
+          ${
+            macroEvItems.length
+              ? `<details class="ed-feed-health-bar" style="margin-top:14px;">
+                  <summary>
+                    <span class="ed-mono-k">MACRO &amp; LIQUIDITY BACKDROP // 全市场流动性与宏观底座 (${macroEvItems.length})</span>
+                    ${CHEVRON_SVG}
+                  </summary>
+                  <div class="ed-ledger-box" style="margin-top:10px; border:none; padding:0;">
+                    ${macroEvItems
+                      .map(
+                        (ev) => `<div class="ed-ledger-row">
+                          <span class="ed-ledger-id">${esc(ev.id)}</span>
+                          <span class="ed-ledger-cat">${esc(ev.category)}</span>
+                          <span class="ed-ledger-txt">${esc(ev.text)}</span>
+                        </div>`
+                      )
+                      .join("")}
+                  </div>
+                </details>`
+              : ""
+          }
+        </section>
+
+        ${
+          runLogs.length
+            ? `<section class="ed-chapter" id="sec-run-logs">
+                <header class="ed-chapter-head">
+                  <div>
+                    <div class="ed-chapter-eyebrow">06 // EXECUTION TELEMETRY</div>
+                    <h3 class="ed-chapter-title">推演运行日志 (${runLogs.length})</h3>
+                  </div>
+                </header>
+                <details class="ed-feed-health-bar">
+                  <summary>
+                    <span class="ed-mono-k">PIPELINE TRACE // 展开完整 ${runLogs.length} 步执行时间线</span>
+                    ${CHEVRON_SVG}
+                  </summary>
+                  <div class="live-log-timeline" style="margin-top:12px;">
+                    ${runLogs
+                      .map(
+                        (lg) => `
+                      <div class="live-log-item ${lg.step === "error" ? "is-error" : lg.step === "done" ? "is-done" : ""}">
+                        <span style="color:${lg.step === "error" ? "#f87171" : "#6ee7b7"};">${lg.step === "error" ? "✕" : "✓"}</span>
+                        <span class="live-log-ts">${esc(String(lg.ts || "").replace("T", " ").slice(11, 19))}</span>
+                        ${lg.pct != null ? `<span class="live-log-pct">${lg.pct}%</span>` : ""}
+                        <span style="flex:1;">${esc(lg.message || lg.label || "")}</span>
+                      </div>`
+                      )
+                      .join("")}
+                  </div>
+                </details>
+              </section>`
+            : ""
+        }
+      </article>
+    </div>
   `;
 
-  bodyEl.querySelector("#report-pred-tabs").addEventListener("click", (e) => {
-    const btn = e.target.closest(".sub-tab-btn");
-    if (!btn) return;
-    bodyEl.querySelectorAll(".sub-tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
-    bodyEl.querySelectorAll(".sub-pane").forEach((sp) => sp.classList.toggle("active", sp.id === `rep-sub-${btn.dataset.sub}`));
-  });
   bindToggleAllIn(bodyEl);
+
+  const canvas = document.querySelector(".detail-canvas");
+  const tocNav = bodyEl.querySelector("#ed-report-toc");
+  const tocBtns = tocNav ? Array.from(tocNav.querySelectorAll(".ed-toc-link")) : [];
+  const sectionEls = tocItems.map((it) => bodyEl.querySelector(`#${it.id}`)).filter(Boolean);
+
+  if (tocNav && canvas) {
+    tocNav.addEventListener("click", (e) => {
+      const btn = e.target.closest(".ed-toc-link");
+      if (!btn) return;
+      const sec = bodyEl.querySelector(`#${btn.dataset.target}`);
+      if (!sec) return;
+      tocBtns.forEach((b) => b.classList.toggle("active", b === btn));
+      const cRect = canvas.getBoundingClientRect();
+      const sRect = sec.getBoundingClientRect();
+      const targetTop = Math.max(0, canvas.scrollTop + (sRect.top - cRect.top) - 18);
+      canvas.scrollTo({ top: targetTop, behavior: "smooth" });
+    });
+
+    if (canvas._edScrollSpy) {
+      canvas.removeEventListener("scroll", canvas._edScrollSpy);
+    }
+    let spyTicking = false;
+    const onScrollSpy = () => {
+      if (spyTicking) return;
+      spyTicking = true;
+      requestAnimationFrame(() => {
+        spyTicking = false;
+        if (reportView.style.display === "none") return;
+        const cTop = canvas.getBoundingClientRect().top;
+        let activeId = tocItems[0]?.id;
+        for (const sec of sectionEls) {
+          const offset = sec.getBoundingClientRect().top - cTop;
+          if (offset <= 110) {
+            activeId = sec.id;
+          }
+        }
+        // If scrolled to the very bottom of canvas, highlight the last visible chapter
+        if (canvas.scrollHeight - canvas.scrollTop - canvas.clientHeight <= 16 && sectionEls.length) {
+          activeId = sectionEls[sectionEls.length - 1].id;
+        }
+        tocBtns.forEach((b) => b.classList.toggle("active", b.dataset.target === activeId));
+      });
+    };
+    canvas._edScrollSpy = onScrollSpy;
+    canvas.addEventListener("scroll", onScrollSpy, { passive: true });
+  }
 
   saveDetailScrollIfVisible();
   if (detailView) detailView.style.display = "none";
   const wasReportHidden = reportView.style.display === "none";
   reportView.style.display = "block";
   if (wasReportHidden) notifyMobileReportOpened();
-  const canvas = document.querySelector(".detail-canvas");
-  if (canvas) canvas.scrollTop = 0;
+
+  if (canvas) {
+    const initialSectionMap = {
+      verdict: "sec-exec-summary",
+      rounds: "sec-debate-rounds",
+      track: "sec-track-review",
+      evidence: "sec-raw-evidence",
+      logs: "sec-run-logs",
+    };
+    const targetSecId = initialSectionMap[initialTab] || "sec-exec-summary";
+    if (targetSecId === "sec-exec-summary") {
+      canvas.scrollTop = 0;
+    } else {
+      requestAnimationFrame(() => {
+        const sec = bodyEl.querySelector(`#${targetSecId}`);
+        if (sec) {
+          const cRect = canvas.getBoundingClientRect();
+          const sRect = sec.getBoundingClientRect();
+          canvas.scrollTop = Math.max(0, canvas.scrollTop + (sRect.top - cRect.top) - 18);
+          tocBtns.forEach((b) => b.classList.toggle("active", b.dataset.target === targetSecId));
+        } else {
+          canvas.scrollTop = 0;
+        }
+      });
+    }
+  }
 }
 
 window.openPredictionReport = async function (predId, initialTab = "verdict") {
@@ -4894,14 +5107,12 @@ window.openPredictionReport = async function (predId, initialTab = "verdict") {
       const demoItem = _getMultiWeekDemoPredictionsFor601975().find((x) => Number(x.id) === Number(predId));
       if (demoItem) {
         state.currentPrediction = demoItem;
-        klineChart.setPrediction(demoItem);
         renderPredictionReportPage(demoItem, initialTab);
       }
       return;
     }
     const detail = await api(`/api/predictions/${predId}`);
     state.currentPrediction = detail.prediction;
-    klineChart.setPrediction(state.currentPrediction);
     renderPredictionReportPage(state.currentPrediction, initialTab);
   } catch (err) {
     showToast("加载推演报告失败：" + err.message);
@@ -4977,6 +5188,7 @@ async function _completeDebateUIFromPrediction(run, finishedPred) {
   const wasViewingLive = state.viewingLiveDebate === "active";
   if (wasViewingLive) renderLiveDebateView(run, true);
   if (finishedPred && state.selectedSymbol === run.symbol) {
+    state.chartPrediction = finishedPred;
     state.currentPrediction = finishedPred;
   }
   showToast("本周推演完成并已存档！");
@@ -5266,6 +5478,7 @@ async function startDebateForSelected() {
           updateActiveDebateCardInPlace();
           const wasViewingLive = state.viewingLiveDebate === "active";
           if (wasViewingLive) renderLiveDebateView(run, true);
+          state.chartPrediction = finishedPred;
           state.currentPrediction = finishedPred;
           showToast("本周推演完成并已存档！");
 
@@ -6487,7 +6700,7 @@ async function refreshActiveKline() {
       dates1m: res?.dates_1m || [],
       preClose: res?.pre_close ?? ov?.quote?.prev_close,
       asOf: res?.as_of,
-      prediction: state.currentPrediction,
+      prediction: state.chartPrediction,
     });
     return;
   }
@@ -6500,7 +6713,7 @@ async function refreshActiveKline() {
       period: state.chartPeriod,
       adjust: state.chartAdjust,
       asOf: res.as_of,
-      prediction: state.currentPrediction,
+      prediction: state.chartPrediction,
       stockName: ov?.name || item?.name || symbol,
     });
   }
