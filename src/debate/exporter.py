@@ -265,7 +265,10 @@ def render_prediction_markdown(prediction: dict[str, Any]) -> tuple[str, str]:
     lines.append("")
 
     if fs:
-        lines.append("### 非结构化舆情提要与数值风控摘要")
+        lines.append("### 环境层确定性风控与波幅校准摘要")
+        vol_a = fs.get("volatility_anchor") if isinstance(fs.get("volatility_anchor"), dict) else {}
+        if vol_a.get("summary_line"):
+            lines.append(f"- **客观波幅校准锚点**：{vol_a['summary_line']}")
         if fs.get("stock_snapshot"):
             lines.append(f"- **个股快照**：{fs['stock_snapshot']}")
         if fs.get("market_mood"):
@@ -358,6 +361,29 @@ def render_prediction_markdown(prediction: dict[str, Any]) -> tuple[str, str]:
             lines.append(f"- {dim}[{t}]({u})" if u else f"- {dim}{t}")
         lines.append("")
 
+    env_cit = j1.get("env_citation_audit") or {}
+    if env_cit:
+        lines.append("### Python 环境层确定性证据对账")
+        lines.append(
+            f"- **多方命中真实编号 ({len(env_cit.get('bull_verified_ids') or [])})**："
+            f"{', '.join(f'`{x}`' for x in (env_cit.get('bull_verified_ids') or [])) or '无'}"
+            + (
+                f" · ⚠️ 未命中：`{', '.join(env_cit['bull_unverified_refs'])}`"
+                if env_cit.get("bull_unverified_refs")
+                else ""
+            )
+        )
+        lines.append(
+            f"- **空方命中真实编号 ({len(env_cit.get('bear_verified_ids') or [])})**："
+            f"{', '.join(f'`{x}`' for x in (env_cit.get('bear_verified_ids') or [])) or '无'}"
+            + (
+                f" · ⚠️ 未命中：`{', '.join(env_cit['bear_unverified_refs'])}`"
+                if env_cit.get("bear_unverified_refs")
+                else ""
+            )
+        )
+        lines.append("")
+
     fc = j1.get("dispute_fact_check") or {}
     if fc:
         lines.append("### 中立争议事实审计核查")
@@ -374,11 +400,23 @@ def render_prediction_markdown(prediction: dict[str, Any]) -> tuple[str, str]:
                 lines.append(f"   - **信息缺口**：{v['unverified_gaps']}")
         lines.append("")
 
-    # 5. Round 2 Rebuttals
-    lines.append(_sec("第 2 轮：交叉反驳与结辩"))
-    lines.append("")
-    lines.extend(_render_side_r2("多方第 2 轮反击", prediction.get("bull_r2") or {}))
-    lines.extend(_render_side_r2("空方第 2 轮反击", prediction.get("bear_r2") or {}))
+    # 5. Round 2 Rebuttals (only rendered when Round 2 actually executed!)
+    bull_r2 = prediction.get("bull_r2") or {}
+    bear_r2 = prediction.get("bear_r2") or {}
+    has_r2 = bool(
+        bull_r2.get("rebuttals")
+        or bull_r2.get("closing_statement")
+        or bear_r2.get("rebuttals")
+        or bear_r2.get("closing_statement")
+    )
+    if has_r2:
+        lines.append(_sec("第 2 轮：交叉反驳与结辩"))
+        lines.append("")
+        lines.extend(_render_side_r2("多方第 2 轮反击", bull_r2))
+        lines.extend(_render_side_r2("空方第 2 轮反击", bear_r2))
+    else:
+        lines.append("- **自适应单轮直裁**：_首轮无损卷宗与增量检索已完整覆盖核心事实（无新增外部追证资料），自动消融无信息增量的二轮复述。_")
+        lines.append("")
 
     # Optional Mid-week Checks & Weekend Review (dynamic section numbering avoids skipping!)
     if checks or rev:

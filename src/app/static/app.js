@@ -2899,10 +2899,10 @@ function renderLiveDebateView(run, isLiveActive = false) {
 
   const milestones = [
     { name: "数据检索", minPct: 12, donePct: 33 },
-    { name: "事实清洗", minPct: 34, donePct: 48 },
+    { name: "环境校验", minPct: 34, donePct: 48 },
     { name: "首轮辩论", minPct: 49, donePct: 71 },
-    { name: "二轮质证", minPct: 72, donePct: 92 },
-    { name: "终审落槌", minPct: 93, donePct: 100 },
+    { name: "交叉审计", minPct: 72, donePct: 93 },
+    { name: "终审落槌", minPct: 94, donePct: 100 },
   ];
 
   const msHtml = milestones
@@ -3429,12 +3429,30 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
   const priorAuditHtml = j2.prior_version_audit
     ? `<div class="prior-audit-box"><strong>较本周前序版本逻辑审计：</strong>${esc(j2.prior_version_audit)}</div>`
     : "";
+  const hasRound2 = Boolean(
+    (p.bull_r2 && ((p.bull_r2.rebuttals || []).length || p.bull_r2.closing_statement)) ||
+    (p.bear_r2 && ((p.bear_r2.rebuttals || []).length || p.bear_r2.closing_statement))
+  );
+  const envCit = j1.env_citation_audit || null;
+  const envCitHtml = envCit
+    ? `<div class="muted small" style="margin-top:8px; line-height:1.55;">
+        <strong>Python 环境层证据真值对账：</strong>多方有效编号 ${(envCit.bull_verified_ids || []).length} 项${
+          (envCit.bull_unverified_refs || []).length ? `（未命中：${esc(envCit.bull_unverified_refs.join("、"))}）` : ""
+        } · 空方有效编号 ${(envCit.bear_verified_ids || []).length} 项${
+          (envCit.bear_unverified_refs || []).length ? `（未命中：${esc(envCit.bear_unverified_refs.join("、"))}）` : ""
+        }${
+          (envCit.ex_rights_cited_ids || []).length
+            ? ` · ⚠ 除权口径核验：${esc(envCit.ex_rights_cited_ids.join("、"))}`
+            : ""
+        }
+      </div>`
+    : "";
 
   bodyEl.innerHTML = `
     ${versionSwitcherHtml}
     <div class="sub-tabs" id="report-pred-tabs">
       <button class="sub-tab-btn ${initialTab === "verdict" ? "active" : ""}" data-sub="verdict">终审与持仓预案</button>
-      <button class="sub-tab-btn ${initialTab === "rounds" ? "active" : ""}" data-sub="rounds">两轮辩论实录</button>
+      <button class="sub-tab-btn ${initialTab === "rounds" ? "active" : ""}" data-sub="rounds">${hasRound2 ? "两轮辩论实录" : "多空辩论实录"}</button>
       <button class="sub-tab-btn ${initialTab === "track" ? "active" : ""}" data-sub="track">周中追踪 (${checks.length}) & 复盘</button>
       <button class="sub-tab-btn ${initialTab === "evidence" ? "active" : ""}" data-sub="evidence">${dp.total_source_count || 45}源一手证据 (${(dp.evidence_items || []).length})</button>
       ${runLogs.length ? `<button class="sub-tab-btn ${initialTab === "logs" ? "active" : ""}" data-sub="logs">推演日志 (${runLogs.length})</button>` : ""}
@@ -3574,6 +3592,8 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
             : ""
         }
         ${fcData.overall_verification ? `<div class="muted small" style="margin-top:8px;"><strong>中立事实核查摘要：</strong>${esc(fcData.overall_verification)}</div>` : ""}
+        ${envCitHtml}
+        ${j1.evidence_audit ? `<div class="muted small" style="margin-top:6px; line-height:1.55;"><strong>裁判证据审计：</strong>${esc(j1.evidence_audit)}</div>` : ""}
         <details class="arg-sub-details">
           <summary>展开裁判质证问题与第 2 轮追加查证 (${(j1.questions_for_bull || []).length + (j1.questions_for_bear || []).length} 问 · ${followupSources.length} 源) ▾</summary>
           <div class="two-col" style="margin-top:10px;">
@@ -3590,13 +3610,19 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
         </details>
       </div>
 
-      <div class="rounds-toolbar" style="margin-top:16px;">
-        <span class="rounds-stage-label">第 2 轮 · 交叉反驳与答裁判质证</span>
-      </div>
-      <div class="versus-grid">
-        ${renderSideR2("bull", "多方第 2 轮反击", p.bull_r2)}
-        ${renderSideR2("bear", "空方第 2 轮反击", p.bear_r2)}
-      </div>
+      ${
+        hasRound2
+          ? `<div class="rounds-toolbar" style="margin-top:16px;">
+              <span class="rounds-stage-label">第 2 轮 · 交叉反驳与答裁判质证（因定向追证引入新增外部事实而触发）</span>
+            </div>
+            <div class="versus-grid">
+              ${renderSideR2("bull", "多方第 2 轮反击", p.bull_r2)}
+              ${renderSideR2("bear", "空方第 2 轮反击", p.bear_r2)}
+            </div>`
+          : `<div class="inner-block" style="margin-top:14px;">
+              <div class="muted small" style="line-height:1.6;">⚡ <strong>自适应单轮直裁</strong>：首轮 45 源无损卷宗与增量检索已完整覆盖可查证事实（无未解外部信息盲区），已自动消融无信息增量的二轮复述，由裁判结合环境层证据对账直接终审落槌。</div>
+            </div>`
+      }
     </div>
 
     <div class="sub-pane ${initialTab === "track" ? "active" : ""}" id="rep-sub-track">

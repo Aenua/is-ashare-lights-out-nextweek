@@ -3402,6 +3402,7 @@ async def build_stock_evidence_packet(
         "quote": quote,
         "technicals": technicals,
         "chips": chips,
+        "weekly_structure": weekly_struct,
         "profile": profile_res.get("data") if profile_res.get("status") == "ok" else None,
         "consensus": (org_res.get("consensus") if org_res.get("status") == "ok" else None),
         "fund_flow": fund_flow_res.get("summary") if fund_flow_res.get("status") == "ok" else None,
