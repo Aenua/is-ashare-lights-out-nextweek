@@ -344,7 +344,7 @@ def build_bull_r1_prompts(
     {{
       "title": "论点标题(15字内)",
       "reasoning": "详细因果推理：为什么这会推动目标推演周期内走强？",
-      "evidence_refs": ["F17", "或真实新闻标题/URL"],
+      "evidence_refs": ["F17", "G1"],
       "confidence": 0到100整数
     }}
   ],
@@ -405,7 +405,7 @@ def build_bear_r1_prompts(
     {{
       "title": "风险论点标题(15字内)",
       "reasoning": "详细因果推理：为什么这会导致目标推演周期内承压或关灯？",
-      "evidence_refs": ["R19", "或真实新闻标题/URL"],
+      "evidence_refs": ["R19", "G2"],
       "confidence": 0到100整数
     }}
   ],
@@ -426,28 +426,18 @@ def build_judge_r1_prompts(
     citation_audit: dict[str, Any] | None = None,
     has_prior_version: bool = False,
 ) -> tuple[str, str]:
-    last_price = (packet.get("quote") or {}).get("price") or (packet.get("technicals") or {}).get("last_close")
-    rem_days = int((time_ctx or {}).get("remaining_trading_days") or 5)
-    vol_line = ((fact_sheet or {}).get("volatility_anchor") or {}).get("summary_line") or ""
-    vol_note = f"\n- 区间校准真值锚点（已由 Python 算好，请直接参考勿拍脑袋）：{vol_line}" if vol_line else ""
     cit_block = f"\n\n{(citation_audit or {}).get('prompt_block', '')}" if (citation_audit or {}).get("prompt_block") else ""
-    prior_field = (
-        '\n    "prior_version_audit": "对比本周前序版本：哪些逻辑已被前几天实盘验证、哪些已被打破，因此维持或转向当前判断",'
-        if has_prior_version
-        else ""
-    )
 
     system = build_shared_system_prompt(
         packet, fact_sheet, time_ctx=time_ctx, week_label=week_label, shared_prefix=shared_prefix
     )
-    user = f"""【当前角色与任务】你是【独立投研裁判（Judge）】，正在主持 {packet['name']}({packet['symbol']}) 走势辩论的【第1轮交叉审计与自适应直裁】（推演周期：{week_label}，覆盖剩余 {rem_days} 个交易日，参考现价：{last_price} 元）。
-核心纪律（自适应消融机制 —— 无新事实盲区则直接终审落槌，绝不空转传话）：
-- 你手里拥有与多空双方完全一致的【系统共享无损卷宗】（全量 `[Q/T/C/F/R/M/A/N/W/MEM#]` 及 `[G#]`）以及下方 Python 环境层出具的《确定性证据对账单》。请直接利用你的深度推理完成交叉核验！
-- 关于 `followup_queries`（按需第 2 轮联网追证触发器）：
-  1. 若当前 45 源官方卷宗与首轮 `[G#]` 检索已覆盖核心可查证事实（分歧仅在于多空对已知量价/估值/筹码的权重判断），请【必须返回空数组 `[]`】！严禁为了形式主义硬凑搜索词！
-  2. 仅当双方争执某个【卷宗与 `[G#]` 完全缺失、但外部公开网络大概率能查到且足以改变胜负的硬事实盲区】（如某笔海外新签合同真伪、突发监管细节）时，才填写 1~3 条精准核查问题。
-- 关于 `direct_verdict`（自适应终审盲测裁决）：
-  请同步基于当前全部已核实证据给出 100% 客观、刚性、可验证的盲测终审裁决（你不知道用户是否持股或成本价，严禁模棱两可）。当 `followup_queries` 为 `[]`（或外部追证未发现新增资料）时，系统将直接采纳 `direct_verdict` 作为最终裁决，不再浪费二轮复述！{vol_note}
+    user = f"""【当前角色与任务】你是【独立投研裁判（Judge）】，正在主持 {packet['name']}({packet['symbol']}) 走势辩论的【第1轮审理】（推演周期：{week_label}）。
+核心纪律（防止锚定偏差与误杀真数据）：
+- 本轮【严禁】提前给出最终涨跌结论或站队！你必须先凝练核心分歧并向多空双方抛出尖锐质证，看双方在第 2 轮正面交锋中的举证与回应后再落槌！
+- 你手里拥有与多空双方完全一致的【系统共享无损卷宗】（全量 `[Q/T/C/F/R/M/A/N/W/MEM#]` 及首轮外部检索 `[G#]`）以及下方 Python 环境层出具的《确定性证据对账单》。注意：Python 对账单仅核验编号存在性，你仍须对照卷宗原编号正文核查双方是否曲解数字、混淆除权前后口径或错配时间周期；质疑任何一方“数据有误”前必须先核对原编号，绝不可误杀真实一手数据！
+- 关于 `followup_queries`（按需第 2 轮联网追证，0~3 条）：
+  1. 若当前 45 源官方卷宗与首轮 `[G#]` 检索已覆盖核心可查证外部事实（分歧仅在于多空对已知财报/量价/估值/筹码的推理与权重交锋），请直接返回空数组 `[]`，切勿为了形式主义硬凑搜索词！
+  2. 仅当双方争执某个【当前卷宗与 `[G#]` 尚未覆盖、且外部公开网络可查证的硬事实盲区】（如某展会参展/新签订单真伪、换届候选人名单、近期政采中标细节）时，填写 1~3 条 10~45 字清晰核查问题。
 
 【多方第1轮陈述】
 {json.dumps(bull_r1, ensure_ascii=False)}
@@ -457,35 +447,15 @@ def build_judge_r1_prompts(
 
 严格输出 JSON 对象：
 {{
-  "preliminary_observation": "客观中立的交叉审计摘要（评述双方最强硬证据与逻辑短板）",
+  "preliminary_observation": "客观中立的庭审摘要（说明目前双方各自最有力的筹码与逻辑盲区，不提前定性涨跌）",
   "consensus_facts": ["双方都无法否认的2~3个硬事实"],
   "key_disputes": [
-    {{"topic": "争议焦点名称", "bull_claim": "多方主张", "bear_claim": "空方主张", "why_it_matters": "为何这决定本周期走势"}}
+    {{"topic": "争议焦点名称", "bull_claim": "多方主张", "bear_claim": "空方主张", "why_it_matters": "为何这决定本推演周期走势"}}
   ],
-  "questions_for_bull": ["向多方抛出的1~3个关键质证点（供留档或触发二轮追证时使用）"],
-  "questions_for_bear": ["向空方抛出的1~3个关键质证点（供留档或触发二轮追证时使用）"],
+  "questions_for_bull": ["向多方抛出的2~3个尖锐质证问题（逼迫其在第2轮正面回应）"],
+  "questions_for_bear": ["向空方抛出的2~3个尖锐质证问题（逼迫其在第2轮正面回应）"],
   "followup_queries": [],
-  "evidence_audit": "结合 Python 证据对账单，逐项指出双方引用是否扎实、是否存在除权口径混淆或时间错配",
-  "direct_verdict": {{
-    "lights_rating": "必须严格从以下5档选1个：吃大肉 | 小吃一口 | 震荡磨人 | 关灯预警 | 关灯吃面",
-    "expected_direction": "必须严格从以下3个选1个：UP | DOWN | SIDEWAYS",
-    "expected_low_pct": 数字(预期本推演周期收盘涨跌幅下沿%，参考Python波幅校准锚点),
-    "expected_high_pct": 数字(预期本推演周期收盘涨跌幅上沿%，参考Python波幅校准锚点),
-    "confidence": 0到100的整数,
-    "support_price": 数字(关键支撑价位),
-    "resistance_price": 数字(关键压力价位，须高于或等于支撑位),
-    "invalidation_triggers": [
-      "具体可验证的证伪条件1（如：放量跌破XX元且收盘未能收回）",
-      "具体可验证的证伪条件2",
-      "具体可验证的证伪条件3"
-    ],
-    "bull_score_r2": 0到100整数(评估多方本场论据质量),
-    "bear_score_r2": 0到100整数(评估空方本场论据质量),
-    "winning_side": "BULL | BEAR | DRAW",{prior_field}
-    "verdict_summary": "一句话核心终审结论（含明确多空倾角与主要驱动因子）",
-    "detailed_rationale": "300~500字结构化裁判书：为何采信一方、如何权衡大盘情绪与个股筹码/催化、次日及本周期剩余交易日节奏预判",
-    "key_watch_dates": ["本推演周期内需要重点盯盘的具体日期与事件，没有则写空数组"]
-  }}
+  "evidence_audit": "结合 Python 证据对账单与无损卷宗原文，逐项核验双方引用的编号内容是否属实、是否存在曲解数值、除权口径混淆或时间错配"
 }}"""
     return system, user
 
@@ -497,29 +467,31 @@ def build_dispute_fact_check_prompts(
     followup_web_items: list[dict[str, str]] | None = None,
     time_ctx: dict[str, str] | None = None,
     shared_prefix: str = "",
+    citation_audit: dict[str, Any] | None = None,
 ) -> tuple[str, str]:
     """Prompt for high-rigor neutral dispute fact-checker between Round 1 and Round 2."""
     system = build_shared_system_prompt(
         packet, fact_sheet, time_ctx=time_ctx, shared_prefix=shared_prefix
     )
+    cit_txt = f"\n\n{(citation_audit or {}).get('prompt_block', '')}" if (citation_audit or {}).get("prompt_block") else ""
     if followup_web_items:
         followup_txt = "\n\n【第2轮定向检索到的相关资料（已去重过滤并标注信源层级）】\n" + "\n".join(
             f"- [追证{i}] {('[' + x['source_tier'] + '] ') if x.get('source_tier') else ''}({x.get('date','')}) {x.get('title','')}: {x.get('snippet','')} (来源:{x.get('site','')}, URL:{x.get('url','')})"
             for i, x in enumerate(followup_web_items, start=1)
         )
     else:
-        followup_txt = "\n\n【第2轮定向检索到的相关资料】\n（本轮外部定向追证收录为 0 篇，请直接基于系统共享无损卷宗做逐条交叉审计）"
+        followup_txt = "\n\n【第2轮定向检索到的相关资料】\n（本轮外部定向追证为 0 篇，请直接基于系统共享无损卷宗原编号正文做逐条交叉审计）"
 
     user = f"""【当前角色与任务】你是【中立争议事实审计核查员（Neutral Fact-Checker）】。
-你的唯一职责是：针对 {packet['name']}({packet['symbol']}) 第 1 轮辩论中裁判提炼的核心争议焦点，逐条对照【系统共享无损卷宗】全量一手数字与第 2 轮追加检索资料，做 100% 客观、无立场的审计级事实核验。
+你的唯一职责是：针对 {packet['name']}({packet['symbol']}) 第 1 轮辩论中裁判提炼的核心争议焦点，逐条对照【系统共享无损卷宗】全量一手数字与第 2 轮追加检索资料，做 100% 客观、无立场的审计级事实核验（重点抓出“编号虽存在、但把原编号里的数字或因果说反/以偏概全”的情况）。
 严格纪律：
 - 严禁预测涨跌，严禁替多方或空方站队；
-- 必须直接核对无损结构化总表中的原始编号（如 `[T3]` 的 KDJ、`[C6]` 的超大单/小单、`[F*]` 的研报/调研原文与除权标注），若裁判一审误判了某方引用的真实一手数据，必须明确纠偏；
+- 必须直接核对无损结构化总表与公告/调研原文中的原始编号（如 `[T3]` 的 KDJ、`[C6]` 的超大单/小单、`[F*]` 的单家样本或除权标注），若某方曲解了原编号含义或裁判一审误判了真实一手数据，必须明确指正；
 - 同步执行金融数值数量级与除权口径审计，拦截单位错位或除权前未复权价；
 - 无法查证的内容必须如实标注“缺乏证据”并写入 `unverified_gaps`，绝不脑补。
 
 【裁判第1轮核心争议焦点与证据审查】
-{json.dumps({'key_disputes': judge_r1.get('key_disputes', []), 'evidence_audit': judge_r1.get('evidence_audit', '')}, ensure_ascii=False)}{followup_txt}
+{json.dumps({'key_disputes': judge_r1.get('key_disputes', []), 'evidence_audit': judge_r1.get('evidence_audit', '')}, ensure_ascii=False)}{cit_txt}{followup_txt}
 
 严格输出 JSON 对象：
 {{
@@ -565,18 +537,19 @@ def build_round2_rebuttal_prompts(
             f"- [追证{i}] [{x.get('dim_label','争议核查')}] ({x.get('date','')}) {x.get('title','')}: {x.get('snippet','')} [{x.get('url','')}]"
             for i, x in enumerate(followup_web_items, start=1)
         )
-    audit_txt = ""
+    audit_parts: list[str] = []
     if citation_audit and citation_audit.get("prompt_block"):
-        audit_txt = f"\n\n{citation_audit['prompt_block']}"
-    elif dispute_fact_check and dispute_fact_check.get("dispute_verifications"):
-        audit_txt = f"\n\n【中立争议事实审计核查结论（双方须直面事实）】\n{json.dumps(dispute_fact_check, ensure_ascii=False)}"
+        audit_parts.append(citation_audit["prompt_block"])
+    if dispute_fact_check and dispute_fact_check.get("dispute_verifications"):
+        audit_parts.append(f"【中立争议事实审计核查结论（双方须直面事实）】\n{json.dumps(dispute_fact_check, ensure_ascii=False)}")
+    audit_txt = ("\n\n" + "\n\n".join(audit_parts)) if audit_parts else ""
 
-    user = f"""【当前角色与任务】你是【{role_cn}】，因第 2 轮定向追证获取了新的外部事实材料，现在进入 {packet['name']}({packet['symbol']}) 的【第2轮交叉质证辩论】（推演周期：{week_label}）。
-你拥有完整的【系统共享无损卷宗】，并已看到{opp_cn}的第1轮材料、裁判质证清单与第 2 轮新增追证资料。
+    user = f"""【当前角色与任务】你是【{role_cn}】，现在进入 {packet['name']}({packet['symbol']}) 的【第2轮交叉质证辩论】（推演周期：{week_label}）。
+第 1 轮双方处于信息隔离状态，现在你首次看到{opp_cn}的完整第 1 轮论点，同时收到了裁判质证清单与中立争议事实审计核查结论。
 要求：
-1. 重点结合【第2轮追加查证资料 `[追证#]`】正面回应裁判给你的质证问题，不得车轱辘话重复第 1 轮旧文！
-2. 精准反驳{opp_cn}最有杀伤力的 2~3 个论点（指出其被新增追证打破之处、时间错配、已被股价计价或除权口径瑕疵）。
-3. 保持专业诚实：如果新增追证资料确实证伪了己方第 1 轮某项假设，须诚实承认并调整信心分。
+1. 逐条正面回应裁判给你的必答质证问题，不得回避，亦不得车轱辘话照抄第 1 轮旧文；若裁判一审误判了你引用的真实一手编号，可直接引用无损卷宗原编号据理力争。
+2. 精准反驳{opp_cn}第 1 轮最有杀伤力的 2~3 个核心论点（拆穿其估值锚失真、样本单一、时间错配、已被股价计价、除权口径瑕疵或被追证资料证伪之处）。
+3. 保持专业诚实：如果{opp_cn}某个论点或中立审计/追证资料确实证伪了己方某项假设，须诚实承认并在修正后的陈述中说明己方边界或调整信心分。
 
 【己方第1轮材料】
 {json.dumps(own_r1, ensure_ascii=False)}
@@ -633,11 +606,12 @@ def build_judge_r2_verdict_prompts(
             f"- [追证{i}] [{x.get('dim_label','争议核查')}] ({x.get('date','')}) {x.get('title','')}: {x.get('snippet','')} [{x.get('url','')}]"
             for i, x in enumerate(followup_web_items, start=1)
         )
-    fact_check_txt = ""
+    fact_parts: list[str] = []
     if citation_audit and citation_audit.get("prompt_block"):
-        fact_check_txt = f"\n\n{citation_audit['prompt_block']}"
-    elif dispute_fact_check and dispute_fact_check.get("dispute_verifications"):
-        fact_check_txt = f"\n\n【中立争议事实审计核查结论】\n{json.dumps(dispute_fact_check, ensure_ascii=False)}"
+        fact_parts.append(citation_audit["prompt_block"])
+    if dispute_fact_check and dispute_fact_check.get("dispute_verifications"):
+        fact_parts.append(f"【中立争议事实审计核查结论】\n{json.dumps(dispute_fact_check, ensure_ascii=False)}")
+    fact_check_txt = ("\n\n" + "\n\n".join(fact_parts)) if fact_parts else ""
 
     prior_rule = (
         "\n3. 本次属于同一自然周内的周中版本更新：请在 `prior_version_audit` 中明确对比本周前序版本（v1及上一版），指出前几天实盘走势验证了哪些旧判断、打破了哪些旧假设，为何维持或修正评级与关键位。"
@@ -649,7 +623,7 @@ def build_judge_r2_verdict_prompts(
         if has_prior_version
         else ""
     )
-    j1_slim = {k: v for k, v in (judge_r1 or {}).items() if k not in {"direct_verdict", "env_citation_audit"}}
+    j1_slim = {k: v for k, v in (judge_r1 or {}).items() if k not in {"direct_verdict", "env_citation_audit", "env_citation_audit_r2", "dispute_fact_check"}}
     r2_block = (
         f"\n\n【第2轮：多方反击】\n{json.dumps(bull_r2, ensure_ascii=False)}\n\n【第2轮：空方反击】\n{json.dumps(bear_r2, ensure_ascii=False)}"
         if (bull_r2 or bear_r2)

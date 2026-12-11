@@ -21,6 +21,7 @@ from src.db import Database, now_iso
 from src.debate.prompts import (
     build_bear_r1_prompts,
     build_bull_r1_prompts,
+    build_dispute_fact_check_prompts,
     build_judge_r1_prompts,
     build_judge_r2_verdict_prompts,
     build_position_advice_prompts,
@@ -56,9 +57,9 @@ DEBATE_STEP_META: dict[str, tuple[int, str]] = {
     "fact_sheet": (42, "环境确定性校验"),
     "round1_research": (54, "首轮多空调研"),
     "round1_done": (64, "首轮举证完成"),
-    "judge_r1": (72, "裁判交叉审计"),
-    "bocha_followup": (78, "争议焦点追证"),
-    "fact_check": (80, "证据对账校验"),
+    "judge_r1": (70, "裁判一审质证"),
+    "bocha_followup": (76, "争议焦点追证"),
+    "fact_check": (80, "争议事实核查"),
     "judge_r1_done": (84, "进入二轮交锋"),
     "round2_debate": (89, "二轮交叉反击"),
     "round2_done": (93, "交锋结束"),
@@ -1247,12 +1248,12 @@ async def run_weekly_debate(
     if not bear_r1["web_sources"] and not has_r1_web:
         bear_r1["search_highlights"] = []
 
-    # 0ms Deterministic Citation & Ex-Rights Verifier (replaces correlated LLM-as-a-Reviewer!)
+    # 0ms Deterministic Citation & Ex-Rights Verifier
     r1_citation_audit = verify_claims_against_dossier(packet, all_r1_web, bull_r1, bear_r1)
-    await emit("round1_done", "第 1 轮多空独立举证与环境层编号真值对账完成，提交裁判交叉审计...", {"bull_r1": bull_r1, "bear_r1": bear_r1})
+    await emit("round1_done", "第 1 轮多空独立举证与环境层编号对账完成，提交裁判一审质证...", {"bull_r1": bull_r1, "bear_r1": bear_r1})
 
-    # Step 4: Judge R1 Cross-Audit + Adaptive Direct Verdict
-    await emit("judge_r1", "裁判正在结合无损卷宗与环境层对账单开展交叉审计（按需判定是否需要二次追证）...", None)
+    # Step 4: Judge R1 Cross-Examination (strictly no premature verdict -> prevents anchoring bias!)
+    await emit("judge_r1", "第 1 轮裁判正在结合无损卷宗与环境层对账单核查证据并生成《争议焦点与质证清单》...", None)
     j1_sys, j1_usr = build_judge_r1_prompts(
         packet,
         fact_sheet,
@@ -1267,7 +1268,7 @@ async def run_weekly_debate(
     judge_r1, _ = await _call_json_gemini(gemini_client, "judge_r1", j1_sys, j1_usr, tracker, use_google_search=False, temperature=0.22)
     judge_r1["env_citation_audit"] = r1_citation_audit
 
-    # Step 4.5: On-demand Round-2 targeted verification searches (ONLY when Judge R1 flags external blind spots!)
+    # Step 4.5: On-demand Round-2 targeted verification searches (0 calls when no external blind spots remain!)
     followup_web: list[dict[str, str]] = []
     if bocha_client.enabled:
         is_gemini_s = isinstance(bocha_client, GeminiSearchClient)
@@ -1275,7 +1276,7 @@ async def run_weekly_debate(
             packet["name"], code, judge_r1, preserve_natural_query=is_gemini_s
         )
         if not pending_r2_queries:
-            await emit("bocha_followup", "自适应判定：首轮 45 源卷宗与增量检索已覆盖核心可查证事实，无需二次联网追证。", None)
+            await emit("bocha_followup", "首轮 45 源卷宗与增量检索已覆盖核心外部事实，无需额外联网追证（0 次调用）。", None)
         else:
             r2_msg = (
                 f"第 2 轮定向追证：通过 Gemini Search ({bocha_client.model}) 启动 {len(pending_r2_queries)} 路并行核查外部事实盲区..."
@@ -1296,63 +1297,57 @@ async def run_weekly_debate(
                     followup_web, extra_grounding_sources=r2_grounding, include_dim_label=True
                 )
 
-    # Adaptive Round-2 Escalation Gate:
-    # ONLY run Round-2 rebuttal + Judge R2 when Round-2 search actually brought back NEW external facts (`followup_web`)!
-    # Otherwise, avoid zero-information-gain "telephone game" and lock Judge's direct blind verdict immediately.
-    if followup_web:
-        debate_rounds = 2
-        await emit(
-            "judge_r1_done",
-            f"第 2 轮追证捕获 {len(followup_web)} 篇新增外部事实证据，升级进入第 2 轮交叉质证...",
-            {"judge_r1": judge_r1},
-        )
-        await emit("round2_debate", "第 2 轮：多方 & 空方围绕新增追证材料与裁判必答题展开交叉反击...", None)
-        b2_sys, b2_usr = build_round2_rebuttal_prompts(
-            "bull", packet, fact_sheet, bull_r1, bear_r1, judge_r1, target_week, followup_web, None,
-            time_ctx=time_ctx, shared_prefix=shared_prefix, citation_audit=r1_citation_audit,
-        )
-        r2_sys, r2_usr = build_round2_rebuttal_prompts(
-            "bear", packet, fact_sheet, bear_r1, bull_r1, judge_r1, target_week, followup_web, None,
-            time_ctx=time_ctx, shared_prefix=shared_prefix, citation_audit=r1_citation_audit,
-        )
-        (bull_r2, _), (bear_r2, _) = await asyncio.gather(
-            _call_json_gemini(gemini_client, "bull_r2", b2_sys, b2_usr, tracker, use_google_search=False, temperature=0.3),
-            _call_json_gemini(gemini_client, "bear_r2", r2_sys, r2_usr, tracker, use_google_search=False, temperature=0.3),
-        )
-        r2_citation_audit = verify_claims_against_dossier(
-            packet, all_r1_web, bull_r2, bear_r2, followup_web_items=followup_web
-        )
-        judge_r1["env_citation_audit_r2"] = r2_citation_audit
-        await emit("round2_done", "第 2 轮交锋结束，裁判正在综合新增证据撰写最终盲测裁决书...", {"bull_r2": bull_r2, "bear_r2": bear_r2})
+    # Step 4.8: Neutral Dispute Fact-Checker (verifies numerical/semantic fidelity against lossless raw IDs & any R2 facts!)
+    await emit("fact_check", f"主推理模型（{gemini_client.model}）正在对照无损卷宗原编号对核心争议做中立事实审计...", None)
+    fc_sys, fc_usr = build_dispute_fact_check_prompts(
+        packet,
+        fact_sheet,
+        judge_r1,
+        followup_web_items=followup_web,
+        time_ctx=time_ctx,
+        shared_prefix=shared_prefix,
+        citation_audit=r1_citation_audit,
+    )
+    dispute_fact_check, _ = await _call_json_gemini(
+        gemini_client, "dispute_fact_check", fc_sys, fc_usr, tracker, use_google_search=False, temperature=0.15
+    )
+    judge_r1["dispute_fact_check"] = dispute_fact_check
 
-        await emit("judge_r2", "裁判终审落槌：计算关灯评级、预期区间、支撑/压力位与证伪线...", None)
-        j2_sys, j2_usr = build_judge_r2_verdict_prompts(
-            packet, fact_sheet, bull_r1, bear_r1, judge_r1, bull_r2, bear_r2, target_week, followup_web, None,
-            time_ctx=time_ctx, shared_prefix=shared_prefix, has_prior_version=prior_week_context is not None,
-            citation_audit=r2_citation_audit,
-        )
-        judge_r2, _ = await _call_json_gemini(gemini_client, "judge_r2", j2_sys, j2_usr, tracker, use_google_search=False, temperature=0.2)
-    else:
-        debate_rounds = 1
-        bull_r2 = {}
-        bear_r2 = {}
-        direct_verdict = judge_r1.get("direct_verdict")
-        if isinstance(direct_verdict, dict) and direct_verdict.get("lights_rating"):
-            judge_r2 = dict(direct_verdict)
-            await emit(
-                "judge_r2",
-                "无新增外部事实盲区，已跳过冗余二轮复述，裁判完成交叉证据审计并直接终审落槌！",
-                {"judge_r1": judge_r1},
-            )
-        else:
-            # Fallback for custom/OpenAI-compat models that omitted embedded `direct_verdict`
-            await emit("judge_r2", "无新增外部追证资料，跳过二轮复述并直接生成最终盲测裁决...", {"judge_r1": judge_r1})
-            j2_sys, j2_usr = build_judge_r2_verdict_prompts(
-                packet, fact_sheet, bull_r1, bear_r1, judge_r1, {}, {}, target_week, None, None,
-                time_ctx=time_ctx, shared_prefix=shared_prefix, has_prior_version=prior_week_context is not None,
-                citation_audit=r1_citation_audit,
-            )
-            judge_r2, _ = await _call_json_gemini(gemini_client, "judge_r2", j2_sys, j2_usr, tracker, use_google_search=False, temperature=0.2)
+    # Step 5: Mandatory Round-2 Adversarial Cross-Rebuttal (Bull & Bear confront each other's R1 thesis for the first time!)
+    debate_rounds = 2
+    fc_count = len(dispute_fact_check.get("dispute_verifications") or [])
+    await emit(
+        "judge_r1_done",
+        f"裁判一审质证清单已下发（补充 {len(followup_web)} 篇追证资料，完成 {fc_count} 项中立争议审计），进入第 2 轮正面交锋...",
+        {"judge_r1": judge_r1},
+    )
+    await emit("round2_debate", "第 2 轮：多方 & 空方首次交叉审视对方论点，围绕裁判质证与中立审计展开正面反击...", None)
+    b2_sys, b2_usr = build_round2_rebuttal_prompts(
+        "bull", packet, fact_sheet, bull_r1, bear_r1, judge_r1, target_week, followup_web, dispute_fact_check,
+        time_ctx=time_ctx, shared_prefix=shared_prefix, citation_audit=r1_citation_audit,
+    )
+    r2_sys, r2_usr = build_round2_rebuttal_prompts(
+        "bear", packet, fact_sheet, bear_r1, bull_r1, judge_r1, target_week, followup_web, dispute_fact_check,
+        time_ctx=time_ctx, shared_prefix=shared_prefix, citation_audit=r1_citation_audit,
+    )
+    (bull_r2, _), (bear_r2, _) = await asyncio.gather(
+        _call_json_gemini(gemini_client, "bull_r2", b2_sys, b2_usr, tracker, use_google_search=False, temperature=0.3),
+        _call_json_gemini(gemini_client, "bear_r2", r2_sys, r2_usr, tracker, use_google_search=False, temperature=0.3),
+    )
+    r2_citation_audit = verify_claims_against_dossier(
+        packet, all_r1_web, bull_r2, bear_r2, followup_web_items=followup_web
+    )
+    judge_r1["env_citation_audit_r2"] = r2_citation_audit
+    await emit("round2_done", "第 2 轮交锋结束，裁判正在撰写最终盲测裁决书...", {"bull_r2": bull_r2, "bear_r2": bear_r2})
+
+    # Step 6: Judge R2 Final Blind Verdict
+    await emit("judge_r2", "裁判终审落槌：计算关灯评级、预期区间、支撑/压力位与证伪线...", None)
+    j2_sys, j2_usr = build_judge_r2_verdict_prompts(
+        packet, fact_sheet, bull_r1, bear_r1, judge_r1, bull_r2, bear_r2, target_week, followup_web, dispute_fact_check,
+        time_ctx=time_ctx, shared_prefix=shared_prefix, has_prior_version=prior_week_context is not None,
+        citation_audit=r2_citation_audit,
+    )
+    judge_r2, _ = await _call_json_gemini(gemini_client, "judge_r2", j2_sys, j2_usr, tracker, use_google_search=False, temperature=0.2)
 
     # Post-verdict deterministic price/range/enum hard guardrails
     judge_r2 = enforce_verdict_guardrails(judge_r2, packet, time_ctx=time_ctx)
@@ -1382,7 +1377,7 @@ async def run_weekly_debate(
         "bocha_enabled": bocha_client.enabled,
         "custom_focus": custom_focus,
         "debate_rounds": debate_rounds,
-        "architecture": "adaptive_env_harness_v2",
+        "architecture": "two_round_env_harness_v2",
     }
 
     stored_packet = {

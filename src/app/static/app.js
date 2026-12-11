@@ -3251,8 +3251,8 @@ function renderLiveDebateView(run, isLiveActive = false) {
   const milestones = [
     { name: "数据检索", minPct: 12, donePct: 33 },
     { name: "环境校验", minPct: 34, donePct: 48 },
-    { name: "首轮辩论", minPct: 49, donePct: 71 },
-    { name: "交叉审计", minPct: 72, donePct: 93 },
+    { name: "首轮辩论", minPct: 49, donePct: 69 },
+    { name: "二轮质证", minPct: 70, donePct: 93 },
     { name: "终审落槌", minPct: 94, donePct: 100 },
   ];
 
@@ -3966,7 +3966,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
       ${
         hasRound2
           ? `<div class="rounds-toolbar" style="margin-top:16px;">
-              <span class="rounds-stage-label">第 2 轮 · 交叉反驳与答裁判质证（因定向追证引入新增外部事实而触发）</span>
+              <span class="rounds-stage-label">第 2 轮 · 交叉反驳与答裁判质证</span>
             </div>
             <div class="versus-grid">
               ${renderSideR2("bull", "多方第 2 轮反击", p.bull_r2)}

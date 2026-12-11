@@ -18,22 +18,54 @@ from typing import Any
 VALID_LIGHTS_RATINGS = ("吃大肉", "小吃一口", "震荡磨人", "关灯预警", "关灯吃面")
 VALID_DIRECTIONS = ("UP", "DOWN", "SIDEWAYS")
 
-_EVIDENCE_ID_RE = re.compile(r"\b(MEM\d+|[QTCFRMANWG]\d+)\b|追证(\d+)")
+_EVIDENCE_ID_RE = re.compile(r"\b(MEM\d+|[QTCFRMANWG]\d+|WEB\d+)\b|追证(\d+)")
 _AIM_PRICE_RE = re.compile(r"(?:目标价|成交价)\s*([0-9]+(?:\.[0-9]+)?)\s*元")
-_HARD_RISK_KEYWORDS = (
+_EXPLICIT_RISK_TAGS = (
     "【风险关注】",
     "【应收账款高增警惕】",
     "【高商誉减值风险】",
-    "减持",
+    "[减持]",
+    "[风险提示]",
+)
+_SEVERE_RISK_TERMS = (
     "立案",
     "问询函",
     "监管函",
     "警示函",
-    "退市",
-    "冻结",
-    "违约",
-    "亏损",
-    "限售股解禁",
+    "退市风险",
+    "实施退市",
+    "其他风险警示",
+    "被冻结",
+    "司法冻结",
+    "轮候冻结",
+    "债务违约",
+    "逾期未还",
+    "业绩预亏",
+    "由盈转亏",
+)
+_R_CATEGORY_RISK_WORDS = ("减持", "解禁", "质押", "亏损", "违约", "冻结")
+_BENIGN_NEGATIONS = (
+    "近期无",
+    "暂无",
+    "无披露",
+    "无新披露",
+    "无5%以上",
+    "无高管",
+    "无限售",
+    "无股权质押",
+    "无质押",
+    "无违规",
+    "无重大诉讼",
+    "无减持",
+    "未减持",
+    "不减持",
+    "终止减持",
+    "未发生",
+    "不存在",
+    "扭亏",
+    "减亏",
+    "亏损收窄",
+    "坏账损失",
 )
 
 
@@ -166,13 +198,16 @@ def build_deterministic_dossier_audit(
                         f"[{ev_id}] 提及价格 {val} 元偏离当前现价({last_price}元)逾1倍，疑似旧除权口径或极端值，禁止盲目当作短期目标价"
                     )
 
-        # Extract genuine hard risk items (skipping benign "无...记录" / "近18个月无新披露" negative confirmations)
-        is_benign_empty = any(
-            neg in txt
-            for neg in ("无5%以上重要大股东增减持", "无新披露", "无限售股解禁", "无违规或重大诉讼")
-        )
-        if not is_benign_empty and (ev_id.startswith("R") or any(kw in txt for kw in _HARD_RISK_KEYWORDS)):
-            if any(kw in txt for kw in _HARD_RISK_KEYWORDS):
+        # Extract genuine hard risk items while avoiding false positives on "无披露的高管增减持" / "承诺不减持" / "同比扭亏"
+        has_explicit_tag = any(tag in txt for tag in _EXPLICIT_RISK_TAGS)
+        is_benign_negated = (not has_explicit_tag) and any(neg in txt for neg in _BENIGN_NEGATIONS)
+        if not is_benign_negated:
+            is_hard_risk = (
+                has_explicit_tag
+                or any(term in txt for term in _SEVERE_RISK_TERMS)
+                or (ev_id.startswith("R") and any(w in txt for w in _R_CATEGORY_RISK_WORDS))
+            )
+            if is_hard_risk:
                 short_txt = txt[:96] + ("..." if len(txt) > 96 else "")
                 risk_red_flags.append(f"[{ev_id}/{cat}] {short_txt}")
 
@@ -210,10 +245,12 @@ def _audit_side_points(
     valid_ids: set[str],
     ex_rights_ids: set[str],
     valid_urls: set[str],
+    valid_titles: list[str] | None = None,
 ) -> dict[str, Any]:
     verified_ids: list[str] = []
     unverified_refs: list[str] = []
     ex_rights_hits: list[str] = []
+    norm_titles = [t.strip().lower() for t in (valid_titles or []) if len(t.strip()) >= 4]
 
     for pt in points or []:
         if not isinstance(pt, dict):
@@ -239,11 +276,23 @@ def _audit_side_points(
                         if cid not in unverified_refs:
                             unverified_refs.append(cid)
             elif r_str.startswith(("http://", "https://")):
-                if valid_urls and r_str not in valid_urls and r_str not in unverified_refs:
+                if r_str in valid_urls:
+                    tag = f"URL:{r_str[:36]}"
+                    if tag not in verified_ids:
+                        verified_ids.append(tag)
+                elif r_str[:60] not in unverified_refs:
                     unverified_refs.append(r_str[:60])
             else:
-                # Free-text citation without canonical [ID] or verified URL
-                pass
+                r_low = r_str.lower()
+                matched_title = len(r_low) >= 6 and any(r_low in t or t in r_low for t in norm_titles)
+                if matched_title:
+                    tag = f"标题:{r_str[:24]}"
+                    if tag not in verified_ids:
+                        verified_ids.append(tag)
+                else:
+                    flag = f"无编号文本:{r_str[:32]}"
+                    if flag not in unverified_refs:
+                        unverified_refs.append(flag)
 
     return {
         "verified_ids": verified_ids,
@@ -263,6 +312,7 @@ def verify_claims_against_dossier(
     valid_ids: set[str] = set()
     ex_rights_ids: set[str] = set()
     valid_urls: set[str] = set()
+    valid_titles: list[str] = []
 
     for ev in packet.get("evidence_items") or []:
         eid = str(ev.get("id") or "").strip()
@@ -277,35 +327,44 @@ def verify_claims_against_dossier(
         u = str(w.get("url") or "").strip()
         if u:
             valid_urls.add(u)
+        t = str(w.get("title") or "").strip()
+        if t:
+            valid_titles.append(t)
 
     for idx, fw in enumerate(followup_web_items or [], start=1):
         valid_ids.add(f"追证{idx}")
         u = str(fw.get("url") or "").strip()
         if u:
             valid_urls.add(u)
+        t = str(fw.get("title") or "").strip()
+        if t:
+            valid_titles.append(t)
 
     for s in (bull_data.get("web_sources") or []) + (bear_data.get("web_sources") or []):
         u = str((s or {}).get("url") or "").strip()
         if u:
             valid_urls.add(u)
+        t = str((s or {}).get("title") or "").strip()
+        if t:
+            valid_titles.append(t)
 
     bull_pts = bull_data.get("points") or bull_data.get("rebuttals") or []
     bear_pts = bear_data.get("points") or bear_data.get("rebuttals") or []
 
-    bull_audit = _audit_side_points(bull_pts, valid_ids, ex_rights_ids, valid_urls)
-    bear_audit = _audit_side_points(bear_pts, valid_ids, ex_rights_ids, valid_urls)
+    bull_audit = _audit_side_points(bull_pts, valid_ids, ex_rights_ids, valid_urls, valid_titles=valid_titles)
+    bear_audit = _audit_side_points(bear_pts, valid_ids, ex_rights_ids, valid_urls, valid_titles=valid_titles)
 
     lines = [
-        "【Python 环境层确定性证据对账单（100% 真值核验，替代主观猜测）】",
+        "【Python 环境层确定性证据对账单（仅核验编号/URL真实存在，原编号内的具体数值与因果仍须核对卷宗原文）】",
         f"- 多方已命中真实卷宗编号 ({len(bull_audit['verified_ids'])})：{', '.join(bull_audit['verified_ids']) or '无标准编号引用'}"
         + (
-            f"；⚠️ 查无此编号/未登记来源：{', '.join(bull_audit['unverified_refs'])}（须降权或剔除！）"
+            f"；⚠️ 查无此编号/无编号自由引用：{', '.join(bull_audit['unverified_refs'])}（须严审降权或剔除！）"
             if bull_audit["unverified_refs"]
             else "（无伪造编号）"
         ),
         f"- 空方已命中真实卷宗编号 ({len(bear_audit['verified_ids'])})：{', '.join(bear_audit['verified_ids']) or '无标准编号引用'}"
         + (
-            f"；⚠️ 查无此编号/未登记来源：{', '.join(bear_audit['unverified_refs'])}（须降权或剔除！）"
+            f"；⚠️ 查无此编号/无编号自由引用：{', '.join(bear_audit['unverified_refs'])}（须严审降权或剔除！）"
             if bear_audit["unverified_refs"]
             else "（无伪造编号）"
         ),

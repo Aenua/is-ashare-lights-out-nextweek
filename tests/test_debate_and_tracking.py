@@ -88,7 +88,7 @@ class MockGemini(GeminiClient):
                 "search_highlights": ["2026-12-05 机构下调板块增速预期"],
             }
             sources = [{"title": "反共识风控", "url": "https://example.com/bear"}]
-        elif "第1轮审理" in combined or "第1轮交叉审计" in combined:
+        elif "第1轮审理" in combined:
             payload = {
                 "preliminary_observation": "多方看资金回流，空方看上方套牢盘压制，核心在于量能能否突破。",
                 "consensus_facts": ["现价位于1513元附近"],
@@ -97,22 +97,6 @@ class MockGemini(GeminiClient):
                 "questions_for_bear": ["若大盘放量普涨空方逻辑如何失效？"],
                 "followup_queries": ["贵州茅台 批价 动销", "贵州茅台 渠道 库存"],
                 "evidence_audit": "双方均引用了有效证据。",
-                "direct_verdict": {
-                    "lights_rating": "小吃一口",
-                    "expected_direction": "UP",
-                    "expected_low_pct": 1.0,
-                    "expected_high_pct": 4.5,
-                    "confidence": 74,
-                    "support_price": 1480.0,
-                    "resistance_price": 1565.0,
-                    "invalidation_triggers": ["放量跌破1480元", "突发负面政策或减持"],
-                    "bull_score_r2": 80,
-                    "bear_score_r2": 72,
-                    "winning_side": "BULL",
-                    "verdict_summary": "资金回流叠加估值托底，下周震荡偏强，小幅吃肉概率较大。",
-                    "detailed_rationale": "综合多空独立举证，多方证据更扎实，但仍需关注1565元压力区。",
-                    "key_watch_dates": ["周三社融数据"],
-                },
             }
             sources = []
         elif "中立争议事实审计核查员" in combined:
@@ -267,11 +251,14 @@ def test_full_debate_tracking_revision_and_review_loop(tmp_path: Path) -> None:
     assert "done" in steps_seen
 
     # CRITICAL INVARIANT:
-    # 1) Blocking `fact_sheet` & correlated `dispute_fact_check` & zero-new-evidence R2 are ablated -> only 3 blind calls (bull_r1, bear_r1, judge_r1) & 0 cleaning LLM calls!
-    # 2) User's personal cost (1388.88) NEVER leaked into blind prompts!
+    # 1) Blocking `fact_sheet` LLM digest remains ablated (0 cleaning LLM calls; primary texts go losslessly into shared prefix)!
+    # 2) Full 2-round cross-rebuttal + neutral Judge R1 + neutral Dispute Fact-Checker always execute -> 7 blind calls, all sharing identical prefix!
+    # 3) User's personal cost (1388.88) NEVER leaked into blind prompts!
     assert len(mock_ds.prompts) == 0
-    assert len(mock_gm.blind_prompts) == 3  # bull_r1, bear_r1, judge_r1 (adaptive 1-round direct verdict)
-    assert v1["model_config"]["debate_rounds"] == 1
+    assert len(mock_gm.blind_prompts) == 7  # bull_r1, bear_r1, judge_r1, dispute_fact_check, bull_r2, bear_r2, judge_r2
+    assert v1["model_config"]["debate_rounds"] == 2
+    shared_sys = mock_gm.blind_prompts[0][0]
+    assert all(sys_t == shared_sys for sys_t, _ in mock_gm.blind_prompts), "All 7 blind stages must share byte-identical systemInstruction"
     for sys_text, usr_text in mock_gm.blind_prompts:
         assert "1388.88" not in sys_text and "1388.88" not in usr_text, "Position cost leaked into blind stage"
 
@@ -393,13 +380,12 @@ def test_deep_web_research_6_plus_2_and_dedupe(tmp_path: Path) -> None:
     # When Bocha is enabled, Gemini does NOT run redundant unfiltered Google Search
     assert all(flag is False for flag in mock_gm.google_search_flags)
 
-    # Blocking `fact_sheet` & correlated `dispute_fact_check` LLM calls are ablated (0 cleaning LLM calls)
+    # Blocking `fact_sheet` LLM digest remains ablated (0 cleaning LLM calls)
     assert len(mock_ds.prompts) == 0
 
-    # All 6 blind stages (escalated 2-round debate because R2 search returned 2 new external facts!)
-    # share ONE 100% byte-identical systemInstruction from token 0 (true Gemini Implicit Prefix Caching!)
+    # All 7 blind stages share ONE 100% byte-identical systemInstruction from token 0 (true Gemini Implicit Prefix Caching!)
     assert pred["model_config"]["debate_rounds"] == 2
-    assert len(mock_gm.blind_prompts) == 6  # bull_r1, bear_r1, judge_r1, bull_r2, bear_r2, judge_r2
+    assert len(mock_gm.blind_prompts) == 7  # bull_r1, bear_r1, judge_r1, dispute_fact_check, bull_r2, bear_r2, judge_r2
     sys_prompts = [s for s, _ in mock_gm.blind_prompts]
     assert len(set(sys_prompts)) == 1
     shared_sys = sys_prompts[0]
@@ -414,15 +400,16 @@ def test_deep_web_research_6_plus_2_and_dedupe(tmp_path: Path) -> None:
     # Duplicate URL only appears once across all web extracts
     assert shared_sys.count("https://dup.example.com/same") <= 1
 
-    # Deterministic Python Environmental Citation Verifier replaced same-model LLM fact-checker
+    # Deterministic Python Environmental Citation Verifier + Neutral Dispute Fact-Checker work together
     env_cit = pred["judge_r1"].get("env_citation_audit") or {}
     assert "Q1" in (env_cit.get("bull_verified_ids") or [])
     assert "C6" in (env_cit.get("bear_verified_ids") or [])
+    assert (pred["judge_r1"].get("dispute_fact_check") or {}).get("dispute_verifications")
 
-    # Round-2 follow-up evidence + Python citation audit injected into Round-2 prompts & Judge R2
+    # Round-2 follow-up evidence + Python citation audit + Neutral Fact-Checker injected into Round-2 prompts & Judge R2
     assert len(pred["judge_r1"].get("followup_web_sources") or []) == 2
     assert sum(1 for _, u in mock_gm.blind_prompts if "第2轮针对裁判争议焦点的追加查证资料" in u) == 2
-    assert sum(1 for _, u in mock_gm.blind_prompts if "Python 环境层确定性证据对账单" in u) == 4
+    assert sum(1 for _, u in mock_gm.blind_prompts if "Python 环境层确定性证据对账单" in u) == 5
     assert any("第2轮针对争议焦点的追加核查证据" in u for _, u in mock_gm.blind_prompts)
 
 
@@ -1494,6 +1481,9 @@ def test_environmental_verifiers_and_adaptive_round2_ablation() -> None:
             {"id": "F8", "category": "卖方研报", "source": "em_broker_reports", "date": "2025-05-01", "text": "目标价 2600 元[除权前未复权价，按后序送转折算≈1857.14元]"},
             {"id": "F9", "category": "卖方研报", "source": "em_broker_reports", "date": "2026-11-20", "text": "目标价 4200 元"},
             {"id": "A1", "category": "公司公告", "source": "em_announcements", "date": "2026-12-09", "text": "【风险关注】[减持] 股东减持计划预披露公告"},
+            {"id": "R12", "category": "高管增减持明细", "source": "em_insider_trades", "date": "", "text": "近期无披露的高管增减持记录。"},
+            {"id": "A2", "category": "公司公告", "source": "em_announcements", "date": "2026-12-08", "text": "控股股东承诺未来12个月不减持公司股份"},
+            {"id": "N2", "category": "个股资讯", "source": "em_stock_news", "date": "2026-12-10", "text": "三季报同比扭亏为盈，应收票据坏账损失转回"},
             {"id": "N1", "category": "个股资讯", "source": "em_stock_news", "date": "2026-12-10", "text": "中秋动销平稳 — 经销商库存良性"},
             {"id": "W1", "category": "财联社电报", "source": "cls_telegraph", "date": "2026-12-10", "text": "白酒板块午后回暖"},
         ],
@@ -1510,22 +1500,25 @@ def test_environmental_verifiers_and_adaptive_round2_ablation() -> None:
     assert any("F8" in w and "除权前" in w for w in audit["anomaly_warnings"])
     assert any("F9" in w and "4200" in w for w in audit["anomaly_warnings"])
     assert any("A1" in r and "减持" in r for r in audit["risk_red_flags"])
+    assert not any("R12" in r or "A2" in r or "N2" in r for r in audit["risk_red_flags"]), "Benign negations/turnarounds must not trigger false risk flags"
     assert any("em_lockup" in m for m in audit["missing_data_notes"])
 
     # 3. Lossless shared prefix now preserves [N1] news and [W1] telegraph directly without fact_sheet summarization loss
     prefix = build_shared_dossier_prefix(pkt, audit, time_ctx={"remaining_trading_days": 2})
     assert "[N1]" in prefix and "[W1]" in prefix and "客观历史波动校准锚点" in prefix
 
-    # 4. Citation verifier catches hallucinated IDs ([F999]) and flags ex-rights citations ([F8])
+    # 4. Citation verifier catches hallucinated IDs ([F999]), ungrounded free-text refs, and flags ex-rights citations ([F8])
     cit = verify_claims_against_dossier(
         pkt,
-        [{"title": "互动易", "url": "https://sns.sseinfo.com/1"}],
-        {"points": [{"title": "看多", "evidence_refs": ["Q1", "F8", "G1", "F999"]}]},
-        {"points": [{"title": "看空", "evidence_refs": ["A1", "N1"]}]},
+        [{"title": "互动易回复渠道库存正常", "url": "https://sns.sseinfo.com/1"}],
+        {"points": [{"title": "看多", "evidence_refs": ["Q1", "F8", "G1", "F999", "据某券商私下口头传闻"]}]},
+        {"points": [{"title": "看空", "evidence_refs": ["A1", "N1", "互动易回复渠道库存正常"]}]},
     )
     assert cit["bull_verified_ids"] == ["Q1", "F8", "G1"]
-    assert cit["bull_unverified_refs"] == ["F999"]
-    assert cit["bear_verified_ids"] == ["A1", "N1"]
+    assert "F999" in cit["bull_unverified_refs"]
+    assert any("无编号文本:" in x for x in cit["bull_unverified_refs"])
+    assert "A1" in cit["bear_verified_ids"] and "N1" in cit["bear_verified_ids"]
+    assert cit["bear_unverified_refs"] == []
     assert cit["ex_rights_cited_ids"] == ["F8"]
 
     # 5. Post-verdict hard guardrails repair inverted support/resistance, inverted range, and invalid enums
