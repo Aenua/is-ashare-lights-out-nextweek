@@ -3019,7 +3019,270 @@ function updateActiveDebateCardInPlace() {
   }
 }
 
+let _activeStackOverflowMenu = null;
+function closeStackOverflowMenu() {
+  if (_activeStackOverflowMenu) {
+    _activeStackOverflowMenu.remove();
+    _activeStackOverflowMenu = null;
+  }
+}
+document.addEventListener("click", () => closeStackOverflowMenu());
+
+function _getW49DemoPredictionsFor601975() {
+  const versionsMeta = [
+    { id: -4901, version: 1, lights_rating: "小口吃肉", expected_direction: "UP", confidence: 66, low: -2.0, high: 4.1, sup: 3.40, res: 3.66, created_at: "2026-11-30T19:50:00", summary: "成品油运价季节性回暖，回踩年线具备安全边际" },
+    { id: -4902, version: 2, lights_rating: "小口吃肉", expected_direction: "UP", confidence: 70, low: -1.6, high: 4.5, sup: 3.42, res: 3.68, created_at: "2026-12-01T20:30:00", summary: "MR船型日租金延续小幅抬升，维持震荡偏多节奏" },
+    { id: -4903, version: 3, lights_rating: "震荡磨人", expected_direction: "SIDEWAYS", confidence: 72, low: -3.2, high: 2.9, sup: 3.38, res: 3.64, created_at: "2026-12-02T21:05:00", summary: "上方3.65元筹码密集区换手偏弱，下调上行斜率至箱体震荡" },
+    { id: -4904, version: 4, lights_rating: "谨慎关灯", expected_direction: "DOWN", confidence: 69, low: -4.5, high: 1.2, sup: 3.34, res: 3.56, created_at: "2026-12-03T20:40:00", summary: "板块主力资金单日净流出扩大，短线转入防守控仓" },
+    { id: -4905, version: 5, lights_rating: "震荡磨人", expected_direction: "SIDEWAYS", confidence: 76, low: -2.8, high: 2.6, sup: 3.38, res: 3.62, created_at: "2026-12-04T21:15:00", summary: "缩量回踩3.40元企稳止跌，周五收官回归窄幅震荡格局" },
+  ];
+  const verSummaryList = versionsMeta.map((m) => ({
+    id: m.id,
+    version: m.version,
+    lights_rating: m.lights_rating,
+    expected_direction: m.expected_direction,
+    confidence: m.confidence,
+    created_at: m.created_at,
+  }));
+  return versionsMeta
+    .slice()
+    .reverse()
+    .map((m) => ({
+      id: m.id,
+      root_id: -4901,
+      _isDemo: true,
+      symbol: "601975",
+      stock_name: "招商南油",
+      iso_week: "2026-W49",
+      week_label: "2026-W49 (12/01-12/05 示例)",
+      version: m.version,
+      lights_rating: m.lights_rating,
+      expected_direction: m.expected_direction,
+      confidence: m.confidence,
+      expected_low_pct: m.low,
+      expected_high_pct: m.high,
+      support_price: m.sup,
+      resistance_price: m.res,
+      created_at: m.created_at,
+      review_count: 0,
+      versions: verSummaryList,
+      invalidation_triggers: [`放量跌破 ¥${m.sup.toFixed(2)} 关键支撑位`, `带量突破 ¥${m.res.toFixed(2)} 则上移箱体`],
+      judge_r2: {
+        verdict_summary: `${m.summary}（W49 五卡堆叠交互示例 · v${m.version}）`,
+        bull_score_r2: m.expected_direction === "UP" ? 74 : 66,
+        bear_score_r2: m.expected_direction === "DOWN" ? 75 : 68,
+        verdict_points: [
+          {
+            title: "运价基本面托底与上方套牢盘博弈",
+            reasoning: `当前处于 W49 第 ${m.version} 次推演示例：成品油运价提供底部估值支撑，但 ¥${m.res.toFixed(2)} 一带历史筹码峰对缩量反弹构成客观压制。`,
+            evidence_refs: ["Q1", "T3"],
+          },
+          {
+            title: "量能决定箱体突破有效性",
+            reasoning: `在换手率未显著放大至近20日均值1.3倍以上之前，围绕 ¥${m.sup.toFixed(2)} ~ ¥${m.res.toFixed(2)} 区间应对胜率更高。`,
+            evidence_refs: ["T5", "F1"],
+          },
+        ],
+      },
+      position_advice: {
+        action_summary: `围绕 ¥${m.sup.toFixed(2)}~¥${m.res.toFixed(2)} 区间网格应对`,
+        position_status: "多卡堆叠 UI 示例数据（确认视觉与动效后可随时移除）",
+        if_breakout_resistance: `放量突破减仓兑现：若盘中带量站稳 ¥${m.res.toFixed(2)}，分批兑现波段浮盈。`,
+        if_break_support: `破位严格止损控仓：若收盘有效跌破 ¥${m.sup.toFixed(2)}，暂停低吸并收缩仓位。`,
+        if_sideways: `区间内耐心持仓等待：在 ¥${m.sup.toFixed(2)}~¥${m.res.toFixed(2)} 窄幅波动期间不做追涨杀跌。`,
+        risk_control_line: `纪律底线锁死 ¥${m.sup.toFixed(2)}：跌破后次日反抽无量必须执行减仓纪律。`,
+      },
+      bull_r1: {
+        stance_strength: 7,
+        core_thesis: "亚太成品油运价底部企稳，低估值与现金流提供充足安全垫。",
+        points: [{ title: "低估值高现金流护城河稳固", reasoning: "资产负债率持续优化，经营性现金流充沛，下行空间受限。", evidence_refs: ["F1"], confidence: 75 }],
+      },
+      bear_r1: {
+        stance_strength: 7,
+        core_thesis: "板块资金尚未形成合力，上方筹码密集区需要充分换手消化。",
+        points: [{ title: "上方均线与筹码峰双重压制", reasoning: "近期反弹成交额未同步放大，冲高易遭遇解套盘抛压。", evidence_refs: ["T3"], confidence: 74 }],
+      },
+      judge_r1: {
+        preliminary_observation: "多方胜在下行安全边际，空方胜在短期量能不足约束。",
+        key_disputes: [{ topic: "短期量能能否支撑突破前高", bull_claim: "运价回升将吸引增量资金回流", bear_claim: "当前换手率不足以消化上方筹码峰" }],
+      },
+      bull_r2: {
+        updated_confidence: 68,
+        closing_statement: "即使短期难以单边突破，回踩支撑位后的赔率依然占优。",
+        rebuttals: [{ target_opponent_point: "换手率不足难以上攻", counter_argument: "缩量同样说明下方惜售明显，抛压已显著衰减。", evidence_refs: ["T5"] }],
+      },
+      bear_r2: {
+        updated_confidence: 71,
+        closing_statement: "惜售不等于主动买盘，缺乏增量资金配合时冲高宜防守。",
+        rebuttals: [{ target_opponent_point: "底部惜售支撑反弹", counter_argument: "板块整体资金净流出背景下，独立走强概率偏低。", evidence_refs: ["M32"] }],
+      },
+      data_packet: { ok_source_count: 45, total_source_count: 45, evidence_items: [] },
+    }));
+}
+
+function getEffectiveStockPredictions(symbol, rawItems) {
+  const base = Array.isArray(rawItems) ? rawItems.slice() : [];
+  if (symbol === "601975") {
+    const hasRealW49Multi = base.filter((x) => (x.iso_week || "") === "2026-W49").length >= 2;
+    if (!hasRealW49Multi) {
+      base.push(..._getW49DemoPredictionsFor601975());
+    }
+  }
+  return base;
+}
+
+const MAX_WEEK_STACK_LAYERS = 5;
+const STACK_HOVER_STEP_PX = 28;
+const STACK_REST_STEP_PX = 4;
+
+function _buildWeekDossiers(symbol) {
+  const effectiveItems = getEffectiveStockPredictions(symbol, state.stockPredictions || []);
+  const dossierMap = new Map();
+  for (const p of effectiveItems) {
+    const wkKey = p.iso_week || p.week_label || `id_${p.root_id || p.id}`;
+    if (!dossierMap.has(wkKey)) {
+      dossierMap.set(wkKey, { wkKey, items: [p], reviewed: (p.review_count || 0) > 0 });
+    } else {
+      const g = dossierMap.get(wkKey);
+      g.items.push(p);
+      if ((p.review_count || 0) > 0) g.reviewed = true;
+    }
+  }
+  const dossiers = Array.from(dossierMap.values());
+  for (const g of dossiers) {
+    g.items.sort((a, b) => ((b.version || 1) - (a.version || 1)) || (Math.abs(b.id) - Math.abs(a.id)));
+  }
+  return dossiers;
+}
+
+function _buildSingleHistoryCardHtml(p, g, { isStacked = false, depth = 0 } = {}) {
+  const iconCheck = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`;
+  const iconRevise = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`;
+  const iconReview = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/></svg>`;
+  const iconTrash = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>`;
+
+  const timeShort = (p.created_at || "").replace("T", " ").slice(5, 16);
+  const wkShort = p.iso_week || "";
+  const verNum = p.version || 1;
+  const demoTag = p._isDemo ? " · 示例" : "";
+  const revTag = g.reviewed ? " · 已复盘" : "";
+  const rangeStr = (p.expected_low_pct != null && p.expected_high_pct != null)
+    ? `${fmtPct(p.expected_low_pct)} ~ ${fmtPct(p.expected_high_pct)}`
+    : "--";
+  const supStr = p.support_price != null ? `¥${fmtPrice(p.support_price)}` : "--";
+  const resStr = p.resistance_price != null ? `¥${fmtPrice(p.resistance_price)}` : "--";
+
+  const mw = state.midweekChecks[p.id] || null;
+  const mwTargetId = mw?.targetPredId || p.id;
+  const isChecking = mw?.status === "running";
+  const isCheckDone = mw?.status === "done";
+  const isCheckErr = mw?.status === "error";
+
+  let cardStateCls = "";
+  let fxHtml = "";
+  let footerHtml = `
+        <div class="pred-card-footer">
+          <button type="button" class="pred-icon-btn" data-tip="周中快检" aria-label="周中快检" onclick="event.stopPropagation(); triggerMidweekCheck(${p.id})">${iconCheck}</button>
+          <button type="button" class="pred-icon-btn warn" data-tip="更新推演" aria-label="更新本周推演" onclick="event.stopPropagation(); triggerUpdateWeekDebate()">${iconRevise}</button>
+          <button type="button" class="pred-icon-btn" data-tip="周末复盘" aria-label="本周全轨迹复盘" onclick="event.stopPropagation(); triggerWeeklyReview(${p.id})">${iconReview}</button>
+          <button type="button" class="pred-icon-btn warn" data-tip="删除此版" aria-label="删除推演记录" onclick="event.stopPropagation(); deletePrediction(${p.id}, false)">${iconTrash}</button>
+        </div>`;
+
+  if (isChecking) {
+    cardStateCls = " is-checking";
+    fxHtml = `
+      <div class="pred-check-fx" aria-hidden="true">
+        <div class="pred-check-beam"></div>
+      </div>`;
+    footerHtml = `
+        <div class="pred-card-footer pred-check-footer is-running" onclick="event.stopPropagation()">
+          <span class="pred-check-status">
+            <span class="pred-check-pulse-icon">${iconCheck}</span>
+            <span>周中快检中...</span>
+          </span>
+        </div>`;
+  } else if (isCheckDone) {
+    const sev = String(mw.check?.severity || "NORMAL").toUpperCase();
+    const recRev = Boolean(mw.check?.recommend_revision);
+    const sevTone = sev === "BLACK_SWAN" ? "danger" : (sev === "WARNING" || recRev) ? "warn" : "ok";
+    const sevLabel = sev === "BLACK_SWAN" ? "快检·黑天鹅" : sev === "WARNING" ? "快检·预警" : recRev ? "快检·需关注" : "快检·正常";
+    const ag = mw.check?.action_guide;
+    const cardTip = ag?.label
+      ? `【${ag.label}】${ag.detail || ""}\n${mw.check?.summary || ""}`.trim()
+      : (mw.check?.summary || "周中快检已完成");
+    cardStateCls = ` has-check-result tone-${sevTone}`;
+    footerHtml = `
+        <div class="pred-card-footer pred-check-footer is-done tone-${sevTone}" onclick="event.stopPropagation()" title="${esc(cardTip)}">
+          <span class="pred-check-result-tag">
+            <span class="pred-check-dot"></span>
+            <span>${esc(sevLabel)}</span>
+          </span>
+          <div class="pred-check-actions">
+            <button type="button" class="pred-check-view-btn" onclick="event.stopPropagation(); viewMidweekCheckResult(${mwTargetId})">查看</button>
+            <button type="button" class="pred-check-dismiss-btn" title="收起" aria-label="收起快检结果" onclick="event.stopPropagation(); dismissMidweekCheckState(${mwTargetId})">✕</button>
+          </div>
+        </div>`;
+  } else if (isCheckErr) {
+    cardStateCls = " has-check-result tone-danger";
+    footerHtml = `
+        <div class="pred-card-footer pred-check-footer is-done tone-danger" onclick="event.stopPropagation()" title="${esc(mw.errorMessage || "周中快检失败")}">
+          <span class="pred-check-result-tag">
+            <span class="pred-check-dot"></span>
+            <span>快检失败</span>
+          </span>
+          <div class="pred-check-actions">
+            <button type="button" class="pred-check-view-btn" onclick="event.stopPropagation(); triggerMidweekCheck(${mwTargetId})">重试</button>
+            <button type="button" class="pred-check-dismiss-btn" title="收起" aria-label="收起提示" onclick="event.stopPropagation(); dismissMidweekCheckState(${mwTargetId})">✕</button>
+          </div>
+        </div>`;
+  }
+
+  const wkKeySafe = esc(g.wkKey).replace(/'/g, "\\'");
+  const cardTitle = depth === 0 ? "点击查看完整推演报告" : `点击切换查看 v${verNum}`;
+  const subTimeLine = `${esc(wkShort || timeShort || "--")}${p.confidence != null ? ` · ${p.confidence}%` : ""}${esc(revTag)}${esc(demoTag)}`;
+
+  return `
+    <div class="pred-card pred-history-card${cardStateCls}${isStacked ? " in-stack" : ""}"
+         data-pred-id="${p.id}"
+         ${isStacked ? `data-stack-depth="${depth}"` : ""}
+         onclick="handleHistoryCardClick(event, '${wkKeySafe}', ${p.id})"
+         title="${cardTitle}">
+      ${fxHtml}
+      <div class="pred-card-banner ${ratingClass(p.lights_rating)}">
+        <div class="pred-card-head">
+          <span class="pred-banner-verdict">${esc(p.lights_rating || "--")}</span>
+          <span class="pred-ver-badge">v${verNum}</span>
+        </div>
+        <div class="pred-card-time-row">
+          <span class="pred-card-time">${subTimeLine}</span>
+        </div>
+      </div>
+
+      <div class="pred-card-content">
+        <div class="pred-card-range-box">
+          <span class="k">预估区间</span>
+          <span class="v">${esc(rangeStr)}</span>
+        </div>
+
+        <div class="pred-card-levels">
+          <div class="pred-level-row">
+            <span class="k">压力位</span>
+            <span class="v up">${esc(resStr)}</span>
+          </div>
+          <div class="pred-level-row">
+            <span class="k">支撑位</span>
+            <span class="v down">${esc(supStr)}</span>
+          </div>
+        </div>
+
+        ${footerHtml}
+      </div>
+    </div>
+  `;
+}
+
 function renderStockPredictionsUI() {
+  closeStackOverflowMenu();
   const gridEl = document.getElementById("stock-prediction-grid");
   if (!gridEl) return;
 
@@ -3057,175 +3320,11 @@ function renderStockPredictionsUI() {
   }
 
   // 3. Completed historical prediction playing cards (overlapping deck per natural week; defaults to latest on refresh!)
-  const rawItems = state.stockPredictions || [];
-  const dossierMap = new Map();
-  for (const p of rawItems) {
-    const wkKey = p.iso_week || p.week_label || `id_${p.root_id || p.id}`;
-    if (!dossierMap.has(wkKey)) {
-      dossierMap.set(wkKey, { wkKey, items: [p], reviewed: (p.review_count || 0) > 0 });
-    } else {
-      const g = dossierMap.get(wkKey);
-      g.items.push(p);
-      if ((p.review_count || 0) > 0) g.reviewed = true;
-    }
-  }
-  const dossiers = Array.from(dossierMap.values());
-  const iconCheck = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`;
-  const iconRevise = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`;
-  const iconReview = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/></svg>`;
-  const iconTrash = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>`;
-
-  const buildSingleHistoryCardHtml = (p, g, { isStacked = false, depth = 0 } = {}) => {
-    const timeShort = (p.created_at || "").replace("T", " ").slice(5, 16);
-    const wkShort = p.iso_week || "";
-    const verNum = p.version || 1;
-    const revTag = g.reviewed ? " · 已复盘" : "";
-    const rangeStr = (p.expected_low_pct != null && p.expected_high_pct != null)
-      ? `${fmtPct(p.expected_low_pct)} ~ ${fmtPct(p.expected_high_pct)}`
-      : "--";
-    const supStr = p.support_price != null ? `¥${fmtPrice(p.support_price)}` : "--";
-    const resStr = p.resistance_price != null ? `¥${fmtPrice(p.resistance_price)}` : "--";
-
-    const mw = state.midweekChecks[p.id] || null;
-    const mwTargetId = mw?.targetPredId || p.id;
-    const isChecking = depth === 0 && mw?.status === "running";
-    const isCheckDone = depth === 0 && mw?.status === "done";
-    const isCheckErr = depth === 0 && mw?.status === "error";
-
-    let cardStateCls = "";
-    let fxHtml = "";
-    let footerHtml = `
-          <div class="pred-card-footer">
-            <button type="button" class="pred-icon-btn" data-tip="周中快检" aria-label="周中快检" onclick="event.stopPropagation(); triggerMidweekCheck(${p.id})">${iconCheck}</button>
-            <button type="button" class="pred-icon-btn warn" data-tip="更新推演" aria-label="更新本周推演" onclick="event.stopPropagation(); triggerUpdateWeekDebate()">${iconRevise}</button>
-            <button type="button" class="pred-icon-btn" data-tip="周末复盘" aria-label="本周全轨迹复盘" onclick="event.stopPropagation(); triggerWeeklyReview(${p.id})">${iconReview}</button>
-            <button type="button" class="pred-icon-btn warn" data-tip="删除此版" aria-label="删除推演记录" onclick="event.stopPropagation(); deletePrediction(${p.id}, false)">${iconTrash}</button>
-          </div>`;
-
-    if (depth > 0) {
-      footerHtml = `
-          <div class="pred-card-footer pred-stack-back-hint">
-            <span>点击切至 v${verNum}</span>
-          </div>`;
-    } else if (isChecking) {
-      cardStateCls = " is-checking";
-      fxHtml = `
-        <div class="pred-check-fx" aria-hidden="true">
-          <div class="pred-check-beam"></div>
-        </div>`;
-      footerHtml = `
-          <div class="pred-card-footer pred-check-footer is-running" onclick="event.stopPropagation()">
-            <span class="pred-check-status">
-              <span class="pred-check-pulse-icon">${iconCheck}</span>
-              <span>周中快检中...</span>
-            </span>
-          </div>`;
-    } else if (isCheckDone) {
-      const sev = String(mw.check?.severity || "NORMAL").toUpperCase();
-      const recRev = Boolean(mw.check?.recommend_revision);
-      const sevTone = sev === "BLACK_SWAN" ? "danger" : (sev === "WARNING" || recRev) ? "warn" : "ok";
-      const sevLabel = sev === "BLACK_SWAN" ? "快检·黑天鹅" : sev === "WARNING" ? "快检·预警" : recRev ? "快检·需关注" : "快检·正常";
-      const ag = mw.check?.action_guide;
-      const cardTip = ag?.label
-        ? `【${ag.label}】${ag.detail || ""}\n${mw.check?.summary || ""}`.trim()
-        : (mw.check?.summary || "周中快检已完成");
-      cardStateCls = ` has-check-result tone-${sevTone}`;
-      footerHtml = `
-          <div class="pred-card-footer pred-check-footer is-done tone-${sevTone}" onclick="event.stopPropagation()" title="${esc(cardTip)}">
-            <span class="pred-check-result-tag">
-              <span class="pred-check-dot"></span>
-              <span>${esc(sevLabel)}</span>
-            </span>
-            <div class="pred-check-actions">
-              <button type="button" class="pred-check-view-btn" onclick="event.stopPropagation(); viewMidweekCheckResult(${mwTargetId})">查看</button>
-              <button type="button" class="pred-check-dismiss-btn" title="收起" aria-label="收起快检结果" onclick="event.stopPropagation(); dismissMidweekCheckState(${mwTargetId})">✕</button>
-            </div>
-          </div>`;
-    } else if (isCheckErr) {
-      cardStateCls = " has-check-result tone-danger";
-      footerHtml = `
-          <div class="pred-card-footer pred-check-footer is-done tone-danger" onclick="event.stopPropagation()" title="${esc(mw.errorMessage || "周中快检失败")}">
-            <span class="pred-check-result-tag">
-              <span class="pred-check-dot"></span>
-              <span>快检失败</span>
-            </span>
-            <div class="pred-check-actions">
-              <button type="button" class="pred-check-view-btn" onclick="event.stopPropagation(); triggerMidweekCheck(${mwTargetId})">重试</button>
-              <button type="button" class="pred-check-dismiss-btn" title="收起" aria-label="收起提示" onclick="event.stopPropagation(); dismissMidweekCheckState(${mwTargetId})">✕</button>
-            </div>
-          </div>`;
-    }
-
-    const wkKeySafe = esc(g.wkKey).replace(/'/g, "\\'");
-    const clickHandler = depth === 0
-      ? `openPredictionReport(${p.id})`
-      : `event.stopPropagation(); selectWeekStackVersion('${wkKeySafe}', ${p.id})`;
-    const cardTitle = depth === 0
-      ? "点击查看完整推演报告"
-      : `点击将 v${verNum} 切换至顶层查看`;
-
-    const verPillsHtml = isStacked && depth === 0
-      ? `<span class="pred-stack-dots" onclick="event.stopPropagation()">${g.items
-          .map(
-            (vp) =>
-              `<button type="button" class="pred-stack-dot ${Number(vp.id) === Number(p.id) ? "active" : ""}" onclick="event.stopPropagation(); selectWeekStackVersion('${wkKeySafe}', ${vp.id})" title="切换查看 v${vp.version || 1}">v${vp.version || 1}</button>`
-          )
-          .join("")}</span>`
-      : "";
-
-    const rightHeadMeta = isStacked
-      ? `<span class="pred-ver-badge">v${verNum}</span>`
-      : (p.confidence != null ? `<span class="pred-card-conf">${p.confidence}%</span>` : "");
-
-    const subTimeLine = isStacked
-      ? `${esc(wkShort || timeShort || "--")}${p.confidence != null ? ` · ${p.confidence}%` : ""}${esc(revTag)}`
-      : esc(wkShort ? `${wkShort} · v${verNum}${revTag}` : `${timeShort || "--"} · v${verNum}`);
-
-    return `
-      <div class="pred-card pred-history-card${cardStateCls}${isStacked ? " in-stack" : ""}"
-           data-pred-id="${p.id}"
-           ${isStacked ? `data-stack-depth="${depth}"` : ""}
-           onclick="${clickHandler}"
-           title="${cardTitle}">
-        ${fxHtml}
-        <div class="pred-card-banner ${ratingClass(p.lights_rating)}">
-          <div class="pred-card-head">
-            <span class="pred-banner-verdict">${esc(p.lights_rating || "--")}</span>
-            ${rightHeadMeta}
-          </div>
-          <div class="pred-card-time-row">
-            <span class="pred-card-time">${subTimeLine}</span>
-            ${verPillsHtml}
-          </div>
-        </div>
-
-        <div class="pred-card-content">
-          <div class="pred-card-range-box">
-            <span class="k">预估区间</span>
-            <span class="v">${esc(rangeStr)}</span>
-          </div>
-
-          <div class="pred-card-levels">
-            <div class="pred-level-row">
-              <span class="k">压力位</span>
-              <span class="v up">${esc(resStr)}</span>
-            </div>
-            <div class="pred-level-row">
-              <span class="k">支撑位</span>
-              <span class="v down">${esc(supStr)}</span>
-            </div>
-          </div>
-
-          ${footerHtml}
-        </div>
-      </div>
-    `;
-  };
+  const dossiers = _buildWeekDossiers(state.selectedSymbol || "");
 
   for (const g of dossiers) {
-    g.items.sort((a, b) => ((b.version || 1) - (a.version || 1)) || (b.id - a.id));
     if (g.items.length === 1) {
-      dynamicChunks.push(buildSingleHistoryCardHtml(g.items[0], g, { isStacked: false, depth: 0 }));
+      dynamicChunks.push(_buildSingleHistoryCardHtml(g.items[0], g, { isStacked: false, depth: 0 }));
       continue;
     }
     const selKey = `${state.selectedSymbol || ""}::${g.wkKey}`;
@@ -3233,15 +3332,24 @@ function renderStockPredictionsUI() {
     let activeIdx = chosenId != null ? g.items.findIndex((x) => Number(x.id) === Number(chosenId)) : 0;
     if (activeIdx < 0) activeIdx = 0;
 
-    const ordered = [g.items[activeIdx], ...g.items.filter((_, idx) => idx !== activeIdx)].slice(0, 4);
-    const extraWidth = (ordered.length - 1) * 10;
-    // Render back-to-front in DOM or front-first with explicit z-index; back-to-front paints naturally too
+    const ordered = [g.items[activeIdx], ...g.items.filter((_, idx) => idx !== activeIdx)].slice(0, MAX_WEEK_STACK_LAYERS);
+    const backCount = ordered.length - 1;
+    const extraWidth = backCount * STACK_REST_STEP_PX;
+    const hoverSpan = backCount * STACK_HOVER_STEP_PX;
+    const overflowCount = Math.max(0, g.items.length - MAX_WEEK_STACK_LAYERS);
+    const wkKeySafe = esc(g.wkKey).replace(/'/g, "\\'");
+
     const cardsHtml = ordered
-      .map((item, depth) => buildSingleHistoryCardHtml(item, g, { isStacked: true, depth }))
+      .map((item, depth) => _buildSingleHistoryCardHtml(item, g, { isStacked: true, depth }))
       .join("");
+    const overflowHtml =
+      overflowCount > 0
+        ? `<button type="button" class="pred-stack-more-btn" onclick="event.stopPropagation(); openWeekStackOverflowMenu(event, '${wkKeySafe}')" title="查看本周全部 ${g.items.length} 次推演">+${overflowCount}</button>`
+        : "";
     dynamicChunks.push(`
-      <div class="pred-week-stack" data-week-key="${esc(g.wkKey)}" data-stack-count="${ordered.length}" style="--stack-extra:${extraWidth}px;">
+      <div class="pred-week-stack" data-week-key="${esc(g.wkKey)}" data-stack-count="${ordered.length}" style="--stack-extra:${extraWidth}px; --hover-span:${hoverSpan}px;">
         ${cardsHtml}
+        ${overflowHtml}
       </div>
     `);
   }
@@ -3251,15 +3359,154 @@ function renderStockPredictionsUI() {
   }
 }
 
+window.handleHistoryCardClick = function (evt, wkKey, predId) {
+  const cardEl = evt.currentTarget;
+  if (cardEl && cardEl.classList.contains("in-stack")) {
+    const depth = Number(cardEl.dataset.stackDepth || 0);
+    if (depth > 0) {
+      evt.stopPropagation();
+      window.selectWeekStackVersion(wkKey, predId);
+      return;
+    }
+  }
+  window.openPredictionReport(predId);
+};
+
 window.selectWeekStackVersion = function (wkKey, predId) {
+  closeStackOverflowMenu();
   const sym = state.selectedSymbol || "";
-  state.activeWeekStackId[`${sym}::${wkKey}`] = Number(predId);
-  const target = (state.stockPredictions || []).find((x) => Number(x.id) === Number(predId));
+  const selKey = `${sym}::${wkKey}`;
+  state.activeWeekStackId[selKey] = Number(predId);
+
+  const dossiers = _buildWeekDossiers(sym);
+  const g = dossiers.find((d) => d.wkKey === wkKey);
+  const target = g?.items.find((x) => Number(x.id) === Number(predId));
   if (target) {
     state.currentPrediction = target;
     klineChart.setPrediction(target);
   }
-  renderStockPredictionsUI();
+  if (!g) {
+    renderStockPredictionsUI();
+    return;
+  }
+
+  const gridEl = document.getElementById("stock-prediction-grid");
+  const stackEl = gridEl
+    ? Array.from(gridEl.querySelectorAll(".pred-week-stack")).find((el) => el.dataset.weekKey === wkKey)
+    : null;
+  if (!stackEl) {
+    renderStockPredictionsUI();
+    return;
+  }
+
+  const activeIdx = g.items.findIndex((x) => Number(x.id) === Number(predId));
+  if (activeIdx < 0) return;
+  const ordered = [g.items[activeIdx], ...g.items.filter((_, idx) => idx !== activeIdx)].slice(0, MAX_WEEK_STACK_LAYERS);
+
+  let targetEl = stackEl.querySelector(`.pred-history-card.in-stack[data-pred-id="${predId}"]`);
+  if (!targetEl && target) {
+    // Selected from >5 overflow menu: stage it into the deepest slot before drawing to front
+    const deepestEl = stackEl.querySelector(`.pred-history-card.in-stack[data-stack-depth="${MAX_WEEK_STACK_LAYERS - 1}"]`);
+    const tempWrap = document.createElement("div");
+    tempWrap.innerHTML = _buildSingleHistoryCardHtml(target, g, { isStacked: true, depth: MAX_WEEK_STACK_LAYERS - 1 }).trim();
+    targetEl = tempWrap.firstElementChild;
+    if (deepestEl && targetEl) {
+      deepestEl.replaceWith(targetEl);
+      void targetEl.offsetWidth;
+    }
+  }
+  if (!targetEl) {
+    renderStockPredictionsUI();
+    return;
+  }
+
+  const prevDepth = Number(targetEl.dataset.stackDepth || 0);
+  if (prevDepth === 0) return;
+
+  const prevTopEl = stackEl.querySelector('.pred-history-card.in-stack[data-stack-depth="0"]');
+  const isHovered = stackEl.matches(":hover");
+  const stepX = isHovered ? STACK_HOVER_STEP_PX : STACK_REST_STEP_PX;
+  targetEl.style.setProperty("--promote-from-x", `${prevDepth * stepX}px`);
+  targetEl.style.setProperty("--promote-from-y", `${prevDepth * -2}px`);
+
+  // Clear any in-flight classes so rapid consecutive clicks always trigger a fresh smooth arc
+  stackEl.querySelectorAll(".is-promoting, .is-demoting").forEach((el) => {
+    el.classList.remove("is-promoting", "is-demoting");
+  });
+  void targetEl.offsetWidth;
+
+  targetEl.classList.add("is-promoting");
+  if (prevTopEl && prevTopEl !== targetEl) {
+    prevTopEl.classList.add("is-demoting");
+  }
+
+  // Update depths in-place for all visible cards (and swap out any bumped card if >5 versions)
+  const existingById = new Map();
+  stackEl.querySelectorAll(".pred-history-card.in-stack").forEach((el) => {
+    existingById.set(Number(el.dataset.predId), el);
+  });
+
+  const keepIds = new Set(ordered.map((it) => Number(it.id)));
+  existingById.forEach((el, id) => {
+    if (!keepIds.has(id)) el.remove();
+  });
+
+  ordered.forEach((item, newDepth) => {
+    let el = existingById.get(Number(item.id));
+    if (!el) {
+      const wrap = document.createElement("div");
+      wrap.innerHTML = _buildSingleHistoryCardHtml(item, g, { isStacked: true, depth: newDepth }).trim();
+      el = wrap.firstElementChild;
+      stackEl.insertBefore(el, stackEl.querySelector(".pred-stack-more-btn"));
+    } else {
+      el.dataset.stackDepth = String(newDepth);
+    }
+    const ver = item.version || 1;
+    el.title = newDepth === 0 ? "点击查看完整推演报告" : `点击切换查看 v${ver}`;
+  });
+
+  clearTimeout(stackEl._animTimer);
+  stackEl._animTimer = setTimeout(() => {
+    stackEl.querySelectorAll(".is-promoting, .is-demoting").forEach((el) => {
+      el.classList.remove("is-promoting", "is-demoting");
+    });
+  }, 430);
+};
+
+window.openWeekStackOverflowMenu = function (evt, wkKey) {
+  closeStackOverflowMenu();
+  const sym = state.selectedSymbol || "";
+  const dossiers = _buildWeekDossiers(sym);
+  const g = dossiers.find((d) => d.wkKey === wkKey);
+  if (!g) return;
+  const selKey = `${sym}::${wkKey}`;
+  const activeId = state.activeWeekStackId[selKey] ?? g.items[0]?.id;
+
+  const menu = document.createElement("div");
+  menu.className = "cselect-menu pred-stack-overflow-menu";
+  menu.addEventListener("click", (e) => e.stopPropagation());
+  const wkKeySafe = esc(g.wkKey).replace(/'/g, "\\'");
+  menu.innerHTML = g.items
+    .map((it) => {
+      const isSel = Number(it.id) === Number(activeId);
+      const dt = String(it.created_at || "").replace("T", " ").slice(5, 16);
+      return `
+        <button type="button" class="cselect-option ${isSel ? "selected" : ""}" onclick="selectWeekStackVersion('${wkKeySafe}', ${it.id})">
+          <span><strong>v${it.version || 1}</strong> · ${esc(it.lights_rating || "--")} <span class="muted small">${esc(dt)}</span></span>
+          <span class="cselect-check">${isSel ? "✓" : ""}</span>
+        </button>`;
+    })
+    .join("");
+  document.body.appendChild(menu);
+  _activeStackOverflowMenu = menu;
+
+  const rect = evt.currentTarget.getBoundingClientRect();
+  const mw = menu.offsetWidth || 210;
+  const mh = menu.offsetHeight || 180;
+  const left = Math.max(8, Math.min(window.innerWidth - mw - 8, rect.right - mw));
+  const top = rect.bottom + mh + 10 > window.innerHeight ? Math.max(8, rect.top - mh - 6) : rect.bottom + 6;
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
 };
 
 function saveDetailScrollIfVisible() {
@@ -3561,6 +3808,10 @@ window.exportRunLogMarkdown = async function (runId) {
 };
 
 window.deletePrediction = async function (predId, fromReportView = false) {
+  if (Number(predId) < 0) {
+    showToast("这是 W49 五卡堆叠示例（不写入数据库，确认效果后可随时移除）");
+    return;
+  }
   const ok = await showConfirmDialog({
     title: "删除推演记录",
     message: "确定删除这条推演记录吗？删除后不可恢复。",
@@ -3835,7 +4086,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
   const rev = p.weekly_review;
 
   if (titleEl) {
-    titleEl.textContent = p.id > 0
+    titleEl.textContent = p.id > 0 || p._isDemo
       ? `${p.stock_name || p.symbol} (${p.symbol}) · ${p.week_label} v${p.version}`
       : `${p.stock_name || p.symbol} (${p.symbol}) · 17 源一手数据预览`;
   }
@@ -4160,9 +4411,11 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
         <span class="rounds-stage-label">第 1 轮 · 多空独立立论</span>
         <button type="button" class="toggle-all-btn" data-toggle-scope="#rep-sub-rounds">展开全部</button>
       </div>
-      <div class="versus-grid">
-        ${renderSideR1("bull", "多方立论", p.bull_r1)}
-        ${renderSideR1("bear", "空方风控", p.bear_r1)}
+      <div class="inner-block ed-panel ed-versus-panel">
+        <div class="versus-grid">
+          ${renderSideR1("bull", "多方立论", p.bull_r1)}
+          ${renderSideR1("bear", "空方风控", p.bear_r1)}
+        </div>
       </div>
 
       <div class="inner-block ed-panel ed-judge-panel">
@@ -4237,9 +4490,11 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
           ? `<div class="rounds-toolbar" style="margin-top:18px;">
               <span class="rounds-stage-label">第 2 轮 · 交叉反驳与答裁判质证</span>
             </div>
-            <div class="versus-grid">
-              ${renderSideR2("bull", "多方反击", p.bull_r2)}
-              ${renderSideR2("bear", "空方反击", p.bear_r2)}
+            <div class="inner-block ed-panel ed-versus-panel">
+              <div class="versus-grid">
+                ${renderSideR2("bull", "多方反击", p.bull_r2)}
+                ${renderSideR2("bear", "空方反击", p.bear_r2)}
+              </div>
             </div>`
           : `<div class="inner-block ed-panel" style="margin-top:14px;">
               <div class="muted small" style="line-height:1.6;">本场为单轮直裁记录（无第 2 轮交锋数据）。</div>
@@ -4423,6 +4678,15 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
 window.openPredictionReport = async function (predId, initialTab = "verdict") {
   try {
     state.viewingLiveDebate = null;
+    if (Number(predId) < 0) {
+      const demoItem = _getW49DemoPredictionsFor601975().find((x) => Number(x.id) === Number(predId));
+      if (demoItem) {
+        state.currentPrediction = demoItem;
+        klineChart.setPrediction(demoItem);
+        renderPredictionReportPage(demoItem, initialTab);
+      }
+      return;
+    }
     const detail = await api(`/api/predictions/${predId}`);
     state.currentPrediction = detail.prediction;
     klineChart.setPrediction(state.currentPrediction);
@@ -5255,6 +5519,10 @@ window.dismissMidweekCheckState = function (predId) {
 };
 
 window.triggerMidweekCheck = async function (predId) {
+  if (Number(predId) < 0) {
+    showToast("这是 W49 五卡堆叠示例（不写入数据库，确认效果后可随时移除）");
+    return;
+  }
   if (state.midweekChecks[predId]?.status === "running") return;
   const cProv = state.settings?.cleaning_provider || "gemini";
   const cModel =
@@ -5352,6 +5620,10 @@ window.triggerMidweekRevision = async function (predId) {
 };
 
 window.triggerWeeklyReview = async function (predId) {
+  if (Number(predId) < 0) {
+    showToast("这是 W49 五卡堆叠示例（不写入数据库，确认效果后可随时移除）");
+    return;
+  }
   showToast("正在拉取真实周 K 并生成周末复盘...");
   try {
     const res = await api(`/api/reviews/${predId}`, { method: "POST", body: JSON.stringify({}) });
