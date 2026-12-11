@@ -4562,7 +4562,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
           </div>
           <span class="ed-meta-stat">STANCE ${data?.stance_strength ?? "--"}/10</span>
         </div>
-        ${data?.core_thesis ? `<blockquote class="ed-pull-quote">${esc(stripDisclaimerNoise(data.core_thesis))}</blockquote>` : ""}
+        ${data?.core_thesis ? `<blockquote class="ed-pull-quote ${cls}">${esc(stripDisclaimerNoise(data.core_thesis))}</blockquote>` : ""}
         <div class="ed-hairline-claims">
           ${pts
             .map((pt, idx) =>
@@ -4631,7 +4631,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
           </div>
           <span class="ed-meta-stat">CONF ${data?.updated_confidence ?? "--"}%</span>
         </div>
-        ${data?.closing_statement ? `<blockquote class="ed-pull-quote">${esc(stripDisclaimerNoise(data.closing_statement))}</blockquote>` : ""}
+        ${data?.closing_statement ? `<blockquote class="ed-pull-quote ${cls}">${esc(stripDisclaimerNoise(data.closing_statement))}</blockquote>` : ""}
         <div class="ed-hairline-claims">
           ${items
             .map((it, idx) =>
@@ -4816,23 +4816,27 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
   });
 
   const SUB_REASONING_STEPS = isZeroTokenPreview
-    ? [{ key: "gather", idx: "01", label: "收集信息" }]
+    ? [{ key: "gather", idx: "1", label: "采集", fullLabel: "一手信息采集" }]
     : [
-        { key: "gather", idx: "01", label: "收集信息" },
-        { key: "r1_thesis", idx: "02", label: "多空立论" },
-        { key: "judge_r1", idx: "03", label: "裁判一审" },
-        { key: "r2_rebuttal", idx: "04", label: "多空辩论" },
-        { key: "verdict", idx: "05", label: "二审结论" },
+        { key: "gather", idx: "1", label: "采集", fullLabel: "信息采集" },
+        { key: "r1_thesis", idx: "2", label: "立论", fullLabel: "多空立论" },
+        { key: "judge_r1", idx: "3", label: "一审", fullLabel: "裁判一审" },
+        { key: "r2_rebuttal", idx: "4", label: "辩论", fullLabel: "多空辩论" },
+        { key: "verdict", idx: "5", label: "终审", fullLabel: "二审结论" },
       ];
   const SUB_NODE_KEYS = new Set(SUB_REASONING_STEPS.map((s) => s.key));
 
-  // Build Row 1 Macro HTML
+  const ICON_CHECK_NODE = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 20 9 4 6 12 2 12"/></svg>`;
+  const ICON_REVIEW_DONE = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
+  const ICON_REVIEW_PEND = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg>`;
+
+  // Build Row 1 Circular Macro Stepper HTML
   const macroPieces = [];
   if (isZeroTokenPreview) {
     macroPieces.push(`
-      <button type="button" class="ed-macro-node active" data-macro-current="1">
-        <span class="ed-macro-title">数据预览</span>
-        <span class="ed-macro-sub">0 Token</span>
+      <button type="button" class="ed-macro-node active" data-macro-current="1" title="一手数据采集预览（0 Token）">
+        <span class="ed-step-circle">0</span>
+        <span class="ed-step-txt">预览</span>
       </button>
     `);
   } else {
@@ -4841,29 +4845,30 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
         macroPieces.push(`<span class="ed-macro-conn" aria-hidden="true"></span>`);
       }
       const isCurrentVer = Number(v.id) === Number(p.id);
+      const vTone = ratingClass(v.lights_rating);
       const dtShort = String(v.created_at || "").replace("T", " ").slice(5, 16);
       if (isCurrentVer) {
         macroPieces.push(`
           <button
             type="button"
-            class="ed-macro-node"
+            class="ed-macro-node tone-${vTone}"
             data-macro-current="1"
             title="v${v.version} 推演 · ${esc(v.lights_rating || "--")} (${esc(dtShort)})"
           >
-            <span class="ed-macro-title">v${v.version} 推演</span>
-            <span class="ed-macro-sub">${esc(v.lights_rating || "--")}</span>
+            <span class="ed-step-circle">v${v.version}</span>
+            <span class="ed-step-txt">推演</span>
           </button>
         `);
       } else {
         macroPieces.push(`
           <button
             type="button"
-            class="ed-macro-node"
+            class="ed-macro-node tone-${vTone}"
             onclick="openPredictionReport(${v.id}, 'verdict_only')"
-            title="查看 v${v.version} 推演 · ${esc(v.lights_rating || "--")} (${esc(dtShort)})"
+            title="切换至 v${v.version} 推演 · ${esc(v.lights_rating || "--")} (${esc(dtShort)})"
           >
-            <span class="ed-macro-title">v${v.version} 推演</span>
-            <span class="ed-macro-sub">${esc(v.lights_rating || "--")}</span>
+            <span class="ed-step-circle">v${v.version}</span>
+            <span class="ed-step-txt">推演</span>
           </button>
         `);
       }
@@ -4871,19 +4876,18 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
       const vChecks = checksByVerId.get(Number(v.id)) || [];
       if (vChecks.length > 0) {
         const gKey = `checks_${v.id}`;
-        const lastC = vChecks[vChecks.length - 1];
-        const cDateShort = String(lastC.check_time || "").replace("T", " ").slice(5, 10);
-        const subTxt = vChecks.length > 1 ? `${vChecks.length} 次记录` : (cDateShort || "已巡检");
+        const hasWarn = vChecks.some((c) => c.recommend_revision || String(c.severity || "").toUpperCase() !== "NORMAL");
+        const countBadge = vChecks.length > 1 ? `<i class="ed-circle-badge">${vChecks.length}</i>` : "";
         macroPieces.push(`<span class="ed-macro-conn" aria-hidden="true"></span>`);
         macroPieces.push(`
           <button
             type="button"
-            class="ed-macro-node"
+            class="ed-macro-node kind-check ${hasWarn ? "has-alert" : ""}"
             data-macro-node="${gKey}"
             title="v${v.version} 推演后的周中快检（共 ${vChecks.length} 次）"
           >
-            <span class="ed-macro-title">周中快检</span>
-            <span class="ed-macro-sub">${esc(subTxt)}</span>
+            <span class="ed-step-circle">${ICON_CHECK_NODE}${countBadge}</span>
+            <span class="ed-step-txt">快检</span>
           </button>
         `);
       }
@@ -4894,21 +4898,22 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
     macroPieces.push(`
       <button
         type="button"
-        class="ed-macro-node ${revDone ? "is-done" : "is-pending"}"
+        class="ed-macro-node kind-review ${revDone ? "is-done" : "is-pending"}"
         data-macro-node="review"
         title="${revDone ? `周末复盘 · 实盘 ${fmtPct(rev.actual_pct)}` : "待执行周末复盘"}"
       >
-        <span class="ed-macro-title">周末复盘</span>
-        <span class="ed-macro-sub">${revDone ? fmtPct(rev.actual_pct) : "待复盘"}</span>
+        <span class="ed-step-circle">${revDone ? ICON_REVIEW_DONE : ICON_REVIEW_PEND}</span>
+        <span class="ed-step-txt">复盘</span>
       </button>
     `);
   }
 
-  // Build Row 2 Sub-node HTML (wrapped secondary line for the active v# prediction)
+  // Build Row 2 Circular Sub-node Stepper HTML (wrapped secondary line for the active v# prediction)
   const subBarHtml = SUB_REASONING_STEPS.map(
-    (st) => `
-      <button type="button" class="ed-subnode-btn" data-subnode="${st.key}">
-        <span class="ed-subnode-num">${st.idx}</span>
+    (st, idx) => `
+      ${idx > 0 ? `<span class="ed-subnode-conn" aria-hidden="true"></span>` : ""}
+      <button type="button" class="ed-subnode-btn" data-subnode="${st.key}" title="${esc(st.fullLabel)}">
+        <span class="ed-subnode-circle">${st.idx}</span>
         <span class="ed-subnode-label">${esc(st.label)}</span>
       </button>`
   ).join("");
@@ -4951,7 +4956,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
               ? `<button type="button" class="ed-stage-step-btn" data-step-node="${esc(prevNode.key)}">
                   <span class="ed-step-arrow">←</span>
                   <span class="ed-step-meta">上一环节</span>
-                  <strong>${esc(prevNode.label)}</strong>
+                  <strong>${esc(prevNode.fullLabel || prevNode.label)}</strong>
                 </button>`
               : ""
           }
@@ -4961,7 +4966,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
             nextNode
               ? `<button type="button" class="ed-stage-step-btn is-next" data-step-node="${esc(nextNode.key)}">
                   <span class="ed-step-meta">下一环节</span>
-                  <strong>${esc(nextNode.label)}</strong>
+                  <strong>${esc(nextNode.fullLabel || nextNode.label)}</strong>
                   <span class="ed-step-arrow">→</span>
                 </button>`
               : ""
@@ -5170,9 +5175,9 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
                           ? `多 ${fcItem.bull_claim_status || "--"} · 空 ${fcItem.bear_claim_status || "--"}`
                           : "";
                         const structuredRows = [
-                          d.bull_claim ? `<div class="ed-dispute-row"><span class="ed-dispute-k">多方</span><span>${esc(d.bull_claim)}</span></div>` : "",
-                          d.bear_claim ? `<div class="ed-dispute-row"><span class="ed-dispute-k">空方</span><span>${esc(d.bear_claim)}</span></div>` : "",
-                          fcItem?.verified_facts ? `<div class="ed-dispute-row"><span class="ed-dispute-k">核实</span><span>${esc(fcItem.verified_facts)}</span></div>` : "",
+                          d.bull_claim ? `<div class="ed-dispute-row"><span class="ed-dispute-k bull">多方</span><span>${esc(d.bull_claim)}</span></div>` : "",
+                          d.bear_claim ? `<div class="ed-dispute-row"><span class="ed-dispute-k bear">空方</span><span>${esc(d.bear_claim)}</span></div>` : "",
+                          fcItem?.verified_facts ? `<div class="ed-dispute-row"><span class="ed-dispute-k judge">核实</span><span>${esc(fcItem.verified_facts)}</span></div>` : "",
                           d.why_it_matters ? `<div class="ed-dispute-row"><span class="ed-dispute-k">权重</span><span>${esc(d.why_it_matters)}</span></div>` : "",
                           fcItem?.unverified_gaps ? `<div class="ed-dispute-row"><span class="ed-dispute-k">盲区</span><span>${esc(fcItem.unverified_gaps)}</span></div>` : "",
                         ]
@@ -5258,7 +5263,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
       return `
         <section class="ed-chapter ed-stage-panel" id="stage-verdict">
           ${reportDataWarnHtml}
-          <div class="ed-exec-callout">
+          <div class="ed-exec-callout tone-${verdictTone}">
             <div class="ed-exec-top">
               <div class="ed-exec-eyebrow">
                 <span class="ed-mono-idx">05 // FINAL VERDICT · v${p.version || 1}</span>
@@ -5433,7 +5438,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
 
           return `
             <article class="ed-check-record">
-              <div class="ed-exec-callout">
+              <div class="ed-exec-callout tone-${sev === "BLACK_SWAN" ? "bullish" : sev === "WARNING" ? "neutral" : "calm"}">
                 <div class="ed-exec-top">
                   <div class="ed-exec-eyebrow">
                     <span class="ed-mono-idx">${groupChecks.length > 1 ? `第 ${seq} 次快检` : "盘中快检"}</span>
@@ -5558,9 +5563,10 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
     const dirHit = rev.direction_hit != null ? Boolean(Number(rev.direction_hit)) : null;
     const rngHit = rev.range_hit != null ? Boolean(Number(rev.range_hit)) : null;
 
+    const revTone = actPct > 0.3 ? "bullish" : actPct < -0.3 ? "bearish" : "neutral";
     return `
       <section class="ed-chapter ed-stage-panel" id="stage-review">
-        <div class="ed-exec-callout">
+        <div class="ed-exec-callout tone-${revTone}">
           <div class="ed-exec-top">
             <div class="ed-exec-eyebrow">
               <span class="ed-mono-idx">FINAL POST-MORTEM // 周末终局复盘</span>
@@ -5646,7 +5652,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
         ${macroPieces.join("")}
       </div>
       <div class="ed-subnode-bar" id="ed-subnode-bar">
-        <span class="ed-subbar-prefix">v${p.version || 1} 推演环节</span>
+        <span class="ed-subbar-prefix">v${p.version || 1}</span>
         <div class="ed-subnode-track">
           ${subBarHtml}
         </div>
