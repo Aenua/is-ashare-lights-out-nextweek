@@ -2755,9 +2755,13 @@ function renderStockPredictionsUI() {
       const recRev = Boolean(mw.check?.recommend_revision);
       const sevTone = sev === "BLACK_SWAN" ? "danger" : (sev === "WARNING" || recRev) ? "warn" : "ok";
       const sevLabel = sev === "BLACK_SWAN" ? "快检·黑天鹅" : sev === "WARNING" ? "快检·预警" : recRev ? "快检·需关注" : "快检·正常";
+      const ag = mw.check?.action_guide;
+      const cardTip = ag?.label
+        ? `【${ag.label}】${ag.detail || ""}\n${mw.check?.summary || ""}`.trim()
+        : (mw.check?.summary || "周中快检已完成");
       cardStateCls = ` has-check-result tone-${sevTone}`;
       footerHtml = `
-          <div class="pred-card-footer pred-check-footer is-done tone-${sevTone}" onclick="event.stopPropagation()" title="${esc(mw.check?.summary || "周中快检已完成")}">
+          <div class="pred-card-footer pred-check-footer is-done tone-${sevTone}" onclick="event.stopPropagation()" title="${esc(cardTip)}">
             <span class="pred-check-result-tag">
               <span class="pred-check-dot"></span>
               <span>${esc(sevLabel)}</span>
@@ -3599,28 +3603,56 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
       ${
         checks.length
           ? checks
-              .map(
-                (c) => `
+              .map((c) => {
+                const ag = c.action_guide && typeof c.action_guide === "object" ? c.action_guide : null;
+                const pb = ag?.position_basis || {};
+                const sharesNum = Number(pb.shares || 0);
+                const sellableNum = Number(pb.sellable_shares ?? sharesNum);
+                const lockedNum = Number(pb.t1_locked_shares || 0);
+                const posMetaStr =
+                  sharesNum > 0
+                    ? `持仓 ${sharesNum}股 · 今日可卖 ${sellableNum}股${lockedNum > 0 ? ` (T+1锁${lockedNum}股)` : ""} · 均价 ¥${fmtCost(pb.avg_cost)} (${fmtPct(pb.unrealized_pnl_pct)})`
+                    : "当前空仓 (0股)";
+                const evTags = [...(c.price_alerts || []), ...(c.matched_events || [])].filter(Boolean).slice(0, 4);
+                const agHtml = ag?.label
+                  ? `
+                    <div class="mw-action-guide tone-${esc(ag.tone || "neutral")}">
+                      <div class="mw-action-head">
+                        <div class="mw-action-left">
+                          <span class="mw-action-pill tone-${esc(ag.tone || "neutral")}">${esc(ag.label)}</span>
+                          ${ag.matched_playbook ? `<span class="mw-action-playbook">对照预案：${esc(ag.matched_playbook)}</span>` : ""}
+                        </div>
+                        <span class="mw-action-pos">${esc(posMetaStr)}</span>
+                      </div>
+                      <div class="mw-action-detail">${esc(ag.detail || "")}</div>
+                    </div>`
+                  : "";
+                const evHtml = evTags.length
+                  ? `<div class="arg-evidence-refs" style="margin-top:8px;">${evTags.map((ev) => `<span class="ev-tag">${esc(ev)}</span>`).join("")}</div>`
+                  : "";
+                return `
               <div class="inner-block">
                 <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">
-                  <div style="display:flex; align-items:center; gap:6px;">
-                    <span class="tag-pill ${c.severity === "BLACK_SWAN" ? "tag-up" : c.severity === "WARNING" ? "tag-down" : "tag-neutral"}">${c.severity}</span>
+                  <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                    <span class="tag-pill ${c.severity === "BLACK_SWAN" ? "tag-up" : c.severity === "WARNING" ? "tag-down" : "tag-neutral"}">${esc(c.severity)}</span>
                     ${
                       c.recommend_revision
                         ? `<span class="tag-pill tag-up">建议更新本周推演</span>`
                         : `<span class="tag-pill tag-neutral">暂无需更新</span>`
                     }
                   </div>
-                  <span class="muted small">${c.check_time} · 现价 ¥${fmtPrice(c.current_price)} (${fmtPct(c.pct_since_pred)})</span>
+                  <span class="muted small">${esc(String(c.check_time || "").replace("T", " ").slice(0, 16))} · 现价 ¥${fmtPrice(c.current_price)} (${fmtPct(c.pct_since_pred)})</span>
                 </div>
                 <div class="small" style="line-height:1.55;">${esc(c.summary)}</div>
+                ${evHtml}
+                ${agHtml}
                 ${
                   c.recommend_revision
-                    ? `<div style="margin-top:8px;"><button type="button" class="pill-btn primary sm" onclick="triggerUpdateWeekDebate()">立即更新本周推演（生成新版）</button></div>`
+                    ? `<div style="margin-top:10px;"><button type="button" class="pill-btn primary sm" onclick="triggerUpdateWeekDebate()">立即更新本周推演（生成新版）</button></div>`
                     : ""
                 }
-              </div>`
-              )
+              </div>`;
+              })
               .join("")
           : `<div class="muted small" style="margin-bottom:10px;">暂无周中快检记录，可点击右上角「周中快检」3秒核对是否需要更新推演。</div>`
       }

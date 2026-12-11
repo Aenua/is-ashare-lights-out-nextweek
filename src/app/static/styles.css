@@ -2979,6 +2979,109 @@ button.report-mw-pill.tone-danger {
   color: #ffe4e6;
 }
 
+/* Mid-week Disciplined Operational Guide Box */
+.mw-action-guide {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mw-action-guide.tone-bull {
+  background: rgba(226, 83, 82, 0.075);
+  border-color: rgba(226, 83, 82, 0.26);
+}
+
+.mw-action-guide.tone-bear {
+  background: rgba(46, 184, 107, 0.075);
+  border-color: rgba(46, 184, 107, 0.26);
+}
+
+.mw-action-guide.tone-warn {
+  background: rgba(245, 166, 35, 0.08);
+  border-color: rgba(245, 166, 35, 0.28);
+}
+
+.mw-action-guide.tone-danger {
+  background: rgba(226, 83, 82, 0.09);
+  border-color: rgba(252, 165, 165, 0.34);
+}
+
+.mw-action-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mw-action-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mw-action-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.1px;
+  background: rgba(255, 255, 255, 0.09);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: var(--text-primary);
+}
+
+.mw-action-pill.tone-bull {
+  background: rgba(226, 83, 82, 0.22);
+  border-color: rgba(252, 165, 165, 0.42);
+  color: #fecdd3;
+}
+
+.mw-action-pill.tone-bear {
+  background: rgba(46, 184, 107, 0.22);
+  border-color: rgba(110, 231, 183, 0.4);
+  color: #bbf7d0;
+}
+
+.mw-action-pill.tone-warn {
+  background: rgba(245, 166, 35, 0.22);
+  border-color: rgba(252, 211, 77, 0.42);
+  color: #fef08a;
+}
+
+.mw-action-pill.tone-danger {
+  background: rgba(226, 83, 82, 0.28);
+  border-color: rgba(252, 165, 165, 0.52);
+  color: #ffe4e6;
+}
+
+.mw-action-playbook {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: rgba(235, 235, 245, 0.65);
+}
+
+.mw-action-pos {
+  font-size: 11px;
+  color: rgba(235, 235, 245, 0.52);
+  font-variant-numeric: tabular-nums;
+}
+
+.mw-action-detail {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: rgba(245, 245, 247, 0.9);
+}
+
 .pred-history-card:hover {
   background: linear-gradient(160deg, rgba(255, 255, 255, 0.11) 0%, rgba(255, 255, 255, 0.042) 100%);
   border-color: rgba(255, 255, 255, 0.22);

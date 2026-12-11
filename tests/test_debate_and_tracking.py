@@ -1290,6 +1290,153 @@ def test_pseudo_concept_filter_and_multi_stock_table_news_drop() -> None:
     assert "珠海航展" in kept[0]["title"]
 
 
+def test_midweek_action_guide_t1_and_risk_guardrails(tmp_path: Path) -> None:
+    from src.debate.exporter import render_prediction_markdown
+
+    app = create_app(db_path=tmp_path / "ag.db", enable_live_quotes=False)
+    client = TestClient(app)
+    db: Database = app.state.db
+
+    assert client.post("/api/watchlist", json={"symbol": "600519", "name": "贵州茅台"}).status_code == 201
+
+    mock_gm = MockGemini()
+    mock_ds = MockDeepSeek()
+    bocha = BochaSearchClient("")
+
+    v1 = asyncio.run(
+        run_weekly_debate(
+            db=db,
+            symbol="600519",
+            week_label="2026-W50",
+            gemini_client=mock_gm,
+            deepseek_client=mock_ds,
+            bocha_client=bocha,
+            preloaded_packet=_mock_packet(),
+        )
+    )
+
+    class _CustomLightClient(DeepSeekClient):
+        def __init__(self, reply: dict[str, Any]) -> None:
+            super().__init__(api_key="mock")
+            self.reply = reply
+            self.last_user_prompt = ""
+
+        async def chat(self, system_prompt: str, user_prompt: str, **kwargs: Any) -> LLMResponse:
+            self.last_user_prompt = user_prompt
+            return LLMResponse(
+                text=json.dumps(self.reply, ensure_ascii=False),
+                provider="deepseek",
+                model="deepseek-chat",
+                total_tokens=200,
+            )
+
+    # Case 1: Empty position (0 shares) — LLM mistakenly suggests PARTIAL_TAKE_PROFIT; guardrail enforces EMPTY_WAIT
+    c_empty = _CustomLightClient(
+        {
+            "severity": "NORMAL",
+            "trigger_hit": False,
+            "recommend_revision": False,
+            "summary": "走势平稳。",
+            "matched_events": [],
+            "action_code": "PARTIAL_TAKE_PROFIT",
+            "matched_playbook": "突破压力位应对",
+            "action_detail": "建议减仓。",
+        }
+    )
+    chk_empty = asyncio.run(
+        run_midweek_light_check(
+            db=db,
+            prediction_id=v1["id"],
+            deepseek_client=c_empty,
+            live_quote_override={"price": 1520.0, "change_pct": 0.4},
+            skip_external_fetch=True,
+            as_of_date="2026-12-10",
+        )
+    )
+    assert chk_empty["action_guide"]["code"] == "EMPTY_WAIT"
+    assert chk_empty["action_guide"]["position_basis"]["shares"] == 0.0
+
+    # Case 2: Same-day BUY of 300 shares on 2026-12-10 -> T+1 locked (0 sellable today)
+    assert (
+        client.post(
+            "/api/trades",
+            json={"symbol": "600519", "trade_type": "BUY", "trade_date": "2026-12-10", "shares": 300, "price": 1500.0},
+        ).status_code
+        == 201
+    )
+    c_t1 = _CustomLightClient(
+        {
+            "severity": "WARNING",
+            "trigger_hit": True,
+            "recommend_revision": False,
+            "summary": "盘中回落触及风控线。",
+            "matched_events": ["回落至1478"],
+            "action_code": "DEFENSIVE_TRIM",
+            "matched_playbook": "跌破支撑风控",
+            "action_detail": "建议减半仓。",
+        }
+    )
+    chk_t1 = asyncio.run(
+        run_midweek_light_check(
+            db=db,
+            prediction_id=v1["id"],
+            deepseek_client=c_t1,
+            live_quote_override={"price": 1478.0, "change_pct": -1.5},
+            skip_external_fetch=True,
+            as_of_date="2026-12-10",
+        )
+    )
+    assert chk_t1["action_guide"]["code"] == "T1_LOCKED_HOLD"
+    assert chk_t1["action_guide"]["position_basis"]["shares"] == 300.0
+    assert chk_t1["action_guide"]["position_basis"]["sellable_shares"] == 0.0
+    assert chk_t1["action_guide"]["position_basis"]["t1_locked_shares"] == 300.0
+    assert "T+1" in chk_t1["action_guide"]["detail"]
+
+    # Case 3: Next trading day (2026-12-11) those 300 shares become sellable + 100 newly bought today -> 300 sellable, 100 locked;
+    # and if recommend_revision=True while LLM recklessly says WATCH_BUY, guardrail blocks buying!
+    assert (
+        client.post(
+            "/api/trades",
+            json={"symbol": "600519", "trade_type": "BUY", "trade_date": "2026-12-11", "shares": 100, "price": 1490.0},
+        ).status_code
+        == 201
+    )
+    c_rev = _CustomLightClient(
+        {
+            "severity": "BLACK_SWAN",
+            "trigger_hit": True,
+            "recommend_revision": True,
+            "summary": "突发重大利空跌破支撑。",
+            "matched_events": ["黑天鹅公告"],
+            "action_code": "WATCH_BUY",
+            "matched_playbook": "核心操作思路",
+            "action_detail": "大跌抄底买入。",
+        }
+    )
+    chk_rev = asyncio.run(
+        run_midweek_light_check(
+            db=db,
+            prediction_id=v1["id"],
+            deepseek_client=c_rev,
+            live_quote_override={"price": 1450.0, "change_pct": -4.2},
+            skip_external_fetch=True,
+            as_of_date="2026-12-11",
+        )
+    )
+    assert chk_rev["action_guide"]["code"] != "WATCH_BUY"
+    assert chk_rev["action_guide"]["code"] in {"DEFENSIVE_TRIM", "PAUSE_AND_REVISE"}
+    assert chk_rev["action_guide"]["position_basis"]["shares"] == 400.0
+    assert chk_rev["action_guide"]["position_basis"]["sellable_shares"] == 300.0
+    assert chk_rev["action_guide"]["position_basis"]["t1_locked_shares"] == 100.0
+
+    # Verify hydration via get_prediction_detail & Markdown export
+    detail = get_prediction_detail(db, v1["id"])
+    assert detail["midweek_checks"][0]["action_guide"]["code"] == chk_rev["action_guide"]["code"]
+    _, md = render_prediction_markdown(detail)
+    assert "纪律操作指南" in md
+
+
+
 
 
 

@@ -391,6 +391,10 @@ def render_prediction_markdown(prediction: dict[str, Any]) -> tuple[str, str]:
                     f"{idx}. **[{c.get('severity')}]** {c.get('check_time')} · 现价 ¥{_fmt_num(c.get('current_price'))} "
                     f"({_fmt_num(c.get('pct_since_pred'), '%', signed=True)}) — {c.get('summary')}"
                 )
+                ag = c.get("action_guide") if isinstance(c.get("action_guide"), dict) else None
+                if ag and ag.get("label"):
+                    pb_tag = f" · 对照：{ag['matched_playbook']}" if ag.get("matched_playbook") else ""
+                    lines.append(f"   - **纪律操作指南**（`{ag['label']}`{pb_tag}）：{ag.get('detail') or '--'}")
             lines.append("")
         if rev:
             lines.append("### 周末客观复盘")
