@@ -1554,6 +1554,8 @@ def get_prediction_detail(db: Database, prediction_id: int) -> dict[str, Any]:
         cd["matched_events"] = meta.get("matched_events") or []
         cd["price_alerts"] = meta.get("price_alerts") or []
         cd["action_guide"] = meta.get("action_guide") if isinstance(meta.get("action_guide"), dict) else None
+        cd["materials"] = meta.get("materials") if isinstance(meta.get("materials"), list) else []
+        cd["user_note"] = str(meta.get("user_note") or "")
         hydrated_checks.append(cd)
     item["midweek_checks"] = hydrated_checks
     item["run_logs"] = _deserialize_debate_run(run_row)["logs"] if run_row else []

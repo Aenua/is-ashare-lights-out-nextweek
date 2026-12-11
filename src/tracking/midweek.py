@@ -300,8 +300,9 @@ async def run_midweek_light_check(
     name = pred["stock_name"]
     norm = normalize_a_share_symbol(code)
 
+    search_client: Any = None
     if deepseek_client is None:
-        _, deepseek_client, _ = build_clients_from_settings(db.get_all_settings())
+        _, deepseek_client, search_client = build_clients_from_settings(db.get_all_settings())
 
     if live_quote_override is not None:
         quote = live_quote_override
@@ -311,13 +312,47 @@ async def run_midweek_light_check(
         quotes = await asyncio.to_thread(fetch_tencent_quotes, [norm.tx_code], 6.0)
         quote = quotes.get(code)
 
+    web_items: list[dict[str, Any]] = []
     if skip_external_fetch:
         ann_items, news_items, cls_items = [], [], []
     else:
-        ann_res, news_res, cls_res = await asyncio.gather(
+        async def _fetch_mw_web() -> list[dict[str, Any]]:
+            if search_client is None or not getattr(search_client, "enabled", False):
+                return []
+            mw_q = f"{name} {code} {(user_note or '').strip() or '最新公告 异动 消息'}".strip()
+            try:
+                if hasattr(search_client, "search"):
+                    rows = await search_client.search(mw_q, count=4, timeout=10.0)
+                    return rows if isinstance(rows, list) else []
+                if hasattr(search_client, "research_dispute_round2"):
+                    res = await search_client.research_dispute_round2(
+                        stock_name=name,
+                        code=code,
+                        queries=[("周中快检", mw_q)],
+                        timeout=40.0,
+                    )
+                    items = list(res.get("items") or [])
+                    if not items:
+                        for gs in (res.get("grounding_sources") or [])[:4]:
+                            items.append(
+                                {
+                                    "title": gs.get("title") or gs.get("url") or "联网溯源",
+                                    "url": gs.get("url") or "",
+                                    "snippet": "",
+                                    "site": "Google检索",
+                                    "date": "",
+                                }
+                            )
+                    return items
+            except Exception:
+                return []
+            return []
+
+        ann_res, news_res, cls_res, web_res = await asyncio.gather(
             fetch_stock_announcements(code, limit=6),
             fetch_stock_news(code, name, limit=6),
             fetch_cls_telegraph(limit=10),
+            _fetch_mw_web(),
         )
         ann_items = ann_res.get("items") or []
         news_items = news_res.get("items") or []
@@ -328,6 +363,7 @@ async def run_midweek_light_check(
             stock_keywords=[stock_ind] if stock_ind else [],
             max_items=6,
         )
+        web_items = web_res or []
 
     base_price = ((pred.get("data_packet") or {}).get("quote") or {}).get("price") or (
         (pred.get("data_packet") or {}).get("technicals") or {}
@@ -403,6 +439,7 @@ async def run_midweek_light_check(
             "recent_announcements": ann_items[:6],
             "recent_stock_news": news_items[:6],
             "recent_cls_telegraph": cls_items[:6],
+            "recent_web_search": web_items[:5],
         },
         ensure_ascii=False,
     )
@@ -431,11 +468,72 @@ async def run_midweek_light_check(
     )
     ts = now_iso()
 
+    materials: list[dict[str, str]] = []
+    seen_mat_keys: set[str] = set()
+
+    def _push_material(kind: str, title: str, snippet: str = "", url: str = "", date_s: str = "", source_s: str = "") -> None:
+        t = str(title or "").strip()
+        s = str(snippet or "").strip()
+        if not t and not s:
+            return
+        dedupe_k = f"{kind}::{(url or t)[:80]}"
+        if dedupe_k in seen_mat_keys:
+            return
+        seen_mat_keys.add(dedupe_k)
+        materials.append(
+            {
+                "kind": kind,
+                "title": t or s[:48],
+                "snippet": s[:240],
+                "url": str(url or "").strip(),
+                "date": str(date_s or "").strip()[:16],
+                "source": str(source_s or "").strip(),
+            }
+        )
+
+    for w in web_items[:5]:
+        if isinstance(w, dict):
+            _push_material(
+                "联网检索",
+                w.get("title") or "",
+                w.get("snippet") or "",
+                w.get("url") or "",
+                w.get("date") or "",
+                w.get("site") or "联网检索",
+            )
+    for gs in getattr(resp, "grounding_sources", []) or []:
+        if isinstance(gs, dict):
+            _push_material("联网检索", gs.get("title") or "", "", gs.get("url") or "", "", "Google检索")
+    for a in ann_items[:4]:
+        if isinstance(a, dict):
+            _push_material("公司公告", a.get("title") or "", a.get("category") or "", "", a.get("date") or "", "交易所公告")
+    for n in news_items[:4]:
+        if isinstance(n, dict):
+            _push_material(
+                "个股资讯",
+                n.get("title") or "",
+                n.get("snippet") or "",
+                n.get("url") or "",
+                n.get("date") or "",
+                n.get("source") or "财经资讯",
+            )
+    for c_it in cls_items[:4]:
+        if isinstance(c_it, dict):
+            _push_material(
+                "财联社电报",
+                c_it.get("title") or (c_it.get("content") or "")[:42],
+                c_it.get("content") or "",
+                "",
+                c_it.get("time") or c_it.get("date") or "",
+                "财联社",
+            )
+
     raw_news_payload = {
         "price_alerts": price_alerts,
         "matched_events": parsed.get("matched_events") or [],
         "recommend_revision": recommend_revision,
         "action_guide": action_guide,
+        "materials": materials,
         "user_note": user_note,
         "tokens": resp.total_tokens,
     }
@@ -477,6 +575,8 @@ async def run_midweek_light_check(
         "price_alerts": price_alerts,
         "matched_events": parsed.get("matched_events") or [],
         "action_guide": action_guide,
+        "materials": materials,
+        "user_note": user_note,
     }
 
 

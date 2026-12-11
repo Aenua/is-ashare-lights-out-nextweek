@@ -1730,6 +1730,76 @@ def test_telegraph_macro_precision_and_structured_verdict_points_export() -> Non
     assert "`A1`" in md_out
 
 
+def test_midweek_check_persists_and_hydrates_materials(tmp_path: Path, monkeypatch: Any) -> None:
+    import src.tracking.midweek as mw_mod
+
+    app = create_app(db_path=tmp_path / "mw_mat.db", enable_live_quotes=False)
+    client = TestClient(app)
+    db: Database = app.state.db
+    assert client.post("/api/watchlist", json={"symbol": "600519", "name": "贵州茅台"}).status_code == 201
+
+    v1 = asyncio.run(
+        run_weekly_debate(
+            db=db,
+            symbol="600519",
+            week_label="2026-W50",
+            gemini_client=MockGemini(),
+            deepseek_client=MockDeepSeek(),
+            bocha_client=BochaSearchClient(""),
+            preloaded_packet=_mock_packet(),
+        )
+    )
+
+    class _MockSearch:
+        enabled = True
+
+        async def search(self, query: str, count: int = 4, timeout: float = 10.0) -> list[dict[str, str]]:
+            return [
+                {
+                    "title": "批价周中企稳回升",
+                    "snippet": "渠道跟踪显示散瓶批价保持平稳。",
+                    "url": "https://example.com/maotai-check",
+                    "date": "2026-12-09",
+                    "site": "行业检索",
+                }
+            ]
+
+    async def _fake_ann(code: str, limit: int = 6) -> dict[str, Any]:
+        return {"items": [{"title": "关于中期分红实施公告", "category": "分红派息", "date": "2026-12-09"}]}
+
+    async def _fake_news(code: str, name: str, limit: int = 6) -> dict[str, Any]:
+        return {"items": []}
+
+    async def _fake_cls(limit: int = 10) -> dict[str, Any]:
+        return {"items": []}
+
+    monkeypatch.setattr(mw_mod, "build_clients_from_settings", lambda _s: (MockGemini(), MockDeepSeek(), _MockSearch()))
+    monkeypatch.setattr(mw_mod, "fetch_stock_announcements", _fake_ann)
+    monkeypatch.setattr(mw_mod, "fetch_stock_news", _fake_news)
+    monkeypatch.setattr(mw_mod, "fetch_cls_telegraph", _fake_cls)
+
+    chk = asyncio.run(
+        run_midweek_light_check(
+            db=db,
+            prediction_id=v1["id"],
+            user_note="核查批价与分红",
+            live_quote_override={"price": 1505.0, "change_pct": -0.5},
+            skip_external_fetch=False,
+        )
+    )
+    assert len(chk["materials"]) == 2
+    assert chk["materials"][0]["kind"] == "联网检索"
+    assert chk["materials"][1]["kind"] == "公司公告"
+
+    detail = get_prediction_detail(db, v1["id"])
+    assert len(detail["midweek_checks"]) == 1
+    hydrated_mats = detail["midweek_checks"][0]["materials"]
+    assert len(hydrated_mats) == 2
+    assert hydrated_mats[0]["url"] == "https://example.com/maotai-check"
+    assert detail["midweek_checks"][0]["user_note"] == "核查批价与分红"
+
+
+
 
 
 
