@@ -3028,112 +3028,230 @@ function closeStackOverflowMenu() {
 }
 document.addEventListener("click", () => closeStackOverflowMenu());
 
-function _getW49DemoPredictionsFor601975() {
-  const versionsMeta = [
-    { id: -4901, version: 1, lights_rating: "小口吃肉", expected_direction: "UP", confidence: 66, low: -2.0, high: 4.1, sup: 3.40, res: 3.66, created_at: "2026-11-30T19:50:00", summary: "成品油运价季节性回暖，回踩年线具备安全边际" },
-    { id: -4902, version: 2, lights_rating: "小口吃肉", expected_direction: "UP", confidence: 70, low: -1.6, high: 4.5, sup: 3.42, res: 3.68, created_at: "2026-12-01T20:30:00", summary: "MR船型日租金延续小幅抬升，维持震荡偏多节奏" },
-    { id: -4903, version: 3, lights_rating: "震荡磨人", expected_direction: "SIDEWAYS", confidence: 72, low: -3.2, high: 2.9, sup: 3.38, res: 3.64, created_at: "2026-12-02T21:05:00", summary: "上方3.65元筹码密集区换手偏弱，下调上行斜率至箱体震荡" },
-    { id: -4904, version: 4, lights_rating: "谨慎关灯", expected_direction: "DOWN", confidence: 69, low: -4.5, high: 1.2, sup: 3.34, res: 3.56, created_at: "2026-12-03T20:40:00", summary: "板块主力资金单日净流出扩大，短线转入防守控仓" },
-    { id: -4905, version: 5, lights_rating: "震荡磨人", expected_direction: "SIDEWAYS", confidence: 76, low: -2.8, high: 2.6, sup: 3.38, res: 3.62, created_at: "2026-12-04T21:15:00", summary: "缩量回踩3.40元企稳止跌，周五收官回归窄幅震荡格局" },
-  ];
-  const verSummaryList = versionsMeta.map((m) => ({
-    id: m.id,
-    version: m.version,
-    lights_rating: m.lights_rating,
-    expected_direction: m.expected_direction,
-    confidence: m.confidence,
-    created_at: m.created_at,
-  }));
-  return versionsMeta
-    .slice()
-    .reverse()
-    .map((m) => ({
-      id: m.id,
-      root_id: -4901,
-      _isDemo: true,
-      symbol: "601975",
-      stock_name: "招商南油",
+function _getMultiWeekDemoPredictionsFor601975() {
+  const weekSpecs = [
+    {
       iso_week: "2026-W49",
-      week_label: "2026-W49 (12/01-12/05 示例)",
+      week_label: "2026-W49 (12/01-12/05)",
+      reviewed: 0,
+      versions: [
+        { version: 1, rating: "小口吃肉", dir: "UP", conf: 66, low: -2.0, high: 4.1, sup: 3.40, res: 3.66, dt: "2026-11-30T19:50:00", sum: "成品油运价季节性回暖，回踩年线具备安全边际" },
+        { version: 2, rating: "小口吃肉", dir: "UP", conf: 70, low: -1.6, high: 4.5, sup: 3.42, res: 3.68, dt: "2026-12-01T20:30:00", sum: "MR船型日租金延续小幅抬升，维持震荡偏多节奏" },
+        { version: 3, rating: "震荡磨人", dir: "SIDEWAYS", conf: 72, low: -3.2, high: 2.9, sup: 3.38, res: 3.64, dt: "2026-12-02T21:05:00", sum: "上方3.65元筹码密集区换手偏弱，下调上行斜率至箱体震荡" },
+        { version: 4, rating: "谨慎关灯", dir: "DOWN", conf: 69, low: -4.5, high: 1.2, sup: 3.34, res: 3.56, dt: "2026-12-03T20:40:00", sum: "板块主力资金单日净流出扩大，短线转入防守控仓" },
+        { version: 5, rating: "震荡磨人", dir: "SIDEWAYS", conf: 76, low: -2.8, high: 2.6, sup: 3.38, res: 3.62, dt: "2026-12-04T21:15:00", sum: "缩量回踩3.40元企稳止跌，周五收官回归窄幅震荡格局" },
+      ],
+    },
+    {
+      iso_week: "2026-W48",
+      week_label: "2026-W48 (11/24-11/28)",
+      reviewed: 1,
+      versions: [
+        { version: 1, rating: "震荡磨人", dir: "SIDEWAYS", conf: 68, low: -3.0, high: 2.8, sup: 3.36, res: 3.60, dt: "2026-11-23T20:10:00", sum: "运价高位横盘消化获利盘，维持箱体中枢应对" },
+        { version: 2, rating: "小口吃肉", dir: "UP", conf: 73, low: -1.5, high: 4.3, sup: 3.40, res: 3.65, dt: "2026-11-26T20:45:00", sum: "周中北向与主力资金同步回流航运板块，上调区间上沿" },
+      ],
+    },
+    {
+      iso_week: "2026-W47",
+      week_label: "2026-W47 (11/17-11/21)",
+      reviewed: 1,
+      versions: [
+        { version: 1, rating: "小口吃肉", dir: "UP", conf: 65, low: -2.2, high: 4.0, sup: 3.32, res: 3.58, dt: "2026-11-16T19:30:00", sum: "冬季成品油补库预期启动，初判温和反弹" },
+        { version: 2, rating: "下周吃肉", dir: "UP", conf: 74, low: -1.0, high: 5.8, sup: 3.36, res: 3.65, dt: "2026-11-17T12:40:00", sum: "周一早盘放量突破20日均线，短线进攻信号增强" },
+        { version: 3, rating: "小口吃肉", dir: "UP", conf: 71, low: -1.8, high: 4.6, sup: 3.35, res: 3.62, dt: "2026-11-17T20:55:00", sum: "午后冲高留长上影，收敛目标区间防追高" },
+        { version: 4, rating: "震荡磨人", dir: "SIDEWAYS", conf: 70, low: -3.1, high: 2.7, sup: 3.32, res: 3.58, dt: "2026-11-18T20:20:00", sum: "外盘原油回调拖累板块情绪，转为区间震荡" },
+        { version: 5, rating: "谨慎关灯", dir: "DOWN", conf: 68, low: -4.6, high: 1.0, sup: 3.28, res: 3.52, dt: "2026-11-19T13:10:00", sum: "周三盘中跌破5日与10日线，触发短线防守信号" },
+        { version: 6, rating: "谨慎关灯", dir: "DOWN", conf: 72, low: -4.8, high: 0.8, sup: 3.26, res: 3.50, dt: "2026-11-19T21:15:00", sum: "主力净流出居前，确认回撤测试60日线支撑" },
+        { version: 7, rating: "震荡磨人", dir: "SIDEWAYS", conf: 75, low: -3.0, high: 2.2, sup: 3.30, res: 3.52, dt: "2026-11-20T20:40:00", sum: "3.30元整数关口缩量止跌，抛压明显衰竭" },
+        { version: 8, rating: "震荡磨人", dir: "SIDEWAYS", conf: 78, low: -2.4, high: 2.5, sup: 3.32, res: 3.54, dt: "2026-11-21T09:10:00", sum: "周五收官维持窄幅修复判断，不做低位割肉" },
+      ],
+    },
+    {
+      iso_week: "2026-W46",
+      week_label: "2026-W46 (11/10-11/14)",
+      reviewed: 1,
+      versions: [
+        { version: 1, rating: "震荡磨人", dir: "SIDEWAYS", conf: 74, low: -2.6, high: 2.9, sup: 3.30, res: 3.52, dt: "2026-11-09T20:15:00", sum: "量能维持地量水平，上下空间均受限" },
+      ],
+    },
+    {
+      iso_week: "2026-W45",
+      week_label: "2026-W45 (11/03-11/07)",
+      reviewed: 1,
+      versions: [
+        { version: 1, rating: "谨慎关灯", dir: "DOWN", conf: 67, low: -4.8, high: 1.4, sup: 3.25, res: 3.48, dt: "2026-11-02T20:00:00", sum: "三季报披露后短期催化真空，防范获利回吐" },
+        { version: 2, rating: "震荡磨人", dir: "SIDEWAYS", conf: 71, low: -3.0, high: 2.5, sup: 3.28, res: 3.50, dt: "2026-11-04T21:00:00", sum: "回踩半年线承接有力，修正为横盘整固" },
+        { version: 3, rating: "小口吃肉", dir: "UP", conf: 74, low: -1.4, high: 3.9, sup: 3.32, res: 3.56, dt: "2026-11-06T20:35:00", sum: "亚太航线运价指数连涨三日，尾盘资金抢筹明显" },
+      ],
+    },
+    {
+      iso_week: "2026-W44",
+      week_label: "2026-W44 (10/27-10/31)",
+      reviewed: 1,
+      versions: [
+        { version: 1, rating: "小口吃肉", dir: "UP", conf: 72, low: -1.8, high: 4.4, sup: 3.34, res: 3.60, dt: "2026-10-26T20:20:00", sum: "三季报现金流表现稳健，估值修复延续" },
+      ],
+    },
+    {
+      iso_week: "2026-W43",
+      week_label: "2026-W43 (10/20-10/24)",
+      reviewed: 1,
+      versions: [
+        { version: 1, rating: "震荡磨人", dir: "SIDEWAYS", conf: 66, low: -3.4, high: 3.0, sup: 3.26, res: 3.52, dt: "2026-10-19T19:45:00", sum: "财报窗口期前资金观望情绪浓厚" },
+        { version: 2, rating: "谨慎关灯", dir: "DOWN", conf: 70, low: -4.5, high: 1.1, sup: 3.22, res: 3.46, dt: "2026-10-21T20:50:00", sum: "大盘高股息板块轮动流出，短线承压" },
+        { version: 3, rating: "震荡磨人", dir: "SIDEWAYS", conf: 73, low: -2.8, high: 2.4, sup: 3.26, res: 3.48, dt: "2026-10-22T21:10:00", sum: "3.26元前低位置买盘托底明显，跌势趋缓" },
+        { version: 4, rating: "小口吃肉", dir: "UP", conf: 75, low: -1.2, high: 3.8, sup: 3.30, res: 3.55, dt: "2026-10-23T20:30:00", sum: "反包阳线收复短期均线，周五有望延续反弹" },
+      ],
+    },
+    {
+      iso_week: "2026-W42",
+      week_label: "2026-W42 (10/13-10/17)",
+      reviewed: 1,
+      versions: [
+        { version: 1, rating: "下周吃肉", dir: "UP", conf: 71, low: -1.5, high: 5.5, sup: 3.38, res: 3.72, dt: "2026-10-12T19:40:00", sum: "节后运价跳涨叠加高股息配置需求，初判强势上攻" },
+        { version: 2, rating: "小口吃肉", dir: "UP", conf: 69, low: -2.0, high: 4.5, sup: 3.36, res: 3.68, dt: "2026-10-13T12:50:00", sum: "高开后抛压偏重，下调预期涨幅上限" },
+        { version: 3, rating: "震荡磨人", dir: "SIDEWAYS", conf: 68, low: -3.2, high: 2.8, sup: 3.32, res: 3.60, dt: "2026-10-13T21:00:00", sum: "首日冲高回落收阴，转为箱体消化" },
+        { version: 4, rating: "谨慎关灯", dir: "DOWN", conf: 73, low: -5.0, high: 0.9, sup: 3.26, res: 3.52, dt: "2026-10-14T20:25:00", sum: "放量跌破10日均线，短线多头结构走弱" },
+        { version: 5, rating: "关灯吃面", dir: "DOWN", conf: 76, low: -6.2, high: 0.2, sup: 3.20, res: 3.45, dt: "2026-10-15T13:05:00", sum: "板块集体回调叠加情绪退潮，严格控制回撤" },
+        { version: 6, rating: "谨慎关灯", dir: "DOWN", conf: 74, low: -4.4, high: 1.2, sup: 3.22, res: 3.46, dt: "2026-10-15T21:20:00", sum: "尾盘长下影探底回升，极端恐慌有所缓解" },
+        { version: 7, rating: "震荡磨人", dir: "SIDEWAYS", conf: 75, low: -2.8, high: 2.2, sup: 3.25, res: 3.48, dt: "2026-10-16T20:45:00", sum: "缩量十字星确认3.25元阶段底部" },
+        { version: 8, rating: "震荡磨人", dir: "SIDEWAYS", conf: 79, low: -2.2, high: 2.6, sup: 3.26, res: 3.50, dt: "2026-10-17T09:05:00", sum: "周五收官企稳筑底，等待下周量能回暖" },
+      ],
+    },
+  ];
+
+  const allOut = [];
+  for (const wk of weekSpecs) {
+    const wkNum = Number(wk.iso_week.slice(-2));
+    const rootId = -(wkNum * 100 + 1);
+    const verSummaryList = wk.versions.map((m) => ({
+      id: -(wkNum * 100 + m.version),
       version: m.version,
-      lights_rating: m.lights_rating,
-      expected_direction: m.expected_direction,
-      confidence: m.confidence,
-      expected_low_pct: m.low,
-      expected_high_pct: m.high,
-      support_price: m.sup,
-      resistance_price: m.res,
-      created_at: m.created_at,
-      review_count: 0,
-      versions: verSummaryList,
-      invalidation_triggers: [`放量跌破 ¥${m.sup.toFixed(2)} 关键支撑位`, `带量突破 ¥${m.res.toFixed(2)} 则上移箱体`],
-      judge_r2: {
-        verdict_summary: `${m.summary}（W49 五卡堆叠交互示例 · v${m.version}）`,
-        bull_score_r2: m.expected_direction === "UP" ? 74 : 66,
-        bear_score_r2: m.expected_direction === "DOWN" ? 75 : 68,
-        verdict_points: [
-          {
-            title: "运价基本面托底与上方套牢盘博弈",
-            reasoning: `当前处于 W49 第 ${m.version} 次推演示例：成品油运价提供底部估值支撑，但 ¥${m.res.toFixed(2)} 一带历史筹码峰对缩量反弹构成客观压制。`,
-            evidence_refs: ["Q1", "T3"],
-          },
-          {
-            title: "量能决定箱体突破有效性",
-            reasoning: `在换手率未显著放大至近20日均值1.3倍以上之前，围绕 ¥${m.sup.toFixed(2)} ~ ¥${m.res.toFixed(2)} 区间应对胜率更高。`,
-            evidence_refs: ["T5", "F1"],
-          },
-        ],
-      },
-      position_advice: {
-        action_summary: `围绕 ¥${m.sup.toFixed(2)}~¥${m.res.toFixed(2)} 区间网格应对`,
-        position_status: "多卡堆叠 UI 示例数据（确认视觉与动效后可随时移除）",
-        if_breakout_resistance: `放量突破减仓兑现：若盘中带量站稳 ¥${m.res.toFixed(2)}，分批兑现波段浮盈。`,
-        if_break_support: `破位严格止损控仓：若收盘有效跌破 ¥${m.sup.toFixed(2)}，暂停低吸并收缩仓位。`,
-        if_sideways: `区间内耐心持仓等待：在 ¥${m.sup.toFixed(2)}~¥${m.res.toFixed(2)} 窄幅波动期间不做追涨杀跌。`,
-        risk_control_line: `纪律底线锁死 ¥${m.sup.toFixed(2)}：跌破后次日反抽无量必须执行减仓纪律。`,
-      },
-      bull_r1: {
-        stance_strength: 7,
-        core_thesis: "亚太成品油运价底部企稳，低估值与现金流提供充足安全垫。",
-        points: [{ title: "低估值高现金流护城河稳固", reasoning: "资产负债率持续优化，经营性现金流充沛，下行空间受限。", evidence_refs: ["F1"], confidence: 75 }],
-      },
-      bear_r1: {
-        stance_strength: 7,
-        core_thesis: "板块资金尚未形成合力，上方筹码密集区需要充分换手消化。",
-        points: [{ title: "上方均线与筹码峰双重压制", reasoning: "近期反弹成交额未同步放大，冲高易遭遇解套盘抛压。", evidence_refs: ["T3"], confidence: 74 }],
-      },
-      judge_r1: {
-        preliminary_observation: "多方胜在下行安全边际，空方胜在短期量能不足约束。",
-        key_disputes: [{ topic: "短期量能能否支撑突破前高", bull_claim: "运价回升将吸引增量资金回流", bear_claim: "当前换手率不足以消化上方筹码峰" }],
-      },
-      bull_r2: {
-        updated_confidence: 68,
-        closing_statement: "即使短期难以单边突破，回踩支撑位后的赔率依然占优。",
-        rebuttals: [{ target_opponent_point: "换手率不足难以上攻", counter_argument: "缩量同样说明下方惜售明显，抛压已显著衰减。", evidence_refs: ["T5"] }],
-      },
-      bear_r2: {
-        updated_confidence: 71,
-        closing_statement: "惜售不等于主动买盘，缺乏增量资金配合时冲高宜防守。",
-        rebuttals: [{ target_opponent_point: "底部惜售支撑反弹", counter_argument: "板块整体资金净流出背景下，独立走强概率偏低。", evidence_refs: ["M32"] }],
-      },
-      data_packet: { ok_source_count: 45, total_source_count: 45, evidence_items: [] },
+      lights_rating: m.rating,
+      expected_direction: m.dir,
+      confidence: m.conf,
+      created_at: m.dt,
     }));
+    for (const m of wk.versions.slice().reverse()) {
+      const id = -(wkNum * 100 + m.version);
+      allOut.push({
+        id,
+        root_id: rootId,
+        _isDemo: true,
+        symbol: "601975",
+        stock_name: "招商南油",
+        iso_week: wk.iso_week,
+        week_label: wk.week_label,
+        version: m.version,
+        lights_rating: m.rating,
+        expected_direction: m.dir,
+        confidence: m.conf,
+        expected_low_pct: m.low,
+        expected_high_pct: m.high,
+        support_price: m.sup,
+        resistance_price: m.res,
+        created_at: m.dt,
+        review_count: wk.reviewed,
+        versions: verSummaryList,
+        invalidation_triggers: [`放量跌破 ¥${m.sup.toFixed(2)} 关键支撑位`, `带量突破 ¥${m.res.toFixed(2)} 则上移运行箱体`],
+        judge_r2: {
+          verdict_summary: m.sum,
+          bull_score_r2: m.dir === "UP" ? 75 : 65,
+          bear_score_r2: m.dir === "DOWN" ? 76 : 69,
+          verdict_points: [
+            {
+              title: "成品油运价景气与筹码结构博弈",
+              reasoning: `${wk.iso_week} 第 v${m.version} 版推演：运价中枢提供底部安全垫，但 ¥${m.res.toFixed(2)} 上方套牢筹码需要成交额持续放大配合消化。`,
+              evidence_refs: ["Q1", "T3"],
+            },
+            {
+              title: "关键支撑压力区间应对纪律",
+              reasoning: `围绕 ¥${m.sup.toFixed(2)} ~ ¥${m.res.toFixed(2)} 执行高抛低吸，未出现放量突破信号前不追高。`,
+              evidence_refs: ["T5", "F1"],
+            },
+          ],
+        },
+        position_advice: {
+          action_summary: `围绕 ¥${m.sup.toFixed(2)}~¥${m.res.toFixed(2)} 区间纪律应对`,
+          position_status: `${wk.iso_week} 多周多版本展示示例（确认效果后可一键移除）`,
+          if_breakout_resistance: `放量突破分批兑现：若盘中带量站稳 ¥${m.res.toFixed(2)}，兑现波段浮盈。`,
+          if_break_support: `有效破位收缩仓位：若收盘跌破 ¥${m.sup.toFixed(2)}，暂停低吸严格控险。`,
+          if_sideways: `箱体内耐心等待：在 ¥${m.sup.toFixed(2)}~¥${m.res.toFixed(2)} 窄幅震荡期间避免频繁换手。`,
+          risk_control_line: `风控底线锁死 ¥${m.sup.toFixed(2)}：破位后次日反抽无量执行减仓纪律。`,
+        },
+        bull_r1: {
+          stance_strength: 7,
+          core_thesis: "亚太成品油运价底部企稳，低估值与充沛现金流构成坚实安全边际。",
+          points: [{ title: "低估值高现金流护城河稳固", reasoning: "资产负债表持续优化，经营性现金流充沛，下行空间受限。", evidence_refs: ["F1"], confidence: 75 }],
+        },
+        bear_r1: {
+          stance_strength: 7,
+          core_thesis: "板块主力资金尚未形成持续合力，上方筹码峰需要时间充分换手。",
+          points: [{ title: "上方均线与筹码峰压制客观存在", reasoning: "反弹过程换手率未达阈值，冲高易遭遇解套盘兑现。", evidence_refs: ["T3"], confidence: 74 }],
+        },
+        judge_r1: {
+          preliminary_observation: "多方胜在中长期估值底，空方胜在短期量能约束。",
+          key_disputes: [{ topic: "短期量能能否支撑突破箱体上沿", bull_claim: "运价回暖将驱动资金回流", bear_claim: "当前换手率不足以消化前高筹码" }],
+        },
+        bull_r2: {
+          updated_confidence: 69,
+          closing_statement: "回踩支撑位后的风险收益比依然显著占优。",
+          rebuttals: [{ target_opponent_point: "换手率不足难以上攻", counter_argument: "缩量同样表明底部惜售明显，主动抛压已大幅衰减。", evidence_refs: ["T5"] }],
+        },
+        bear_r2: {
+          updated_confidence: 71,
+          closing_statement: "惜售不等于主动进攻，增量资金入场前冲高宜防守。",
+          rebuttals: [{ target_opponent_point: "底部惜售支撑反弹", counter_argument: "行业资金整体净流出阶段，独立突破概率偏低。", evidence_refs: ["M32"] }],
+        },
+        data_packet: { ok_source_count: 45, total_source_count: 45, evidence_items: [] },
+      });
+    }
+  }
+  return allOut;
 }
 
 function getEffectiveStockPredictions(symbol, rawItems) {
   const base = Array.isArray(rawItems) ? rawItems.slice() : [];
   if (symbol === "601975") {
-    const hasRealW49Multi = base.filter((x) => (x.iso_week || "") === "2026-W49").length >= 2;
-    if (!hasRealW49Multi) {
-      base.push(..._getW49DemoPredictionsFor601975());
+    const existingWeeks = new Set(base.map((x) => x.iso_week || ""));
+    for (const demo of _getMultiWeekDemoPredictionsFor601975()) {
+      if (!existingWeeks.has(demo.iso_week)) {
+        base.push(demo);
+      }
     }
   }
   return base;
 }
 
 const MAX_WEEK_STACK_LAYERS = 5;
-const STACK_HOVER_STEP_PX = 28;
 const STACK_REST_STEP_PX = 4;
+
+function _computeStackVisibleWindow(items, activeIdx) {
+  if (items.length <= MAX_WEEK_STACK_LAYERS) {
+    return [items[activeIdx], ...items.filter((_, idx) => idx !== activeIdx)];
+  }
+  const active = items[activeIdx];
+  const picked = [active];
+  const pickedIds = new Set([Number(active.id)]);
+  const tryPush = (idx) => {
+    if (idx >= 0 && idx < items.length && picked.length < MAX_WEEK_STACK_LAYERS) {
+      const it = items[idx];
+      if (!pickedIds.has(Number(it.id))) {
+        picked.push(it);
+        pickedIds.add(Number(it.id));
+      }
+    }
+  };
+  // Always keep latest version reachable in 1 click, plus immediate neighbors around active version
+  tryPush(0);
+  tryPush(activeIdx - 1);
+  tryPush(activeIdx + 1);
+  for (let i = 0; i < items.length && picked.length < MAX_WEEK_STACK_LAYERS; i++) {
+    tryPush(i);
+  }
+  const backCards = picked.slice(1).sort((a, b) => (b.version || 1) - (a.version || 1));
+  return [active, ...backCards];
+}
 
 function _buildWeekDossiers(symbol) {
   const effectiveItems = getEffectiveStockPredictions(symbol, state.stockPredictions || []);
@@ -3164,7 +3282,6 @@ function _buildSingleHistoryCardHtml(p, g, { isStacked = false, depth = 0 } = {}
   const timeShort = (p.created_at || "").replace("T", " ").slice(5, 16);
   const wkShort = p.iso_week || "";
   const verNum = p.version || 1;
-  const demoTag = p._isDemo ? " · 示例" : "";
   const revTag = g.reviewed ? " · 已复盘" : "";
   const rangeStr = (p.expected_low_pct != null && p.expected_high_pct != null)
     ? `${fmtPct(p.expected_low_pct)} ~ ${fmtPct(p.expected_high_pct)}`
@@ -3239,7 +3356,7 @@ function _buildSingleHistoryCardHtml(p, g, { isStacked = false, depth = 0 } = {}
 
   const wkKeySafe = esc(g.wkKey).replace(/'/g, "\\'");
   const cardTitle = depth === 0 ? "点击查看完整推演报告" : `点击切换查看 v${verNum}`;
-  const subTimeLine = `${esc(wkShort || timeShort || "--")}${p.confidence != null ? ` · ${p.confidence}%` : ""}${esc(revTag)}${esc(demoTag)}`;
+  const subTimeLine = `${esc(wkShort || timeShort || "--")}${p.confidence != null ? ` · ${p.confidence}%` : ""}${esc(revTag)}`;
 
   return `
     <div class="pred-card pred-history-card${cardStateCls}${isStacked ? " in-stack" : ""}"
@@ -3332,10 +3449,9 @@ function renderStockPredictionsUI() {
     let activeIdx = chosenId != null ? g.items.findIndex((x) => Number(x.id) === Number(chosenId)) : 0;
     if (activeIdx < 0) activeIdx = 0;
 
-    const ordered = [g.items[activeIdx], ...g.items.filter((_, idx) => idx !== activeIdx)].slice(0, MAX_WEEK_STACK_LAYERS);
+    const ordered = _computeStackVisibleWindow(g.items, activeIdx);
     const backCount = ordered.length - 1;
     const extraWidth = backCount * STACK_REST_STEP_PX;
-    const hoverSpan = backCount * STACK_HOVER_STEP_PX;
     const overflowCount = Math.max(0, g.items.length - MAX_WEEK_STACK_LAYERS);
     const wkKeySafe = esc(g.wkKey).replace(/'/g, "\\'");
 
@@ -3344,10 +3460,10 @@ function renderStockPredictionsUI() {
       .join("");
     const overflowHtml =
       overflowCount > 0
-        ? `<button type="button" class="pred-stack-more-btn" onclick="event.stopPropagation(); openWeekStackOverflowMenu(event, '${wkKeySafe}')" title="查看本周全部 ${g.items.length} 次推演">+${overflowCount}</button>`
+        ? `<button type="button" class="pred-stack-more-btn" onclick="event.stopPropagation(); openWeekStackOverflowMenu(event, '${wkKeySafe}')" title="查看本周全部 ${g.items.length} 次推演">全部 ${g.items.length} 版 ▾</button>`
         : "";
     dynamicChunks.push(`
-      <div class="pred-week-stack" data-week-key="${esc(g.wkKey)}" data-stack-count="${ordered.length}" style="--stack-extra:${extraWidth}px; --hover-span:${hoverSpan}px;">
+      <div class="pred-week-stack" data-week-key="${esc(g.wkKey)}" data-stack-count="${ordered.length}" data-total-versions="${g.items.length}" style="--stack-extra:${extraWidth}px;">
         ${cardsHtml}
         ${overflowHtml}
       </div>
@@ -3401,46 +3517,28 @@ window.selectWeekStackVersion = function (wkKey, predId) {
 
   const activeIdx = g.items.findIndex((x) => Number(x.id) === Number(predId));
   if (activeIdx < 0) return;
-  const ordered = [g.items[activeIdx], ...g.items.filter((_, idx) => idx !== activeIdx)].slice(0, MAX_WEEK_STACK_LAYERS);
+  const ordered = _computeStackVisibleWindow(g.items, activeIdx);
 
-  let targetEl = stackEl.querySelector(`.pred-history-card.in-stack[data-pred-id="${predId}"]`);
-  if (!targetEl && target) {
-    // Selected from >5 overflow menu: stage it into the deepest slot before drawing to front
-    const deepestEl = stackEl.querySelector(`.pred-history-card.in-stack[data-stack-depth="${MAX_WEEK_STACK_LAYERS - 1}"]`);
-    const tempWrap = document.createElement("div");
-    tempWrap.innerHTML = _buildSingleHistoryCardHtml(target, g, { isStacked: true, depth: MAX_WEEK_STACK_LAYERS - 1 }).trim();
-    targetEl = tempWrap.firstElementChild;
-    if (deepestEl && targetEl) {
-      deepestEl.replaceWith(targetEl);
-      void targetEl.offsetWidth;
-    }
-  }
-  if (!targetEl) {
-    renderStockPredictionsUI();
-    return;
-  }
-
-  const prevDepth = Number(targetEl.dataset.stackDepth || 0);
-  if (prevDepth === 0) return;
+  // 1. Cancel any running WAAPI card animations & snapshot exact live transforms before mutating depth
+  clearTimeout(stackEl._zTimer);
+  const beforeTransforms = new Map();
+  stackEl.querySelectorAll(".pred-history-card.in-stack").forEach((el) => {
+    const liveTf = getComputedStyle(el).transform;
+    el.getAnimations().forEach((a) => a.cancel());
+    el.style.zIndex = "";
+    beforeTransforms.set(Number(el.dataset.predId), liveTf === "none" ? "translate3d(0, 0, 0)" : liveTf);
+  });
 
   const prevTopEl = stackEl.querySelector('.pred-history-card.in-stack[data-stack-depth="0"]');
-  const isHovered = stackEl.matches(":hover");
-  const stepX = isHovered ? STACK_HOVER_STEP_PX : STACK_REST_STEP_PX;
-  targetEl.style.setProperty("--promote-from-x", `${prevDepth * stepX}px`);
-  targetEl.style.setProperty("--promote-from-y", `${prevDepth * -2}px`);
+  const prevTopId = prevTopEl ? Number(prevTopEl.dataset.predId) : null;
+  if (prevTopId === Number(predId)) return;
 
-  // Clear any in-flight classes so rapid consecutive clicks always trigger a fresh smooth arc
-  stackEl.querySelectorAll(".is-promoting, .is-demoting").forEach((el) => {
-    el.classList.remove("is-promoting", "is-demoting");
-  });
-  void targetEl.offsetWidth;
+  let targetEl = stackEl.querySelector(`.pred-history-card.in-stack[data-pred-id="${predId}"]`);
+  const prevTargetDepth = targetEl ? Number(targetEl.dataset.stackDepth || 1) : (MAX_WEEK_STACK_LAYERS - 1);
 
-  targetEl.classList.add("is-promoting");
-  if (prevTopEl && prevTopEl !== targetEl) {
-    prevTopEl.classList.add("is-demoting");
-  }
+  // 2. Disable CSS transition momentarily so we can update depths and read exact target matrices
+  stackEl.classList.add("is-measuring");
 
-  // Update depths in-place for all visible cards (and swap out any bumped card if >5 versions)
   const existingById = new Map();
   stackEl.querySelectorAll(".pred-history-card.in-stack").forEach((el) => {
     existingById.set(Number(el.dataset.predId), el);
@@ -3451,26 +3549,93 @@ window.selectWeekStackVersion = function (wkKey, predId) {
     if (!keepIds.has(id)) el.remove();
   });
 
+  const moreBtn = stackEl.querySelector(".pred-stack-more-btn");
   ordered.forEach((item, newDepth) => {
-    let el = existingById.get(Number(item.id));
+    const idNum = Number(item.id);
+    let el = existingById.get(idNum);
     if (!el) {
       const wrap = document.createElement("div");
-      wrap.innerHTML = _buildSingleHistoryCardHtml(item, g, { isStacked: true, depth: newDepth }).trim();
+      wrap.innerHTML = _buildSingleHistoryCardHtml(item, g, { isStacked: true, depth: MAX_WEEK_STACK_LAYERS - 1 }).trim();
       el = wrap.firstElementChild;
-      stackEl.insertBefore(el, stackEl.querySelector(".pred-stack-more-btn"));
-    } else {
-      el.dataset.stackDepth = String(newDepth);
+      stackEl.insertBefore(el, moreBtn || null);
+      const seedTf = getComputedStyle(el).transform;
+      beforeTransforms.set(idNum, seedTf === "none" ? "translate3d(16px, -8px, 0)" : seedTf);
+      existingById.set(idNum, el);
     }
+    el.dataset.stackDepth = String(newDepth);
     const ver = item.version || 1;
     el.title = newDepth === 0 ? "点击查看完整推演报告" : `点击切换查看 v${ver}`;
   });
 
-  clearTimeout(stackEl._animTimer);
-  stackEl._animTimer = setTimeout(() => {
-    stackEl.querySelectorAll(".is-promoting, .is-demoting").forEach((el) => {
-      el.classList.remove("is-promoting", "is-demoting");
+  void stackEl.offsetWidth;
+
+  const afterTransforms = new Map();
+  ordered.forEach((item) => {
+    const idNum = Number(item.id);
+    const el = existingById.get(idNum);
+    if (el) {
+      const tf = getComputedStyle(el).transform;
+      afterTransforms.set(idNum, tf === "none" ? "translate3d(0, 0, 0)" : tf);
+    }
+  });
+
+  stackEl.classList.remove("is-measuring");
+  void stackEl.offsetWidth;
+
+  // 3. Play silky parting-riffle shuffle via WAAPI (old top steps slightly left, chosen card steps right-up, swap z-index at max separation)
+  const newTopEl = existingById.get(Number(predId));
+  const oldTopNewEl = prevTopId != null ? existingById.get(prevTopId) : null;
+
+  if (typeof Element.prototype.animate === "function" && newTopEl) {
+    const DURATION = 380;
+    const EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
+
+    if (oldTopNewEl && oldTopNewEl !== newTopEl) {
+      const newOldDepth = Number(oldTopNewEl.dataset.stackDepth || 1);
+      oldTopNewEl.style.zIndex = "15";
+      newTopEl.style.zIndex = String(Math.max(4, 9 - prevTargetDepth));
+
+      stackEl._zTimer = setTimeout(() => {
+        newTopEl.style.zIndex = "16";
+        oldTopNewEl.style.zIndex = String(Math.max(4, 8 - newOldDepth));
+      }, 155);
+
+      const oldAnim = oldTopNewEl.animate(
+        [
+          { transform: beforeTransforms.get(prevTopId) || "translate3d(0, 0, 0)" },
+          { transform: "translate3d(-32px, 5px, 0) rotate(-9.5deg) scale(0.97)", offset: 0.42 },
+          { transform: afterTransforms.get(prevTopId) || "translate3d(0, 0, 0)" },
+        ],
+        { duration: DURATION, easing: EASING }
+      );
+      oldAnim.onfinish = () => {
+        oldTopNewEl.style.zIndex = "";
+      };
+    }
+
+    const promoteAnim = newTopEl.animate(
+      [
+        { transform: beforeTransforms.get(Number(predId)) || "translate3d(0, 0, 0)" },
+        { transform: "translate3d(24px, -11px, 0) rotate(3.8deg) scale(1.015)", offset: 0.42 },
+        { transform: afterTransforms.get(Number(predId)) || "translate3d(0, 0, 0)" },
+      ],
+      { duration: DURATION, easing: EASING }
+    );
+    promoteAnim.onfinish = () => {
+      newTopEl.style.zIndex = "";
+    };
+
+    ordered.forEach((item) => {
+      const idNum = Number(item.id);
+      if (idNum === Number(predId) || idNum === prevTopId) return;
+      const el = existingById.get(idNum);
+      const fromTf = beforeTransforms.get(idNum);
+      const toTf = afterTransforms.get(idNum);
+      if (el && fromTf && toTf && fromTf !== toTf) {
+        el.animate([{ transform: fromTf }, { transform: toTf }], { duration: DURATION - 20, easing: EASING });
+      }
     });
-  }, 430);
+  }
 };
 
 window.openWeekStackOverflowMenu = function (evt, wkKey) {
@@ -4679,7 +4844,7 @@ window.openPredictionReport = async function (predId, initialTab = "verdict") {
   try {
     state.viewingLiveDebate = null;
     if (Number(predId) < 0) {
-      const demoItem = _getW49DemoPredictionsFor601975().find((x) => Number(x.id) === Number(predId));
+      const demoItem = _getMultiWeekDemoPredictionsFor601975().find((x) => Number(x.id) === Number(predId));
       if (demoItem) {
         state.currentPrediction = demoItem;
         klineChart.setPrediction(demoItem);
