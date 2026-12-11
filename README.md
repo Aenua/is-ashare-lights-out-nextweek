@@ -10,52 +10,110 @@
 
 ## English
 
-A local-first Windows desktop workbench for **natural-week A-share market reasoning, multi-agent adversarial deliberation, and personal trading-logic archival**.
+A local-first desktop and web workbench for **natural-week A-share market reasoning, adversarial multi-agent deliberation, deterministic risk verification, and personal trading-logic archival**.
 
-### Design Philosophy
+### Design Philosophy: Aging-Proof Environmental Harness Over Cognitive Crutches
 
-This system is not designed to supersede human judgment in capital markets. Its purpose is to establish a disciplined analytical protocol: **ground every inquiry in 45 deterministic first-hand data sources with multi-provider automatic failover, conduct a blind two-round adversarial deliberation backed by lossless shared context and prefix caching, and organize each security's weekly thesis into a single auditable Natural-Week Dossier (`v1 → v2 → v3…`) concluded by a unified weekend trajectory review**.
+This system is not designed to supersede human judgment in capital markets. Its purpose is to establish a disciplined, auditable analytical protocol: **ground every inquiry in 45 deterministic first-hand feeds with multi-tier failover, isolate adversarial perspectives where confirmation bias actually arises, verify claims through deterministic code rather than redundant LLM self-review, and archive each security's weekly thesis into a single Natural-Week Dossier (`v1 → v2 → v3…`) closed by an objective weekend K-line review**.
 
-Single-prompt market queries are inherently susceptible to confirmation bias, silent omission of primary figures, unverified secondary commentary, and hindsight rationalization. To counter these failure modes, the architecture enforces five structural safeguards:
+#### The Bitter Lesson in Agent Engineering: Environmental vs. Cognitive Harness
 
-1. **45 First-Hand Data Sources & Multi-Tier Automatic Failover**
-   - Prior to invoking any language model, the local backend concurrently retrieves **45 deterministic first-hand feeds** (33 security-specific and 12 market-wide, accessed directly via public endpoints without proxy interference or commercial market-data keys).
-   - **Resilient Upstream Failover**: When Eastmoney's `push2` cluster enters off-hours maintenance (`HTTP 502`), all 7 dependent modules automatically transition within milliseconds to **Tencent Finance (`qt.gtimg.cn`)**, **Cailianpress (`x-quote.cls.cn`)**, **Sina MoneyFlow (`vip.stock.finance.sina.com.cn`)**, and **Eastmoney F10 (`emweb`)**—complemented by a 3-tier **Tencent → Eastmoney → Sina** K-line fallback—preserving a complete `45/45` data packet. A lightweight pre-debate connectivity check interrupts the workflow only if both primary and backup feeds are unavailable.
-   - **Financial Sanity & Data Hygiene**:
-     - Augments balance sheets via Eastmoney F10 (`zcfzbAjaxNew`) to capture modern **Contract Liabilities (`合同负债`)** and **Short-Term Loans YoY** alongside inventory metrics.
-     - Resolves **2–4 exact industry peer sectors** across ~496 boards via official F10 `BK` codes while filtering pseudo-concept labels, multi-stock tape dumps, duplicate broker reports, redundant `股东户数` event entries, and empty dividend-yield fields; caps cross-ETF constituent boilerplate at `≤1` item and relevance-filters `cls_telegraph` flashes.
-     - Cross-references `em_dividend` split records against historical broker target prices, block trades, and insider transactions, annotating pre-split prices with adjusted present-basis equivalents (`[除权前未复权价，折算现口径≈…]`).
-     - Semantically segments management Q&A transcripts (`em_survey_qa`, up to 2,000 characters on complete Q&A boundaries) and folds stale historical records (`>18m` insider/pledge, `>15m` earnings forecasts, `>12m` Q&A) to prevent prior-year distortion.
-2. **Lossless Shared Dossier, Prefix Caching & Unified Gemini Stack**
-   - **Zero-Loss Assembly**: All structured official tables (quotes, daily/weekly technicals including `KDJ`, CYQ chip distribution, daily main/super-large/small order flows, margin, financials, balance sheet, 500-day valuation percentiles, peer comparisons, EPS revisions, holders, Dragon-Tiger desks, market breadth/style/futures basis) together with verified Round-1 web facts (`[G1]~[Gn]`) are deterministically assembled in Python without lossy LLM compression.
-   - **Cross-Stage Implicit Prefix Caching**: All 7 blind deliberation stages share a **100% byte-identical `systemInstruction`** starting from token 0, eliminating inter-stage information asymmetry while automatically activating provider prefix caching. `cachedContentTokenCount` is tracked and billed at discounted rates alongside lightweight-tier pricing for `gemini-4-neon`.
-3. **Structured Web Research & Source-Reliability Stratification**
-   - Defaults to **`Gemini Search` (`gemini-4-neon` + native Google Search)**, with `Bocha`, `Tavily`, and `Serper` retained as selectable alternatives.
-   - **45-Source Context Priming**: Known themes, financial anomalies, and already-retrieved filings are briefed prior to search so queries target genuine incremental developments rather than duplicating exchange announcements.
-   - **Round-1 Three-Way Parallel Exploration**: Executes three concurrent lenses—(i) catalysts, investor Q&A, and open discovery, (ii) dedicated counter-consensus risk investigation (isolated quota preventing promotional coverage from crowding out risk checks), and (iii) industry high-frequency indicators and global supply-chain mapping—before merging all verified items verbatim as `[G1]~[Gn]`.
-   - **Round-2 On-Demand 1-to-1 Verification (`0–3` parallel calls)**: If Judge R1 determines no external blind spots remain (`followup_queries: []`), Round-2 search is skipped entirely (`0` calls); otherwise each natural-language verification question dispatches an independent parallel search call.
-   - **Three-Tier Source Stratification**: Strips capital-flow recap bots and promotional noise, stratifying surviving items into **`[权威一手]` (Primary Authorities)**, **`[主流财经]` (Mainstream Financial Press)**, and **`[一般网媒/需甄别软文]` (General Web Media)**—accurately recognizing exchanges, domestic ministries, and international bodies/wires (`USTR`, `SEC`, `IMO`, `Reuters`, `Baltic Exchange`, etc.)—while archiving Google grounding provenance URLs.
-4. **Strict Blind-Test Position Isolation**
-   - Throughout both debate rounds, neutral dispute auditing, and final adjudication, models have no visibility into the user's share count or cost basis. Objective ratings (`吃大肉 / 小吃一口 / 震荡磨人 / 关灯预警 / 关灯吃面`), $\sqrt{\text{remaining days}/5}$-scaled return intervals, support/resistance boundaries, and explicit invalidation criteria are locked before a decoupled stage generates a position-specific risk-control plan.
-5. **Natural-Week Dossier (`v1 → v2 → v3…`) & Unified Weekend Review**
-   - **Natural-Week Calendar (Mon–Fri)**: Weekend and pre-open runs evaluate the upcoming 5-trading-day week; midweek re-runs automatically target the remaining trading days through Friday, append sequentially as `v2`, `v3`… under the same weekly dossier card (preserving `v1` intact), and require Judge R2 to produce a `prior_version_audit`.
-   - **Single Unified Weekend Trajectory Review**: Each `(security, natural_week)` produces one consolidated weekend audit comparing `v1 → v2 → v3` against actual weekly K-line performance, evaluating whether midweek revisions improved judgment or reacted to noise, and distilling reusable lessons into `stock_memories` (`[MEM*]`).
+As foundation models expand their native reasoning horizons every few months, rigid "workflow-first" orchestration quickly accumulates **Harness Debt**—paying per-request interest in duplicated tokens, serial waiting barriers, lossy text-to-text handoffs (*telephone games*), correlated homogeneous `LLM-as-a-Reviewer` blind spots, and weak-model summaries that cap a stronger model's ceiling.
+
+To build an **aging-proof architecture** whose value compounds rather than decays as models improve, this project strictly separates **Environmental Harness** (which we harden in deterministic Python) from **Cognitive Harness** (which we actively ablate):
+
+| Architectural Layer | Engineering Principle | How It Is Realized in `lights-out` |
+| :--- | :--- | :--- |
+| **1. Environmental Harness**<br>*(Appreciates with stronger models)* | Connect probabilistic models to deterministic ground truth, mathematical anchors, and hard state boundaries instead of lecturing prompts on arithmetic or format rules. | • **45-Source Lossless Dossier**: 100% of structured tables & primary texts assembled by Python with zero LLM compression loss.<br>• **0ms Deterministic Verifiers (`verifiers.py`)**: Exact $\sqrt{t/5}$ ATR & 52-week `P10/P50/P90` volatility bands, pre-split/outlier price scanners, exact `[ID]` citation grounding audits, and post-verdict price/range inversion repairs.<br>• **Hard Trading Guardrails**: Deterministic A-share `T+1` sellable-share ledger replay, broken-thesis buy blocks, and real weekly K-line backtest scoring. |
+| **2. Principled Context Boundaries**<br>*(Information-theoretic isolation, not roleplay)* | Split contexts **only** where single-context attention suffers provable contamination, confirmation bias, or raw-data rot. | • **Adversarial Framing (`Bull` ‖ `Bear`)**: Parallel isolated contexts break single-pass sycophancy and the structural bullish bias of A-share sell-side coverage.<br>• **Blind-Test Cost Isolation (`Judge` → `Position Advice`)**: Personal share counts and cost basis are physically withheld until market adjudication is locked.<br>• **Search Garbage Collection (`GeminiSearchClient`)**: Lightweight sub-agents filter web clickbait/PR fluff and discard raw web noise before injecting clean `[G1]~[Gn]` facts. |
+| **3. Cognitive Harness Ablation**<br>*(Eliminating per-request Harness Debt)* | Never pay serial LLM latency/tokens for tasks a deterministic verifier can prove in `<1ms` or that add zero new external facts. | • **Ablated Blocking `fact_sheet` LLM Digest**: Primary filings, Q&A, news & telegraph go verbatim into the shared prefix—no weak-model summary biasing flagship reasoning.<br>• **Ablated Same-Model `dispute_fact_check`**: Replaced correlated homogeneous LLM review with Python's deterministic citation & ex-rights ledger.<br>• **Adaptive Round-2 Escalation**: Settles in **1 round** when no external factual blind spots remain; escalates to Round 2 **only** when targeted verification search retrieves new external evidence. |
 
 ---
 
-### Deliberation Pipeline & Model Routing
+### Complete End-to-End Deliberation & Lifecycle Workflow
 
-| Stage | Component | Default Engine | Analytical Responsibility |
+```mermaid
+flowchart TD
+    Start(["Select Watchlist Security & Trigger Weekly Deliberation"]) --> P1["Phase 1: 45-Source Primary Acquisition & Multi-Tier Failover (33 Stock + 12 Market Feeds)"]
+    Start --> P2["Phase 2: Context-Primed Round-1 Parallel Web Research (gemini-4-neon 3-Way Search -> G1..Gn)"]
+    P1 --> P3["Phase 3: 0ms Python Environmental Audit & Lossless Shared Prefix (sqrt(t/5) Band + Outlier Scan + Prefix Cache)"]
+    P2 --> P3
+
+    P3 --> BullR1["Phase 4a: Bull R1 (Blind Parallel) — Independent Bullish Thesis & Weak-Link"]
+    P3 --> BearR1["Phase 4b: Bear R1 (Blind Parallel) — Counter-Consensus Risk Thesis & Weak-Link"]
+
+    BullR1 --> CitAudit1["Phase 4c: <1ms Python Citation & Ex-Rights Verifier (Ground-Truth ID/URL Audit)"]
+    BearR1 --> CitAudit1
+
+    CitAudit1 --> JudgeR1["Phase 5: Judge Cross-Audit & Adaptive Routing (Disputes + Direct Verdict + 0-3 Queries)"]
+
+    JudgeR1 --> HasGap{"External Factual Blind Spot? (followup_queries > 0)"}
+    HasGap -- "No (0 Blind Spots)" --> DirectLock["Adaptive Single-Round Direct Verdict (Skips Zero-Info R2 Restatement)"]
+    HasGap -- "Yes (1-3 Parallel Queries)" --> R2Search["Phase 5b: On-Demand 1-to-1 Parallel Web Verification"]
+
+    R2Search --> FoundNew{"New External Facts Found? (followup_web > 0)"}
+    FoundNew -- "No (0 New Hits)" --> DirectLock
+    FoundNew -- "Yes (New Evidence Arrived)" --> R2Rebuttal["Phase 5c: Round-2 Parallel Cross-Rebuttal (Bull R2 and Bear R2)"]
+    R2Rebuttal --> JudgeR2["Phase 5d: Python R2 Citation Audit -> Judge R2 Final Blind Verdict"]
+
+    DirectLock --> Guard["Phase 6a: 0ms Post-Verdict Hard Guardrails (Support <= Resistance & Range Sanity)"]
+    JudgeR2 --> Guard
+
+    Guard --> PosAdvice["Phase 6b: Decoupled Personal Position Playbook (4-Decimal Cost Ledger -> 4 Scenarios)"]
+    PosAdvice --> Dossier[("SQLite Natural-Week Dossier: v1 -> v2 -> v3...")]
+
+    Dossier --> Midweek["Phase 7a: Intra-Week Quick Check (Live Data + T+1 Sellable Replay + Playbook Guardrails)"]
+    Dossier --> Review["Phase 7b: Unified Weekend Trajectory Review (Actual Weekly K-Line -> stock_memories MEM*)"]
+    Review -. "Feeds Next Week Phase 1" .-> P1
+```
+
+#### Step-by-Step Pipeline Breakdown
+
+1. **Phase 1 — 45-Source Primary Acquisition, Failover & Temporal Anchoring (`src/data/market_intel.py`, `src/data/kline.py`)**
+   - Concurrently pulls **33 security-specific** and **12 market-wide** public feeds directly without commercial API keys (12 market feeds use a 10-minute SQLite cache).
+   - **Multi-Tier Failover**: When Eastmoney's `push2` cluster undergoes maintenance (`HTTP 502`), all 7 dependent modules fail over automatically within milliseconds to Tencent (`qt.gtimg.cn`), Cailianpress (`x-quote.cls.cn`), Sina MoneyFlow, and Eastmoney F10 (`emweb`), paired with a **Tencent → Eastmoney → Sina** 3-tier K-line fallback.
+   - **Data Hygiene & Natural-Week Window**: Infers the exact `Mon–Fri` natural-week target window and remaining trading days $t \in \{1,2,3,4,5\}$; enriches F10 balance sheets with **Contract Liabilities** and **Short-Term Loans YoY**; matches 2–4 peer boards across ~496 sectors; annotates pre-split historical target/block/insider prices with adjusted equivalents (`[除权前未复权价]`); segments management Q&A on semantic boundaries; and folds stale historical disclosures (`>12–18m`).
+
+2. **Phase 2 — Context-Primed Round-1 Parallel Web Research (`src/llm/clients.py`, `src/debate/engine.py`)**
+   - **Sub-Agent Garbage Collection**: Briefs **`gemini-4-neon` (Google Search)** (or `Bocha` / `Tavily` / `Serper`) with known themes, financial anomalies, and already-fetched announcement titles so search queries probe genuine incremental blind spots rather than re-fetching exchange filings.
+   - **Three Concurrent Lenses**: Executes (i) catalysts, investor Q&A (`上证e互动` / `互动易`), and open discovery, (ii) an **isolated-quota counter-consensus risk lens** (preventing bullish PR from crowding out downside checks), and (iii) high-frequency industry and global supply-chain signals.
+   - **Anti-Spam & Three-Tier Stratification**: Drops tape-recap bots, multi-stock ranking dumps, and ETF boilerplate (`≤1`), sorting verified survivors into **`[权威一手]` (Primary Authorities)**, **`[主流财经]` (Mainstream Financial Press)**, and **`[一般网媒/需甄别软文]` (General Web Media)** as numbered `[G1]~[Gn]` items with archived provenance URLs.
+
+3. **Phase 3 — 0ms Python Environmental Audit & Byte-Identical Lossless Prefix (`src/debate/verifiers.py`, `src/debate/prompts.py`)**
+   - **100% Lossless Assembly**: Serializes every structured indicator (`[Q/T/C/F/R/M#]`), every unstructured primary text (`[A#]` filings, `[F#]` broker abstracts & survey Q&A, `[N#]` filtered stock news, `[W#]` filtered telegraph, `[MEM#]` review memories), and all `[G1]~[Gn]` web facts verbatim—with **zero intermediate LLM summarization**.
+   - **Deterministic Mathematical & Risk Anchors**: Computes the exact $\sqrt{t/5}$-scaled ATR price band and 52-week `P10/P50/P90` return quantiles in Python, scans for pre-split/outlier price mentions (`>2.4x` or `<0.42x` spot) and hard filing/balance-sheet red flags, and seals one **100% byte-identical `systemInstruction`** shared from token 0 by every blind stage to maximize provider **Implicit Prefix Caching**.
+
+4. **Phase 4 — Round-1 Blind Adversarial Deliberation & `<1ms` Citation Grounding Audit (`bull_r1` ‖ `bear_r1`)**
+   - Flagship reasoning agents (`gemini-4-carbon` by default) construct independent bullish and counter-consensus bearish cases **in parallel**, strictly blind to each other and to the user's holdings. Each side cites explicit dossier IDs (`[Q1]`, `[T3]`, `[C6]`, `[A1]`, `[G1]`) and discloses its own `weak_link`.
+   - **Code-Level Anti-Hallucination & Citation Verifier**: Python forcibly clears fabricated `search_highlights` when zero external sources exist, then cross-checks every cited `[ID]` and URL against the lossless dossier in `<1ms`—producing a deterministic **Ground-Truth Citation Ledger** that flags non-existent IDs and pre-split price citations.
+
+5. **Phase 5 — Judge Cross-Audit & Adaptive Round-2 Escalation Gate (`judge_r1` → Direct Verdict vs. Round 2)**
+   - The blind `Judge` evaluates `Bull R1` and `Bear R1` alongside Python's Ground-Truth Citation Ledger and $\sqrt{t/5}$ volatility anchor, extracting `consensus_facts`, `key_disputes`, cross-examination questions, a complete `direct_verdict`, and `0–3` optional `followup_queries`:
+     - **Fast Path — Adaptive Single-Round Direct Verdict (`followup_queries = []` or `0` new R2 hits)**: When existing 45-source and `[G#]` evidence already covers all verifiable facts, the engine **skips zero-information-gain Round-2 restatement** and locks `direct_verdict` immediately (**only 3 blind flagship calls total**).
+     - **Escalated Path — Targeted Verification & Round-2 Cross-Rebuttal (`followup_web > 0`)**: When `1–3` parallel Round-2 verification searches uncover genuinely new external facts (`[追证1]~[追证k]`), `Bull R2` and `Bear R2` reconvene in parallel to confront the new evidence, answer the Judge's questions, and record explicit `concessions`; Python audits Round-2 citations, and `Judge R2` renders the final blind verdict (including `prior_version_audit` when running `v2+` in the same natural week).
+
+6. **Phase 6 — Post-Verdict Hard Guardrails & Decoupled Position Playbook (`enforce_verdict_guardrails` → `position_advice`)**
+   - **Post-Verdict Verifier**: Deterministically enforces `support_price <= resistance_price`, `expected_low_pct <= expected_high_pct`, `0..100` confidence bounds, and canonical 5-tier rating enums (`吃大肉 / 小吃一口 / 震荡磨人 / 关灯预警 / 关灯吃面`).
+   - **Decoupled Personal Strategy**: Only after the objective market verdict is immutable does a capped-budget (`thinking_budget=1024`) stage read the user's SQLite trade ledger (`shares`, 4-decimal `avg_cost` / `diluted_cost`) to generate a 4-scenario contingency plan (`突破压力位应对`, `跌破支撑/证伪线风控`, `缩量震荡处理`, `风控纪律线`).
+
+7. **Phase 7 — Intra-Week Playbook Quick Check (`midweek.py`) & Unified Weekend Review (`review.py`)**
+   - **Mid-Week Quick Check (Tier-1)**: Triggered via an in-app frosted-glass modal with in-card scan animation (no auto-navigation hijack). Concurrently fetches live Tencent quote + latest 6 filings + 6 news + 6 filtered telegraph items, replays the SQLite trade ledger to compute **exact A-share `T+1` sellable vs. same-day locked shares**, maps current price action against the locked `position_advice` into 7 standardized discipline tags (`持仓观望`, `空仓等待`, `接近支撑·观察低吸`, `接近压力·分批减仓`, `触发风控·防守减仓`, `T+1锁仓·次日应对`, `逻辑生变·暂停操作先重推`), and enforces hard Python guardrails (blocking buy hints on `recommend_revision`, `BLACK_SWAN`, or bearish ratings; blocking same-day sell hints when `T+1` sellable shares equal `0`) while keeping personal cost isolated from future `v2+` blind debates.
+   - **Unified Weekend Trajectory Review**: Evaluates the complete weekly version chain (`v1 → v2 → v3…`) against actual weekly K-line performance in a single consolidated review, scoring `Bull`, `Bear`, and `Judge`, auditing whether midweek revisions added alpha or chased noise, and distilling reusable lessons into `stock_memories` (`[MEM*]`) for subsequent weeks.
+
+---
+
+### Stage & Engine Summary
+
+| Phase | Module | Default Engine | Execution Mode & Role |
 | :--- | :--- | :--- | :--- |
-| 1. Primary Acquisition | `market_intel.py` / `kline.py` | Pure Python (45 Sources + Failover) | Concurrent first-hand collection, 7-module `push2` failover, 3-tier K-line fallback, ex-rights annotation & noise filtering |
-| 2. Round-1 Web Research | 3-way parallel exploration | **Gemini Search (`gemini-4-neon`)** *(or Bocha / Tavily / Serper)* | 45-source-primed parallel retrieval across catalysts, counter-consensus risks & global industry chains, stratified into `[G1]~[Gn]` |
-| 3. Lossless Prefix | `build_shared_system_prompt` | Pure Python | Deterministic byte-identical `systemInstruction` shared across all 7 blind stages for zero asymmetry & prefix caching |
-| 4. Unstructured Digest | `fact_sheet` | `gemini-4-neon` *(configurable)* | Summarizes announcements, broker abstracts, Q&A transcripts & news; flags numerical anomalies (`anomaly_warnings`) |
-| 5. Round-1 Independent Debate | `bull_r1`, `bear_r1` | `gemini-4-carbon` *(configurable)* | Information-isolated thesis construction from identical lossless evidence without visibility into opponent arguments |
-| 6. Neutral Cross-Examination | `judge_r1` | `gemini-4-carbon` | Audits citation accuracy, defines core disputes without prematurely taking sides, and issues `0–3` targeted verification queries |
-| 7. On-Demand Verification & Audit | `gemini_search_r2`, `dispute_fact_check` | `gemini-4-neon` + `gemini-4-carbon` | 1-to-1 parallel verification (`0` calls if no blind spots) followed by neutral item-by-item factual adjudication |
-| 8. Round-2 Rebuttal & Verdict | `bull_r2`, `bear_r2`, `judge_r2` | `gemini-4-carbon` | Cross-rebuttal, explicit concessions, calibrated return range, support/resistance levels, invalidation triggers & prior-version audit |
-| 9. Position Strategy & Review | `position_advice`, `midweek_check`, `weekly_review` | `gemini-4-carbon` / `gemini-4-neon` | Decoupled position plan (4-decimal cost basis & board lot rules), 3-second midweek check & unified weekend trajectory review |
+| 1. Primary 45-Source Packet | `market_intel.py` / `kline.py` | Pure Python (Multi-Tier Failover) | Concurrent first-hand acquisition, `push2` & K-line failover, pre-split annotation & noise hygiene |
+| 2. Round-1 Web Exploration | `GeminiSearchClient` *(or Bocha/Tavily/Serper)* | `gemini-4-neon` (3-way parallel) | 45-source-primed retrieval across catalysts, isolated counter-consensus risks & industry chains → `[G1]~[Gn]` |
+| 3. Environmental Audit & Prefix | `verifiers.py` / `prompts.py` | Pure Python (`0ms`, `0` tokens) | $\sqrt{t/5}$ volatility band, risk/outlier scan, 100% lossless byte-identical `systemInstruction` (prefix cached) |
+| 4. Round-1 Blind Debate & Audit | `bull_r1` ‖ `bear_r1` + `verifiers.py` | `gemini-4-carbon` + Python Verifier | Parallel isolated thesis construction followed by `<1ms` deterministic `[ID]`/URL & ex-rights grounding audit |
+| 5a. Judge Audit & Adaptive Gate | `judge_r1` | `gemini-4-carbon` | Cross-examines R1, drafts `direct_verdict`, and issues `0–3` `followup_queries` (settles directly if `0` new facts) |
+| 5b. Conditional Round-2 Escalation | `gemini_search_r2` → `bull_r2` ‖ `bear_r2` → `judge_r2` | `gemini-4-neon` + `gemini-4-carbon` | Executed **only** when R2 search retrieves new external evidence (`followup_web > 0`); cross-rebuttal & final verdict |
+| 6. Guardrails & Position Playbook | `verifiers.py` → `position_advice` | Pure Python + `gemini-4-carbon` | Repairs price/range inversions, then generates decoupled 4-scenario playbook from 4-decimal personal cost ledger |
+| 7. Mid-Week Check & Weekend Review | `midweek.py` / `review.py` | `gemini-4-neon` / `gemini-4-carbon` | `T+1`-aware playbook discipline check with hard risk guardrails; unified weekend K-line review & `[MEM*]` archival |
 
 ---
 
@@ -74,18 +132,18 @@ All 45 sources rely exclusively on free public interfaces (Tencent Finance, East
 
 ---
 
-### Desktop Capabilities
+### Workbench Capabilities
 
-- **Natural-Week Dossier & Markdown Archival**: Consolidates each `(security, natural_week)` into a single dossier card with inline `v1 / v2 / v3` version switching, `prior_version_audit` callouts, persisted telemetry logs, and one-click full-process `.md` export with dynamic numbering and cache-hit billing summaries.
+- **Natural-Week Dossier & Markdown Archival**: Consolidates each `(security, natural_week)` into a single playing-card dossier (resistance above support, intuitive chart alignment) with inline `v1 / v2 / v3` version switching, in-card midweek scan animations with explicit view confirmation, `prior_version_audit` callouts, persisted telemetry logs, and one-click `.md` export.
 - **Responsive Watchlist & Multi-Period Charting**: Decoupled asynchronous loading with in-memory TTL caching and long-press drag-and-drop ordering (`sort_order`); up to 30 trading days of intraday trends with calibrated STAR Market (`688xxx`) share-unit VWAP, daily/weekly/monthly K-lines (`qfq/hfq/none`), support/resistance overlays, and multi-timezone market index bars.
-- **Transparent Portfolio Ledger & Local Privacy**: Tracks 4-decimal cost basis, configurable brokerage fees, and token/cache expenditure strictly inside local `data/app.db` (`FastAPI + PyWebView`).
+- **Transparent Portfolio Ledger & Deployment Flexibility**: Tracks 4-decimal cost basis, `T+1` sellable availability, configurable brokerage fees, and token/cache expenditure inside SQLite (`data/app.db` or `APP_DB_PATH`), running seamlessly either as a frameless Windows desktop app (`PyWebView`) or behind a reverse-proxied FastAPI web service (`requirements-server.txt`).
 
 Further technical notes are documented in [docs/architecture.md](docs/architecture.md).
 
-### Quick Start (Windows)
+### Quick Start
 
 ```powershell
-# 1. Create a virtual environment and install dependencies
+# 1. Create a virtual environment and install desktop dependencies (use requirements-server.txt for headless web deployment)
 python -m venv .venv
 .\.venv\Scripts\pip install -r requirements.txt
 
@@ -93,7 +151,7 @@ python -m venv .venv
 .\.venv\Scripts\python run_desktop.py
 ```
 
-Configure API credentials in **Settings** upon first launch (connectivity is verified automatically on save). One Gemini API key suffices for the default unified stack (`gemini-4-carbon` for deliberation and adjudication; `gemini-4-neon` for Google Search, unstructured digestion, and midweek checks), while `DeepSeek`, `Bocha`, `Tavily`, `Serper`, and OpenAI-compatible endpoints remain supported.
+Configure API credentials in **Settings** upon first launch (connectivity is verified automatically on save). One Gemini API key suffices for the default unified stack (`gemini-4-carbon` for adversarial deliberation and adjudication; `gemini-4-neon` for Google Search and `T+1`-aware midweek checks), while `DeepSeek`, `Bocha`, `Tavily`, `Serper`, and OpenAI-compatible endpoints remain supported.
 
 ### Running Tests
 
@@ -111,52 +169,111 @@ Configure API credentials in **Settings** upon first launch (connectivity is ver
 
 ## 中文
 
-一款本地优先的 Windows 桌面投研工作台，致力于 **A 股自然周行情推演、多智能体对抗辩论与个人交易逻辑留档**。
+一款支持本地桌面与私有 Web 部署的投研工作台，致力于 **A 股自然周行情推演、多智能体对抗辩论、确定性风控校验与个人交易逻辑留档**。
 
-### 设计理念
+### 设计理念：构筑抗老化的「环境层脚手架」，消融贬值的「认知层拐杖」
 
-本工具并非旨在替代投资者的独立判断，其立意在于建立一套审慎、可溯源的周度投研规程：**以 45 项官方一手数据（内置多源自动容灾）为客观底座，借无损共享卷宗与跨阶段前缀缓存驱动多空对抗辩论及中立事实审计，并以「一票一周一本卷宗（`v1 → v2 → v3…`）」收拢周初推演、周中快检与周末统一复盘，使交易前之思辨、盘中之权衡、周末之检讨皆有据可查、有迹可循。**
+本工具并非旨在替代投资者的独立判断，其立意在于建立一套审慎、可溯源的周度投研规程：**以 45 项官方一手数据（内置多级自动容灾）为客观底座，仅在存在真实统计偏误处施行物理上下文隔离，以 0 毫秒确定性代码校验替代同源大模型的重复软审核，并以「一票一周一本卷宗（`v1 → v2 → v3…`）」收拢周初推演、周中 `T+1` 纪律快检与周末实盘周 K 复盘，使交易前之思辨、盘中之权衡、周末之检讨皆有据可查、有迹可循。**
 
-单一模型问答往往受制于确认偏误、一手数值漏损、次生软文干扰及事后合理化归因。为约束上述失真，本系统在工程层面确立五重制度性屏障：
+#### 《苦涩的教训》在 Agent 工程层的映射：环境层硬化 vs. 认知层消融
 
-1. **四十五源官方一手数据与多级自动容灾**
-   - 在调用任何大模型之前，后端先并发直连采集 **45 项公开免费一手信源**（33 项个股专属 + 12 项全市场流动性与宏观，直连绕过代理，无需额外行情接口密钥）。
-   - **上游维护无缝容灾**：若东方财富 `push2` 集群进入夜间维护（如返回 `HTTP 502`），受影响的 7 项核心模块将在毫秒级自动切换至 **腾讯行情（`qt.gtimg.cn`）、财联社（`x-quote.cls.cn`）、新浪资金流（`vip.stock.finance.sina.com.cn`）及东财 F10（`emweb`）** 兜底，K 线亦内置 **腾讯 → 东财 → 新浪** 三级容灾，维持完整 `45/45` 数据包；启动推演前仅执行轻量静默检活，唯主备源尽数不可用时方提示确认。
-   - **金融口径校准与数据净化**：
-     - 资产负债表接入东财 F10（`zcfzbAjaxNew`），补齐新会计准则下之 **合同负债与短期借款同比**，与存货变动相互印证；
-     - 拉取全量约 496 个行业板块，依据官方 F10 `BK` 代码精确匹配 **2~4 项细分对照板块**；剔除伪概念词、多股盘中播报列表、重复研报、冗余 `股东户数` 事件及空值股息率，并将跨 ETF 成分股通稿限定在 `≤1` 篇，同时对财联社电报施行相关性过滤；
-     - 自动核对 `em_dividend` 除权除息记录，对除权前之历史研报目标价、大宗交易价及高管增减持价标注现口径折算值（`[除权前未复权价，折算现口径≈…]`）；
-     - 管理层调研问答（`em_survey_qa`）按完整问答语义边界切分（上限 2,000 字），并对逾 12~18 个月之陈旧记录自动折叠，避免跨财年旧闻干扰当下判断。
-2. **无损共享卷宗、跨阶段前缀缓存与统一 Gemini 模型栈**
-   - **结构化数据零压缩留存**：官方行情、日/周技术指标（含完整 `KDJ`）、CYQ 筹码分布、逐日主力/超大单/小单资金流、两融、多期财报、资产负债表、近 500 日估值分位、同行对比、EPS 修正、股东席位、全市场广度/风格/期指基差，以及首轮核验后的外部硬事实 `[G1]~[Gn]`，均由 Python 确定性拼装，杜绝大模型摘要环节的数值损耗。
-   - **真正跨 7 轮命中的隐式前缀缓存**：全部 7 个盲审节点共用自第 1 个 Token 起 **100% 字节一致的 `systemInstruction`**，既消弭上下游信息不对称，亦自动触发前缀缓存降本提速；系统精确统计 `cachedContentTokenCount` 并结合 `gemini-4-neon` 轻量化费率核算折后成本。
-3. **「严底线 + 宽探索」增量检索与信源三级甄别**
-   - 默认采用 **`Gemini Search`（`gemini-4-neon` + 原生 Google 检索）**，并保留 `博查（Bocha）`、`Tavily` 与 `Serper` 作为可选备援。
-   - **45 源底牌前置注入**：检索前先将个股核心题材、财报异常线索及已拉取公告清单注入检索模型，使其略过已知公告，专注发掘增量催化与潜在风险。
-   - **首轮三路并行深挖**：同步开启三路检索——① 催化、投资者互动与自由探索；② 独立配额的反共识负面排查（避免被乐观通稿挤占）；③ 行业高频景气与海外产业链映射——汇总核验后以 `[G1]~[Gn]` 原文汇入全员共享卷宗。
-   - **二轮裁判按需「1 问 1 路」并行追证（0~3 次）**：若裁判一审确认现有卷宗已无外部事实盲区（`followup_queries: []`），则直接略过二次检索；若确有未解争议，则将完整自然语言核查问题按 1 问 1 路并行查证。
-   - **信源三级分层与反软文门控**：过滤盘面资金流复读机及营销水文，按 **`[权威一手]` → `[主流财经]` → `[一般网媒/需甄别软文]`** 自动分级排序（涵盖交易所、国内各部委及 `USTR`、`SEC`、`IMO`、路透、波罗的海交易所等国际权威机构），并完整归档 Google 溯源链接。
-4. **严格持仓盲测隔离**
-   - 两轮辩论、中立争议事实审计及终审裁决全程屏蔽用户持仓股数与成本价。系统先依据近 52 周真实波幅分位与剩余交易日 $\sqrt{\text{剩余天数}/5}$ 缩放，锁定五档客观评级（`吃大肉 / 小吃一口 / 震荡磨人 / 关灯预警 / 关灯吃面`）、预期涨跌幅区间、支撑/压力位及刚性证伪红线；待客观裁决落定后，方由解耦阶段结合真实仓位、4 位小数成本与板块交易规则生成审慎之风控预案。
-5. **自然周卷宗（`v1 → v2 → v3…`）与周末单次全轨迹复盘**
-   - **自然周交易日历（周一至周五）**：周末及周一开盘前推演整周 5 个交易日；周中重跑自动锚定本周剩余交易日并续入同一卷宗卡记为 `v2 / v3`（完好留存 `v1`），裁判终审须出具《较本周前序版本逻辑审计》以明辨修正之理据。
-   - **一周一审全轨迹复盘**：同一自然周卷宗于周末仅生成一份统一复盘报告，一次性对照 `v1 → v2 → v3` 演进轨迹与当周真实周 K 线，既评判初判准度，亦审视周中修正系“审时度势之纠偏”抑或“受制噪音之动摇”，并提炼经验沉淀至 `stock_memories`（`[MEM*]`）供后续周度推演自动参照。
+在底层基础模型能力每半年外扩一次的演进周期中，早期重度依赖固定工作流编排（Workflow-first）的架构极易积攒沉重的 **「脚手架债务（Harness Debt）」**——这种债务在每一次线上推演时都会强制扣息：表现为成倍膨胀的 Token 消耗、串行阻塞的端到端延迟、跨智能体有损自然语言转述（“传话游戏”）、同源模型互审的共模盲区（`LLM-as-a-Reviewer`），以及用弱模型的摘要先验锁死强模型的原生推理上限（**昨天抬高下限的拐杖，沦为今天压低上限的天花板**）。
+
+为此，本系统将架构严格切分为随模型升级持续增值的 **「环境层脚手架（Environmental Harness）」**、具备信息论依据的 **「物理隔离边界」**，以及主动做减法砍除的 **「认知层脚手架（Cognitive Harness）」**：
+
+| 架构分层 | 核心工程准则 | 在本系统中的落地实现 |
+| :--- | :--- | :--- |
+| **一、环境层脚手架**<br>*(随模型变强产生指数级杠杆)* | 不在 Prompt 里教模型做算术与格式自检，而是用确定性代码打造高信噪比真值锚点与硬验证器（Verifiers）。 | • **45 源 100% 无损底稿**：全量结构化总表与公告/研报/调研问答/快讯原文由 Python 直拼，零模型压缩损耗。<br>• **0ms 确定性环境校验器（`verifiers.py`）**：Python 直算剩余交易日 $\sqrt{t/5}$ ATR 与 52 周 `P10/P50/P90` 客观波动带、除权与极端跨度价格扫描、多空引证 `[ID]` 真值对账单，以及终审支撑/压力位倒挂自动修正。<br>• **硬风控状态机**：A 股 `T+1` 可卖股数账本重放、破位/黑天鹅强制禁买护栏、周末真实周 K 线客观回测计分。 |
+| **二、物理级上下文隔离**<br>*(信息论反偏误，绝非拟人化伪分工)* | 拒绝“产品经理→架构师→测试”式的同源角色扮演；**唯在单一上下文必然产生统计污染或注意力腐烂处**方拆分子代理。 | • **对抗性视角隔离（`Bull` ‖ `Bear`）**：A 股卖方语料天然唱多，单上下文极易陷入自洽偏误；并行物理隔离多空目标函数以切断路径依赖。<br>• **盲测成本防锚定（`Judge` → `Position Advice`）**：行情裁决全程物理屏蔽个人持仓与成本价，待客观评级锁定后方解耦生成仓位预案。<br>• **搜索上下文垃圾回收（`GeminiSearchClient`）**：由轻量模型并行外搜、过滤软文与资金流复读机并丢弃脏网页，仅将提纯后的 `[G1]~[Gn]` 注入主模型，防止注意力稀释（Context Rot）。 |
+| **三、认知层脚手架消融**<br>*(主动退出的能力，清零线上扣息)* | 凡确定性代码可在 `<1ms` 证伪之事，或无新增外部事实输入之空转轮次，一律从串行链路中消融。 | • **消融阻塞式 `fact_sheet` 摘要**：移除辩论前的轻量模型串行摘要关卡，消除 10~20 秒等待与弱模型摘要对主推理模型的先验锚定干扰。<br>• **消融同源 `dispute_fact_check` 软审核**：不再用同一个主模型多跑一轮去“猜”引用真伪，由 Python 编号真值对账器零成本替代。<br>• **按需自适应二轮机制**：无未解外部事实盲区时**单轮直裁**（盲测仅 3 次调用）；唯二轮定向追证抓回**新增外部证据**时方升级开启二轮交叉质证。 |
 
 ---
 
-### 推演流程与模型分工总览
+### 周度推演与全周期追踪完整流程详解
 
-| 阶段 | 负责模块 | 默认引擎 | 核心职责 |
+```mermaid
+flowchart TD
+    Start(["选定自选标的 · 启动自然周推演"]) --> P1["阶段 1：45 源一手数据并发采集与多级容灾（33 个股源 + 12 全市场源 · 除权标注与降噪）"]
+    Start --> P2["阶段 2：底牌前置的首轮三路并行联网深挖（gemini-4-neon 反软文门控与三级分层 -> G1..Gn）"]
+    P1 --> P3["阶段 3：0ms Python 环境层确定性审计与无损共享前缀（sqrt(t/5) 波幅带 + 异常扫描 + 前缀缓存）"]
+    P2 --> P3
+
+    P3 --> BullR1["阶段 4a：多方首轮独立举证 Bull R1（盲测并行 · 挖掘催化与自省短板）"]
+    P3 --> BearR1["阶段 4b：空方首轮反共识风控 Bear R1（盲测并行 · 排查暗雷与踏空边界）"]
+
+    BullR1 --> CitAudit1["阶段 4c：<1ms Python 证据编号与除权真值对账（拦截虚构 ID 与未复权原价误用）"]
+    BearR1 --> CitAudit1
+
+    CitAudit1 --> JudgeR1["阶段 5：裁判交叉审计与自适应分流 Judge R1（审理分歧 · 拟定直裁结论与 0~3 条追证问题）"]
+
+    JudgeR1 --> HasGap{"是否存在未解外部事实盲区？（followup_queries 非空）"}
+    HasGap -- "否（现有卷宗已充分覆盖）" --> DirectLock["自适应单轮直裁落槌（消融零信息增量的二轮复述）"]
+    HasGap -- "是（派发 1~3 路并行追证）" --> R2Search["阶段 5b：二轮 1 问 1 路并行定向联网追证"]
+
+    R2Search --> FoundNew{"是否抓回新增外部硬证据？（followup_web > 0）"}
+    FoundNew -- "否（0 新增有效资料）" --> DirectLock
+    FoundNew -- "是（捕获新证据 追证1..k）" --> R2Rebuttal["阶段 5c：第 2 轮多空并行交叉质证（Bull R2 与 Bear R2 直面新证据反驳与让步）"]
+    R2Rebuttal --> JudgeR2["阶段 5d：Python 二轮引证对账 -> 裁判终审盲测落槌 Judge R2"]
+
+    DirectLock --> Guard["阶段 6a：0ms 终审确定性硬护栏校验（修正支撑/压力位倒挂与区间越界）"]
+    JudgeR2 --> Guard
+
+    Guard --> PosAdvice["阶段 6b：解耦生成个性化持仓应对预案（4 位小数成本账本 -> 四情景执行纪律）"]
+    PosAdvice --> Dossier[("SQLite 自然周卷宗归档：v1 -> v2 -> v3...")]
+
+    Dossier --> Midweek["阶段 7a：周中轻量快检与 T+1 预案对照（实时数据 + T+1 可卖重放 + 破位禁买硬护栏）"]
+    Dossier --> Review["阶段 7b：周末单次全轨迹客观复盘（对照真实周 K 线评分 -> 沉淀经验至 stock_memories MEM*）"]
+    Review -. "回流注入后续周度阶段 1" .-> P1
+```
+
+#### 七大阶段逐层展开说明
+
+1. **阶段 1：四十五源官方一手数据采集、多级容灾与时间锚定（`src/data/market_intel.py`、`src/data/kline.py`）**
+   - **并发直连与无缝容灾**：直连拉取 **33 项个股专属信源** 与 **12 项全市场宏观/流动性信源**（全市场源带 10 分钟本地缓存）。遇东方财富 `push2` 夜间维护（`HTTP 502`），7 个受影响模块毫秒级自动切换至 **腾讯行情、财联社、新浪资金流及东财 F10**；K 线内置 **腾讯 → 东财 → 新浪** 三级兜底，保障 `45/45` 满血卷宗。
+   - **自然周日历推算**：严格锚定自然周（周一至周五），自动识别周末/周一盘前（覆盖整周 $t=5$ 个交易日）或周中盘后重跑（自动收敛至本周五收官的剩余 $t \in \{1..4\}$ 个交易日）。
+   - **金融口径净化**：F10 资产负债表补齐 **合同负债与短期借款同比**；基于官方 `BK` 代码在 ~496 个行业板块中精确匹配 **2~4 个细分对照板块**；结合分红送转记录对历史研报目标价、大宗成交价与高管增减持价自动加注 **`[除权前未复权价，折算现口径≈…]`**；管理层调研问答（`em_survey_qa`）按完整问答边界切分，逾 12~18 个月古早记录自动折叠降噪；剔除多股资金流排行榜水文并将跨 ETF 通稿限制在 `≤1` 篇。
+
+2. **阶段 2：底牌前置的首轮三路并行联网检索与信源分级（`src/llm/clients.py`、`src/debate/engine.py`）**
+   - **上下文垃圾回收子代理**：先从 45 源数据包提炼约 300 字《已知底牌与已拉取公告清单》喂给轻量检索模型（默认 **`gemini-4-neon` + Google Search**，可选博查/Tavily/Serper），避免重复检索已知公告，并将脏网页隔离在主推理上下文之外。
+   - **三路正交镜头**：并行执行 ① 个股硬催化、上下游订单与互动易/e互动回复；② **独立配额的反共识负面与潜在暗雷排查**（防止被正面通稿挤占配额）；③ 行业高频景气度与海外映射。
+   - **三级信源分层**：滤除盘面播报机器人与营销软文，按域名与机构权威度自动标记为 **`[权威一手]`**（交易所、部委、互动易、`USTR`/`SEC`/`IMO`/波罗的海交易所等）、**`[主流财经]`**、**`[一般网媒/需甄别软文]`**，统一编号为 `[G1]~[Gn]` 并归档溯源 URL。
+
+3. **阶段 3：0 毫秒 Python 环境层确定性审计与无损共享前缀（`src/debate/verifiers.py`、`src/debate/prompts.py`）**
+   - **100% 无损底稿直拼（零摘要损耗）**：废除阻塞式 LLM 清洗环节，由 Python 将全部结构化指标（`[Q/T/C/F/R/M#]`）、全部非结构化一手原文（`[A#]` 公告、`[F#]` 研报摘要与调研问答、`[N#]` 精选个股新闻、`[W#]` 相关性过滤电报、`[MEM#]` 历史复盘教训）以及 `[G1]~[Gn]` 外部情报原封不动拼入共享卷宗。
+   - **确定性数学与风控真值锚点**：由 Python 直接算出剩余 $t$ 个交易日的 **$\sqrt{t/5}$ ATR 自然波幅价格带** 与 **近 52 周历史周涨跌折算分位带（`P10 / P50 / P90`）**，自动扫描未复权历史价、偏离现价逾 1 倍的极端目标价警示（`anomaly_warnings`）及减持/解禁/问询/高应收高商誉等硬风险标签（`risk_red_flags`）。
+   - **100% 字节一致前缀缓存**：所有盲测阶段自 Token 0 起共享完全相同的 `systemInstruction`，消除阶段间信息不对称并自动吃满大模型 **隐式前缀缓存（Implicit Prefix Caching）** 折扣。
+
+4. **阶段 4：首轮盲测多空并行举证与 `<1ms` 证据编号真值对账（`bull_r1` ‖ `bear_r1` → `verifiers.py`）**
+   - **对抗性隔离立论**：主推理模型（默认 `gemini-4-carbon`）在互不可见且完全屏蔽用户持仓的盲测环境下，并行输出多方看多报告（`bull_r1`）与空方反共识风控报告（`bear_r1`），每条核心论点须绑定精确卷宗编号（如 `[Q1]`、`[T3]`、`[C6]`、`[A1]`、`[G1]`）并坦承自身逻辑最脆弱的 `weak_link`。
+   - **代码级防幻觉与引证对账**：若本轮无外部网页命中，Python 强制清空模型编造的 `search_highlights`；随后 `verify_claims_against_dossier` 在 `<1ms` 内逐条核验双方引用的所有编号与 URL 是否真实存在于卷宗内、是否踩中 `[除权前未复权价]` 条目，生成《Python 环境层确定性证据对账单》直供裁判。
+
+5. **阶段 5：裁判交叉审计与按需自适应二轮分流（`judge_r1` → 单轮直裁 vs. 二轮升级）**
+   - 独立裁判读取共享无损卷宗、多空首轮陈述及 Python 证据对账单，提炼双方共识（`consensus_facts`）、核心争议焦点（`key_disputes`）、质证问题，同步拟定基于当前完整证据的盲测终审裁决（`direct_verdict`），并严格评估是否存在外部事实盲区（`followup_queries`）：
+     - **路径 A —— 自适应单轮直裁（无外部盲区 / 追证无新增，占常规标的多数）**：当 45 源官方卷宗与首轮 `[G#]` 已覆盖可查证核心事实（`followup_queries = []`），或二轮追证未检出任何新增有效资料（`followup_web = []`）时，系统**直接拒绝无信息增量的二轮车轱辘话复述**，立即采纳 `direct_verdict` 终审落槌（全程盲测仅 **3 次**主模型调用：1 组并行 + 1 次直裁）。
+     - **路径 B —— 定向追证与第 2 轮交叉反击（捕获新增外部事实 `followup_web > 0`）**：当裁判指出 1~3 项足以左右胜负的外部事实盲区且并行追证抓回新硬核证据（`[追证1]~[追证k]`）时，自动升级开启第 2 轮：`Bull R2` 与 `Bear R2` 并行直面新增证据回应必答题、反驳对方并做出诚实让步（`concessions`）；经 Python 二轮引证对账后，由 `Judge R2` 综合新证据下达终审裁决（若属同周 `v2+` 更新，同步输出《较本周前序版本逻辑审计》）。
+
+6. **阶段 6：终审确定性价位护栏与解耦持仓应对预案（`enforce_verdict_guardrails` → `position_advice`）**
+   - **0ms 终审硬护栏**：确定性代码自动校验并修复可能出现的 `支撑位 > 压力位` 倒挂、`预期区间下沿 > 上沿` 倒挂、置信度越界或非标五档评级（`吃大肉 / 小吃一口 / 震荡磨人 / 关灯预警 / 关灯吃面`）。
+   - **解耦个人仓位映射**：待客观行情裁决完全锁定后，独立阶段（限制 `thinking_budget=1024` 快速收敛）方才读取本地 SQLite `trades` 账本重放出的真实持仓股数与 4 位小数成本价，生成四情景执行预案（`突破压力位应对`、`跌破支撑/证伪线风控`、`缩量震荡处理`、`风控纪律线`）。推演卡片按直觉将**压力位排在上方、支撑位排在下方**展示。
+
+7. **阶段 7：周中 `T+1` 纪律快检（`midweek.py`）与周末全轨迹复盘闭环（`review.py`）**
+   - **周中快检（Tier-1 原预案纪律执行官）**：点击推演卡片快检按钮弹出统一毛玻璃备注窗，巡检期间卡片内保持流光扫描动效，完成后就地展示状态与「查看」入口（不强制跳页打断浏览）。后端并发拉取最新实时价 + 6 条最新公告 + 6 条个股新闻 + 6 条过滤电报，同时重放本地交易流水精确计算 **A 股当日 `T+1` 可卖股数与新开仓锁定股数**，对照原推演预案输出 7 档标准化纪律指南（`持仓观望`、`空仓等待`、`接近支撑·观察低吸`、`接近压力·分批减仓`、`触发风控·防守减仓`、`T+1锁仓·次日应对`、`逻辑生变·暂停操作先重推`），并由 Python 硬护栏兜底（触发证伪/黑天鹅/原判看空时**严禁提示买入**；当日可卖为 0 股时**严禁提示当日卖出**；且个人成本存于扩展元数据，绝不污染同周后续 `v2+` 盲测辩论）。
+   - **周末单次全轨迹复盘与记忆沉淀**：周末拉取真实周 K 线，对本周同一卷宗下的 `v1 → v2 → v3` 完整轨迹做一次性统一复盘，客观量化多方、空方与裁判得分，审视周中修正究竟是“及时纠偏”还是“被盘中噪音吓跑”，并将高价值教训写入 `stock_memories`（`[MEM*]`），在下一周推演阶段 1 自动回流进共享卷宗，构成自我进化的环境记忆闭环。
+
+---
+
+### 阶段与引擎分工速览表
+
+| 阶段 | 负责模块 | 默认执行引擎 | 运行方式与核心职责 |
 | :--- | :--- | :--- | :--- |
-| 1. 一手数据采集 | `market_intel.py` / `kline.py` | 纯 Python（45 源 + 自动容灾） | 并发采集 45 项官方信源、7 模块 `push2` 容灾、3 级 K 线兜底、除权折算标注与文本降噪 |
-| 2. 首轮增量检索 | 三路并行深挖 | **Gemini Search（`gemini-4-neon`）** *(可选博查/Tavily/Serper)* | 45 源底牌前置喂入，并行检索催化/互动、反共识暗雷与行业海外链，分层编号汇入 `[G1]~[Gn]` |
-| 3. 无损共享前缀 | `build_shared_system_prompt` | 纯 Python | 确定性拼装 7 轮字节一致的 `systemInstruction`，保障信息对称并自动命中前缀缓存 |
-| 4. 非结构化清洗 | `fact_sheet` | `gemini-4-neon` *(可配)* | 专责提炼公告、研报摘要、调研问答与资讯要点，并输出数值异常预警（`anomaly_warnings`） |
-| 5. 首轮独立举证 | `bull_r1`、`bear_r1` | `gemini-4-carbon` *(可配)* | 信息隔离环境下基于同一无损卷宗各自立论，严禁无据臆测 |
-| 6. 裁判一审质证 | `judge_r1` | `gemini-4-carbon` | 核验引证真伪、凝练核心争议（严禁提前站队），并按需提出 `0~3` 项外部核查问题 |
-| 7. 定向追证与中立审计 | `gemini_search_r2`、`dispute_fact_check` | `gemini-4-neon` + `gemini-4-carbon` | 无盲区即跳过（0 次），有盲区则 1 问 1 路并行追证，并由中立审计员逐项对照原编号核实事实 |
-| 8. 二轮交锋与终审落槌 | `bull_r2`、`bear_r2`、`judge_r2` | `gemini-4-carbon` | 交叉反驳、坦承让步，落定五档评级、波幅区间、支撑/压力位、证伪红线及前序版本逻辑审计 |
-| 9. 持仓预案与复盘闭环 | `position_advice`、`midweek_check`、`weekly_review` | `gemini-4-carbon` / `gemini-4-neon` | 解耦生成 4 位小数成本风控预案、周中 3 秒快检及周末全轨迹复盘与记忆入库 |
+| 1. 四十五源采集 | `market_intel.py` / `kline.py` | 纯 Python（多级自动容灾） | 并发采集 45 项官方一手源、`push2` 与三级 K 线兜底、除权折算标注与文本净化 |
+| 2. 首轮增量外搜 | `GeminiSearchClient` *(可选博查等)* | `gemini-4-neon`（三路并行） | 45 源底牌前置防重，并行深挖催化、独立配额反共识暗雷与行业链 → `[G1]~[Gn]` |
+| 3. 环境审计与前缀 | `verifiers.py` / `prompts.py` | 纯 Python（`0ms` / `0 Token`） | 直算 $\sqrt{t/5}$ 波幅校准带、硬风险与异常跨度扫描，拼装 100% 无损且字节一致前缀缓存 |
+| 4. 首轮盲测与对账 | `bull_r1` ‖ `bear_r1` + `verifiers.py` | `gemini-4-carbon` + Python 校验 | 盲测并行对抗立论，接 `<1ms` Python 证据编号真实性与除权口径真值对账 |
+| 5a. 裁判审计与分流 | `judge_r1` | `gemini-4-carbon` | 对照真值账单交叉审计，拟定 `direct_verdict` 并判定 `0~3` 项外部盲区（无新事实即单轮直裁） |
+| 5b. 按需二轮交锋 | `gemini_search_r2` → `bull_r2` ‖ `bear_r2` → `judge_r2` | `gemini-4-neon` + `gemini-4-carbon` | **唯追证抓回新增外部证据时触发**：围绕新事实并行反驳与让步，二轮对账后终审落槌 |
+| 6. 价位护栏与预案 | `verifiers.py` → `position_advice` | 纯 Python + `gemini-4-carbon` | 0ms 修正支撑/压力与区间倒挂；解耦读取 4 位小数真实成本账本生成四情景应对预案 |
+| 7. 周中快检与复盘 | `midweek.py` / `review.py` | `gemini-4-neon` / `gemini-4-carbon` | 结合 `T+1` 可卖股数与硬风控护栏输出纪律操作指南；周末对照真实周 K 复盘并沉淀 `[MEM*]` |
 
 ---
 
@@ -175,18 +292,18 @@ Configure API credentials in **Settings** upon first launch (connectivity is ver
 
 ---
 
-### 桌面端核心特性
+### 工作台核心特性
 
-- **自然周卷宗与全流程 Markdown 归档**：每只自选股每一自然周收拢为单一卷宗卡片，支持 `v1 / v2 / v3` 顶部切换、前序版本逻辑审计展示、完整运行日志留存及一键导出规范编号之本地 `.md` 报告。
+- **自然周卷宗卡片与全流程 Markdown 归档**：每只自选股每一自然周收拢为单一扑克比例卷宗卡片（压力位在上、支撑位在下，贴合 K 线直觉），支持 `v1 / v2 / v3` 顶部切换、卡片内流光快检动效与手动查看确认、前序版本逻辑审计、完整运行日志留存及一键导出连续章节编号之 `.md` 报告。
 - **高响应自选管理与多周期图表**：三管线异步解耦加载配合内存缓存，支持长按拖拽排序并持久化（`sort_order`）；支持最高 30 日分时走势（自动校准科创板 `688xxx` 按股计价均价线 VWAP）、日/周/月 K 线复权切换、支撑/压力参考线叠加及多时区指数栏独立刷新。
-- **明晰之持仓账本与本地隐私隔离**：成本价保留 4 位小数精度，支持自定义券商费率及全流程 Token 与缓存折后费用实时统计；基于 `FastAPI + PyWebView` 纯本地运行，全部自选、流水、推演卷宗、复盘记忆及密钥均留存于本地 `data/app.db`。
+- **明晰之持仓账本与双形态部署**：成本价保留 4 位小数精度，自动核算 `T+1` 可卖股数、自定义券商费率及全流程 Token 与前缀缓存折后费用；既可通过 `FastAPI + PyWebView` 作为纯本地 Windows 桌面端运行，亦可通过 `requirements-server.txt` 部署为反向代理后的私有 Web 服务（支持 `APP_DB_PATH` 数据隔离）。
 
 详尽技术架构请参阅 [docs/architecture.md](docs/architecture.md)。
 
-### 快速启动（Windows）
+### 快速启动
 
 ```powershell
-# 1. 创建虚拟环境并安装依赖
+# 1. 创建虚拟环境并安装依赖（服务端无头 Web 部署可使用 requirements-server.txt）
 python -m venv .venv
 .\.venv\Scripts\pip install -r requirements.txt
 
@@ -194,7 +311,7 @@ python -m venv .venv
 .\.venv\Scripts\python run_desktop.py
 ```
 
-首次启动后，于右上角「设置」中配置服务密钥（保存时自动校验连通性）。默认统一 Gemini 栈仅需配置一枚 Gemini API Key 即可贯通全链路（`gemini-4-carbon` 负责辩论、审计与终审，`gemini-4-neon` 负责 Google 降噪检索、非结构化清洗与周中快检），同时保留 `DeepSeek`、`博查`、`Tavily`、`Serper` 及其他 OpenAI 兼容模型备选。
+首次启动后，于右上角「设置」中配置服务密钥（保存时自动校验连通性）。默认统一 Gemini 栈仅需配置一枚 Gemini API Key 即可贯通全链路（`gemini-4-carbon` 负责对抗辩论、自适应审计与终审，`gemini-4-neon` 负责 Google 降噪检索与周中 `T+1` 纪律快检），同时保留 `DeepSeek`、`博查`、`Tavily`、`Serper` 及其他 OpenAI 兼容模型备选。
 
 ### 运行测试
 
