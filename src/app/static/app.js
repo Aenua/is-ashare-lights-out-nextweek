@@ -23,6 +23,7 @@ const state = {
   detailScrollTop: 0,
   stockScoreboard: null,
   debateRunning: false,
+  midweekChecks: {},
   drawerSymbol: null,
 };
 
@@ -205,6 +206,57 @@ function showConfirmDialog({ title = "确认操作", message = "", html = "", co
       okBtn.className = `pill-btn ${danger ? "danger" : "primary"}`;
     }
     openModal("modal-confirm");
+  });
+}
+
+let _promptResolver = null;
+
+function resolvePromptDialog(confirmed) {
+  const modal = document.getElementById("modal-midweek-prompt");
+  const inputEl = document.getElementById("midweek-modal-input");
+  const val = inputEl ? inputEl.value.trim() : "";
+  if (modal) modal.classList.remove("open");
+  if (_promptResolver) {
+    const fn = _promptResolver;
+    _promptResolver = null;
+    fn(confirmed ? val : null);
+  }
+}
+
+function showPromptDialog({
+  title = "周中快检",
+  message = "",
+  placeholder = "",
+  defaultValue = "",
+  confirmText = "开始快检",
+  cancelText = "取消",
+} = {}) {
+  return new Promise((resolve) => {
+    if (_promptResolver) resolvePromptDialog(false);
+    _promptResolver = resolve;
+    const titleEl = document.getElementById("midweek-modal-title");
+    const descEl = document.getElementById("midweek-modal-desc");
+    const inputEl = document.getElementById("midweek-modal-input");
+    const okBtn = document.getElementById("btn-midweek-ok");
+    const cancelBtn = document.getElementById("btn-midweek-cancel");
+    if (titleEl) titleEl.textContent = title;
+    if (descEl) {
+      descEl.textContent = message;
+      descEl.style.display = message ? "block" : "none";
+    }
+    if (inputEl) {
+      inputEl.placeholder = placeholder;
+      inputEl.value = defaultValue;
+    }
+    if (okBtn) okBtn.textContent = confirmText;
+    if (cancelBtn) cancelBtn.textContent = cancelText;
+    openModal("modal-midweek-prompt");
+    if (inputEl) {
+      requestAnimationFrame(() => {
+        inputEl.focus();
+        if (defaultValue) inputEl.select();
+      });
+    }
   });
 }
 
@@ -2640,10 +2692,11 @@ function renderStockPredictionsUI() {
   for (const p of rawItems) {
     const wkKey = p.iso_week || p.week_label || `id_${p.root_id || p.id}`;
     if (!dossierMap.has(wkKey)) {
-      dossierMap.set(wkKey, { latest: p, count: 1, reviewed: (p.review_count || 0) > 0 });
+      dossierMap.set(wkKey, { latest: p, count: 1, reviewed: (p.review_count || 0) > 0, ids: [p.id] });
     } else {
       const g = dossierMap.get(wkKey);
       g.count += 1;
+      g.ids.push(p.id);
       if ((p.review_count || 0) > 0) g.reviewed = true;
       if ((p.version || 1) > (g.latest.version || 1) || ((p.version || 1) === (g.latest.version || 1) && p.id > g.latest.id)) {
         g.latest = p;
@@ -2668,8 +2721,70 @@ function renderStockPredictionsUI() {
     const supStr = p.support_price != null ? `¥${fmtPrice(p.support_price)}` : "--";
     const resStr = p.resistance_price != null ? `¥${fmtPrice(p.resistance_price)}` : "--";
 
+    const mw = state.midweekChecks[p.id] || g.ids.map((id) => state.midweekChecks[id]).find(Boolean) || null;
+    const mwTargetId = mw?.targetPredId || p.id;
+    const isChecking = mw?.status === "running";
+    const isCheckDone = mw?.status === "done";
+    const isCheckErr = mw?.status === "error";
+
+    let cardStateCls = "";
+    let fxHtml = "";
+    let footerHtml = `
+          <div class="pred-card-footer">
+            <button type="button" class="pred-icon-btn" data-tip="周中快检" aria-label="周中快检" onclick="event.stopPropagation(); triggerMidweekCheck(${p.id})">${iconCheck}</button>
+            <button type="button" class="pred-icon-btn warn" data-tip="更新推演" aria-label="更新本周推演" onclick="event.stopPropagation(); triggerUpdateWeekDebate()">${iconRevise}</button>
+            <button type="button" class="pred-icon-btn" data-tip="周末复盘" aria-label="本周全轨迹复盘" onclick="event.stopPropagation(); triggerWeeklyReview(${p.id})">${iconReview}</button>
+            <button type="button" class="pred-icon-btn warn" data-tip="删除此版" aria-label="删除推演记录" onclick="event.stopPropagation(); deletePrediction(${p.id}, false)">${iconTrash}</button>
+          </div>`;
+
+    if (isChecking) {
+      cardStateCls = " is-checking";
+      fxHtml = `
+        <div class="pred-check-fx" aria-hidden="true">
+          <div class="pred-check-beam"></div>
+        </div>`;
+      footerHtml = `
+          <div class="pred-card-footer pred-check-footer is-running" onclick="event.stopPropagation()">
+            <span class="pred-check-status">
+              <span class="pred-check-pulse-icon">${iconCheck}</span>
+              <span>周中快检中...</span>
+            </span>
+          </div>`;
+    } else if (isCheckDone) {
+      const sev = String(mw.check?.severity || "NORMAL").toUpperCase();
+      const recRev = Boolean(mw.check?.recommend_revision);
+      const sevTone = sev === "BLACK_SWAN" ? "danger" : (sev === "WARNING" || recRev) ? "warn" : "ok";
+      const sevLabel = sev === "BLACK_SWAN" ? "快检·黑天鹅" : sev === "WARNING" ? "快检·预警" : recRev ? "快检·需关注" : "快检·正常";
+      cardStateCls = ` has-check-result tone-${sevTone}`;
+      footerHtml = `
+          <div class="pred-card-footer pred-check-footer is-done tone-${sevTone}" onclick="event.stopPropagation()" title="${esc(mw.check?.summary || "周中快检已完成")}">
+            <span class="pred-check-result-tag">
+              <span class="pred-check-dot"></span>
+              <span>${esc(sevLabel)}</span>
+            </span>
+            <div class="pred-check-actions">
+              <button type="button" class="pred-check-view-btn" onclick="event.stopPropagation(); viewMidweekCheckResult(${mwTargetId})">查看</button>
+              <button type="button" class="pred-check-dismiss-btn" title="收起" aria-label="收起快检结果" onclick="event.stopPropagation(); dismissMidweekCheckState(${mwTargetId})">✕</button>
+            </div>
+          </div>`;
+    } else if (isCheckErr) {
+      cardStateCls = " has-check-result tone-danger";
+      footerHtml = `
+          <div class="pred-card-footer pred-check-footer is-done tone-danger" onclick="event.stopPropagation()" title="${esc(mw.errorMessage || "周中快检失败")}">
+            <span class="pred-check-result-tag">
+              <span class="pred-check-dot"></span>
+              <span>快检失败</span>
+            </span>
+            <div class="pred-check-actions">
+              <button type="button" class="pred-check-view-btn" onclick="event.stopPropagation(); triggerMidweekCheck(${mwTargetId})">重试</button>
+              <button type="button" class="pred-check-dismiss-btn" title="收起" aria-label="收起提示" onclick="event.stopPropagation(); dismissMidweekCheckState(${mwTargetId})">✕</button>
+            </div>
+          </div>`;
+    }
+
     dynamicChunks.push(`
-      <div class="pred-card pred-history-card" onclick="openPredictionReport(${p.id})" title="点击查看完整自然周卷宗与历次版本">
+      <div class="pred-card pred-history-card${cardStateCls}" data-pred-id="${p.id}" onclick="openPredictionReport(${p.id})" title="点击查看完整自然周卷宗与历次版本">
+        ${fxHtml}
         <div class="pred-card-banner ${ratingClass(p.lights_rating)}">
           <div class="pred-card-head">
             <span class="pred-banner-verdict">${esc(p.lights_rating || "--")}</span>
@@ -2686,21 +2801,16 @@ function renderStockPredictionsUI() {
 
           <div class="pred-card-levels">
             <div class="pred-level-row">
-              <span class="k">支撑位</span>
-              <span class="v down">${esc(supStr)}</span>
-            </div>
-            <div class="pred-level-row">
               <span class="k">压力位</span>
               <span class="v up">${esc(resStr)}</span>
             </div>
+            <div class="pred-level-row">
+              <span class="k">支撑位</span>
+              <span class="v down">${esc(supStr)}</span>
+            </div>
           </div>
 
-          <div class="pred-card-footer">
-            <button type="button" class="pred-icon-btn" data-tip="周中快检" aria-label="周中快检" onclick="event.stopPropagation(); triggerMidweekCheck(${p.id})">${iconCheck}</button>
-            <button type="button" class="pred-icon-btn warn" data-tip="更新推演" aria-label="更新本周推演" onclick="event.stopPropagation(); triggerUpdateWeekDebate()">${iconRevise}</button>
-            <button type="button" class="pred-icon-btn" data-tip="周末复盘" aria-label="本周全轨迹复盘" onclick="event.stopPropagation(); triggerWeeklyReview(${p.id})">${iconReview}</button>
-            <button type="button" class="pred-icon-btn warn" data-tip="删除此版" aria-label="删除推演记录" onclick="event.stopPropagation(); deletePrediction(${p.id}, false)">${iconTrash}</button>
-          </div>
+          ${footerHtml}
         </div>
       </div>
     `);
@@ -3172,20 +3282,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
     metaEl.textContent = p.created_at ? `生成时间 ${String(p.created_at).replace("T", " ").slice(0, 16)}` : "实时拉取（0 Token 消耗）";
   }
   if (actionsEl) {
-    const iconCheck = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`;
-    const iconRevise = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`;
-    const iconReview = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/></svg>`;
-    const iconExport = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`;
-    const iconTrash = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>`;
-    actionsEl.innerHTML = p.id > 0
-      ? `
-        <button type="button" class="circle-icon-btn" data-tip="导出 Markdown" aria-label="导出 Markdown 文档" onclick="exportPredictionMarkdown(${p.id})">${iconExport}</button>
-        <button type="button" class="circle-icon-btn" data-tip="周中快检" aria-label="周中快检" onclick="triggerMidweekCheck(${p.id})">${iconCheck}</button>
-        <button type="button" class="circle-icon-btn warn" data-tip="更新推演" aria-label="更新本周推演" onclick="triggerUpdateWeekDebate()">${iconRevise}</button>
-        <button type="button" class="circle-icon-btn" data-tip="周末复盘" aria-label="本周全轨迹复盘" onclick="triggerWeeklyReview(${p.id})">${iconReview}</button>
-        <button type="button" class="circle-icon-btn warn" data-tip="删除此版" aria-label="删除推演记录" onclick="deletePrediction(${p.id}, true)">${iconTrash}</button>
-      `
-      : "";
+    renderReportPageActions(p);
   }
 
   const renderSideR1 = (cls, title, data) => {
@@ -4210,25 +4307,144 @@ window.deleteTrade = async function (tradeId) {
 // Mid-week Tracking & Weekend Review (Per-Stock)
 // =====================================================================
 
+function renderReportPageActions(p) {
+  const actionsEl = document.getElementById("report-page-actions");
+  if (!actionsEl) return;
+  if (!p || !(p.id > 0)) {
+    actionsEl.innerHTML = "";
+    return;
+  }
+  const iconCheck = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`;
+  const iconRevise = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`;
+  const iconReview = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/></svg>`;
+  const iconExport = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`;
+  const iconTrash = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>`;
+
+  const mw = state.midweekChecks[p.id];
+  let checkControlHtml = `<button type="button" class="circle-icon-btn" data-tip="周中快检" aria-label="周中快检" onclick="triggerMidweekCheck(${p.id})">${iconCheck}</button>`;
+  if (mw?.status === "running") {
+    checkControlHtml = `
+      <span class="report-mw-pill is-running">
+        <span class="pred-check-pulse-icon">${iconCheck}</span>
+        <span>周中快检中...</span>
+      </span>`;
+  } else if (mw?.status === "done") {
+    const sev = String(mw.check?.severity || "NORMAL").toUpperCase();
+    const recRev = Boolean(mw.check?.recommend_revision);
+    const sevTone = sev === "BLACK_SWAN" ? "danger" : (sev === "WARNING" || recRev) ? "warn" : "ok";
+    checkControlHtml = `
+      <button type="button" class="report-mw-pill is-done tone-${sevTone}" title="${esc(mw.check?.summary || "点击查看周中快检结果")}" onclick="viewMidweekCheckResult(${p.id})">
+        <span class="pred-check-dot"></span>
+        <span>快检完成 · 查看</span>
+      </button>`;
+  } else if (mw?.status === "error") {
+    checkControlHtml = `
+      <button type="button" class="report-mw-pill is-done tone-danger" title="${esc(mw.errorMessage || "周中快检失败")}" onclick="triggerMidweekCheck(${p.id})">
+        <span class="pred-check-dot"></span>
+        <span>快检失败 · 重试</span>
+      </button>`;
+  }
+
+  actionsEl.innerHTML = `
+    <button type="button" class="circle-icon-btn" data-tip="导出 Markdown" aria-label="导出 Markdown 文档" onclick="exportPredictionMarkdown(${p.id})">${iconExport}</button>
+    ${checkControlHtml}
+    <button type="button" class="circle-icon-btn warn" data-tip="更新推演" aria-label="更新本周推演" onclick="triggerUpdateWeekDebate()">${iconRevise}</button>
+    <button type="button" class="circle-icon-btn" data-tip="周末复盘" aria-label="本周全轨迹复盘" onclick="triggerWeeklyReview(${p.id})">${iconReview}</button>
+    <button type="button" class="circle-icon-btn warn" data-tip="删除此版" aria-label="删除推演记录" onclick="deletePrediction(${p.id}, true)">${iconTrash}</button>
+  `;
+}
+
+function _syncReportActionsIfMatching(predId) {
+  const reportView = document.getElementById("prediction-report-view");
+  if (
+    reportView &&
+    reportView.style.display !== "none" &&
+    !state.viewingLiveDebate &&
+    state.currentPrediction &&
+    Number(state.currentPrediction.id) === Number(predId)
+  ) {
+    renderReportPageActions(state.currentPrediction);
+  }
+}
+
+window.viewMidweekCheckResult = async function (predId) {
+  delete state.midweekChecks[predId];
+  renderStockPredictionsUI();
+  await openPredictionReport(predId, "track");
+};
+
+window.dismissMidweekCheckState = function (predId) {
+  delete state.midweekChecks[predId];
+  renderStockPredictionsUI();
+  _syncReportActionsIfMatching(predId);
+};
+
 window.triggerMidweekCheck = async function (predId) {
+  if (state.midweekChecks[predId]?.status === "running") return;
   const cProv = state.settings?.cleaning_provider || "gemini";
   const cModel =
     cProv === "gemini"
       ? (state.settings?.cleaning_gemini_model || "gemini-4-neon")
       : (state.settings?.deepseek_model || "deepseek-chat");
-  const note = prompt(`（可选）输入突发消息或备注，留空则由 ${cModel} 自动拉最新价与快讯巡检：`, "") ?? "";
-  showToast(`${cModel} 正在周中检查...`);
+  const note = await showPromptDialog({
+    title: "周中快检",
+    message: `补充盘中突发消息或关注备注（可选）；留空将由 ${cModel} 自动拉取最新行情、公告与快讯巡检。`,
+    placeholder: "可选：输入盘中异动、突发公告或关注点，留空直接自动巡检...",
+    defaultValue: "",
+    confirmText: "开始快检",
+    cancelText: "取消",
+  });
+  if (note === null) return;
+
+  const targetSymbol =
+    (state.stockPredictions || []).find((it) => Number(it.id) === Number(predId))?.symbol ||
+    (Number(state.currentPrediction?.id) === Number(predId) ? state.currentPrediction.symbol : null) ||
+    state.selectedSymbol;
+
+  state.midweekChecks[predId] = {
+    status: "running",
+    symbol: targetSymbol,
+    model: cModel,
+    startedAtMs: Date.now(),
+    targetPredId: Number(predId),
+  };
+  renderStockPredictionsUI();
+  _syncReportActionsIfMatching(predId);
+
   try {
-    const res = await api(`/api/tracking/check/${predId}`, { method: "POST", body: JSON.stringify({ user_note: note }) });
-    showToast(`周中检查完成：${res.check.severity}`);
-    if (state.selectedSymbol) {
-      const predList = await api(`/api/predictions?symbol=${state.selectedSymbol}&limit=30`);
-      state.stockPredictions = predList.items || [];
-      renderStockPredictionsUI();
+    const res = await api(`/api/tracking/check/${predId}`, {
+      method: "POST",
+      body: JSON.stringify({ user_note: note }),
+    });
+    if (targetSymbol) {
+      const predList = await api(`/api/predictions?symbol=${targetSymbol}&limit=30`);
+      const items = predList.items || [];
+      if (state.localStockCache[targetSymbol]) {
+        state.localStockCache[targetSymbol].predictions = items;
+      }
+      if (state.selectedSymbol === targetSymbol) {
+        state.stockPredictions = items;
+      }
     }
-    await openPredictionReport(predId, "track");
+    loadUsageSummary().catch(() => {});
+    state.midweekChecks[predId] = {
+      status: "done",
+      symbol: targetSymbol,
+      model: cModel,
+      check: res.check,
+      targetPredId: Number(predId),
+    };
+    renderStockPredictionsUI();
+    _syncReportActionsIfMatching(predId);
   } catch (err) {
-    showToast("周中检查失败：" + err.message);
+    state.midweekChecks[predId] = {
+      status: "error",
+      symbol: targetSymbol,
+      errorMessage: err.message || "请求失败",
+      targetPredId: Number(predId),
+    };
+    renderStockPredictionsUI();
+    _syncReportActionsIfMatching(predId);
   }
 };
 
@@ -4238,7 +4454,14 @@ window.triggerUpdateWeekDebate = async function () {
 };
 
 window.triggerMidweekRevision = async function (predId) {
-  const note = prompt("输入触发深度修正的原因（保留原判 v1 并生成新版本）：", "周中异动复评");
+  const note = await showPromptDialog({
+    title: "周中深度修正",
+    message: "输入触发深度修正的原因（将保留原判 v1 并生成新版本）：",
+    placeholder: "如：突发业绩预告 / 跌破关键支撑位...",
+    defaultValue: "周中异动复评",
+    confirmText: "开始修正",
+    cancelText: "取消",
+  });
   if (note === null) return;
   showToast("正在生成深度修正版...");
   try {
@@ -4901,6 +5124,19 @@ document.getElementById("modal-confirm")?.addEventListener("click", (e) => {
   if (e.target.id === "modal-confirm") resolveConfirmDialog(false);
 });
 
+document.getElementById("btn-midweek-ok")?.addEventListener("click", () => resolvePromptDialog(true));
+document.getElementById("btn-midweek-cancel")?.addEventListener("click", () => resolvePromptDialog(false));
+document.getElementById("btn-midweek-close")?.addEventListener("click", () => resolvePromptDialog(false));
+document.getElementById("modal-midweek-prompt")?.addEventListener("click", (e) => {
+  if (e.target.id === "modal-midweek-prompt") resolvePromptDialog(false);
+});
+document.getElementById("midweek-modal-input")?.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+    e.preventDefault();
+    resolvePromptDialog(true);
+  }
+});
+
 document.querySelectorAll("[data-close-modal]").forEach((btn) => {
   btn.addEventListener("click", () => closeModal(btn.dataset.closeModal));
 });
@@ -4911,6 +5147,11 @@ document.querySelectorAll(".modal-backdrop").forEach((bg) => {
 });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
+    const promptModal = document.getElementById("modal-midweek-prompt");
+    if (promptModal && promptModal.classList.contains("open")) {
+      resolvePromptDialog(false);
+      return;
+    }
     const confirmModal = document.getElementById("modal-confirm");
     if (confirmModal && confirmModal.classList.contains("open")) {
       resolveConfirmDialog(false);

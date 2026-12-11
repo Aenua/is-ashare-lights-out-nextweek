@@ -187,8 +187,8 @@
                 <div class="ep-card-mid">
                   <div class="ep-k">预估区间</div>
                   <div class="ep-v">+1.2% ~ +4.5%</div>
-                  <div class="ep-lv"><span>支撑位</span><span class="down">¥1480.00</span></div>
                   <div class="ep-lv"><span>压力位</span><span class="up">¥1565.00</span></div>
+                  <div class="ep-lv"><span>支撑位</span><span class="down">¥1480.00</span></div>
                 </div>
               </div>
               <div class="ep-card">
@@ -196,8 +196,8 @@
                 <div class="ep-card-mid">
                   <div class="ep-k">预估区间</div>
                   <div class="ep-v">-1.8% ~ +2.2%</div>
-                  <div class="ep-lv"><span>支撑位</span><span class="down">¥1472.00</span></div>
                   <div class="ep-lv"><span>压力位</span><span class="up">¥1540.00</span></div>
+                  <div class="ep-lv"><span>支撑位</span><span class="down">¥1472.00</span></div>
                 </div>
               </div>
               <div class="ep-card">
@@ -205,8 +205,8 @@
                 <div class="ep-card-mid">
                   <div class="ep-k">预估区间</div>
                   <div class="ep-v">-4.5% ~ -1.0%</div>
-                  <div class="ep-lv"><span>支撑位</span><span class="down">¥1430.00</span></div>
                   <div class="ep-lv"><span>压力位</span><span class="up">¥1498.00</span></div>
+                  <div class="ep-lv"><span>支撑位</span><span class="down">¥1430.00</span></div>
                 </div>
               </div>
             </div>
@@ -839,6 +839,29 @@
         <div class="focus-modal-footer" style="gap: 8px;">
           <button type="button" class="pill-btn ghost" id="btn-confirm-cancel">取消</button>
           <button type="button" class="pill-btn danger" id="btn-confirm-ok">确认</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Frosted-Glass Midweek Check / Prompt Dialog -->
+  <div class="modal-backdrop modal-backdrop-top" id="modal-midweek-prompt">
+    <div class="modal focus-modal">
+      <div class="focus-modal-head">
+        <h3 id="midweek-modal-title">周中快检</h3>
+        <button type="button" class="icon-close" id="btn-midweek-close" title="关闭">✕</button>
+      </div>
+      <div class="focus-modal-body">
+        <div class="confirm-modal-msg" id="midweek-modal-desc"></div>
+        <textarea
+          id="midweek-modal-input"
+          class="pred-focus-textarea"
+          rows="3"
+          placeholder="可选：输入盘中突发消息、异动或关注点，留空自动拉取最新行情与快讯巡检..."
+        ></textarea>
+        <div class="focus-modal-footer" style="gap: 8px;">
+          <button type="button" class="pill-btn ghost" id="btn-midweek-cancel">取消</button>
+          <button type="button" class="pill-btn primary" id="btn-midweek-ok">开始快检</button>
         </div>
       </div>
     </div>
