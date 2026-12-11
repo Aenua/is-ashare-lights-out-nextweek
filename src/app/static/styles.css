@@ -1962,14 +1962,58 @@ body.watchlist-dragging * {
   gap: 10px;
 }
 
-/* Prediction Card Deck — Playing-Card Proportions, Frosted Glass Minimalism */
+/* Prediction Card Deck — Single-Row Paged Shelf, Playing-Card Proportions */
 .pred-cards-grid {
   position: relative;
   display: flex;
-  flex-wrap: wrap;
-  gap: 18px 12px;
+  flex-wrap: nowrap;
+  gap: 12px;
   align-items: stretch;
   isolation: isolate;
+}
+
+.pred-deck-pager {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pred-pager-count {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  margin-right: 3px;
+  user-select: none;
+}
+
+.pred-pager-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--text-secondary);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, transform 0.14s ease;
+}
+
+.pred-pager-btn:hover:not(:disabled) {
+  background: var(--bg-card-active);
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.pred-pager-btn:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+.pred-pager-btn:disabled {
+  opacity: 0.32;
+  cursor: default;
 }
 
 .pred-cards-grid::before {
@@ -3198,13 +3242,13 @@ button.report-mw-pill.tone-danger {
   padding: 12px 6px 12px 13px;
 }
 
-/* Natural-Week Overlapping Prediction Deck (Compact Symmetric Poker-Hand Fan + Parting-Riffle Switch) */
+/* Natural-Week 2-Card Sequential Poker-Fan Stack + Parting-Riffle Switch */
 .pred-week-stack {
   position: relative;
   z-index: 2;
-  width: calc(174px + var(--stack-extra, 0px));
+  width: calc(174px + var(--stack-extra, 5px));
   height: 228px;
-  flex: 0 0 calc(174px + var(--stack-extra, 0px));
+  flex: 0 0 calc(174px + var(--stack-extra, 5px));
   transition: z-index 0s;
 }
 
@@ -3215,10 +3259,10 @@ button.report-mw-pill.tone-danger {
 .pred-week-stack:hover::before {
   content: "";
   position: absolute;
-  top: -16px;
-  bottom: -18px;
-  left: -38px;
-  right: -64px;
+  top: -12px;
+  bottom: -8px;
+  left: -14px;
+  right: -24px;
   z-index: 0;
 }
 
@@ -3249,6 +3293,10 @@ button.report-mw-pill.tone-danger {
   transition: none !important;
 }
 
+.pred-week-stack .pred-history-card.is-retiring {
+  pointer-events: none !important;
+}
+
 .pred-week-stack .pred-history-card.in-stack .pred-card-content {
   transition: opacity 0.22s ease;
 }
@@ -3268,84 +3316,17 @@ button.report-mw-pill.tone-danger {
 
 .pred-week-stack .pred-history-card.in-stack[data-stack-depth="1"] {
   z-index: 7;
-  transform: translate3d(4px, -2px, 0) rotate(0deg) scale(0.992);
-  filter: brightness(0.88);
-}
-
-.pred-week-stack .pred-history-card.in-stack[data-stack-depth="2"] {
-  z-index: 6;
-  transform: translate3d(8px, -4px, 0) rotate(0deg) scale(0.984);
-  filter: brightness(0.8);
-}
-
-.pred-week-stack .pred-history-card.in-stack[data-stack-depth="3"] {
-  z-index: 5;
-  transform: translate3d(12px, -6px, 0) rotate(0deg) scale(0.976);
-  filter: brightness(0.72);
-}
-
-.pred-week-stack .pred-history-card.in-stack[data-stack-depth="4"] {
-  z-index: 4;
-  transform: translate3d(16px, -8px, 0) rotate(0deg) scale(0.968);
-  filter: brightness(0.64);
+  transform: translate3d(5px, -3px, 0) rotate(0deg) scale(0.988);
+  filter: brightness(0.86);
 }
 
 @media (hover: hover) {
-  /* 2-card compact symmetric fan */
-  .pred-week-stack[data-stack-count="2"]:hover .pred-history-card.in-stack[data-stack-depth="0"] {
-    --fan-x: -6px; --fan-y: 0px; --fan-rot: -2.5deg; --fan-scale: 1;
-  }
-  .pred-week-stack[data-stack-count="2"]:hover .pred-history-card.in-stack[data-stack-depth="1"] {
-    --fan-x: 10px; --fan-y: 0px; --fan-rot: 3.8deg; --fan-scale: 0.994;
-  }
-
-  /* 3-card compact symmetric fan */
-  .pred-week-stack[data-stack-count="3"]:hover .pred-history-card.in-stack[data-stack-depth="0"] {
-    --fan-x: -10px; --fan-y: 1px; --fan-rot: -4.2deg; --fan-scale: 1;
-  }
-  .pred-week-stack[data-stack-count="3"]:hover .pred-history-card.in-stack[data-stack-depth="1"] {
-    --fan-x: 3px; --fan-y: -1px; --fan-rot: 1.4deg; --fan-scale: 0.994;
-  }
-  .pred-week-stack[data-stack-count="3"]:hover .pred-history-card.in-stack[data-stack-depth="2"] {
-    --fan-x: 16px; --fan-y: 1px; --fan-rot: 7.2deg; --fan-scale: 0.988;
-  }
-
-  /* 4-card compact symmetric fan */
-  .pred-week-stack[data-stack-count="4"]:hover .pred-history-card.in-stack[data-stack-depth="0"] {
-    --fan-x: -13px; --fan-y: 1px; --fan-rot: -5.4deg; --fan-scale: 1;
-  }
-  .pred-week-stack[data-stack-count="4"]:hover .pred-history-card.in-stack[data-stack-depth="1"] {
-    --fan-x: -1px; --fan-y: -1px; --fan-rot: -0.2deg; --fan-scale: 0.994;
-  }
-  .pred-week-stack[data-stack-count="4"]:hover .pred-history-card.in-stack[data-stack-depth="2"] {
-    --fan-x: 12px; --fan-y: -1px; --fan-rot: 5.2deg; --fan-scale: 0.988;
-  }
-  .pred-week-stack[data-stack-count="4"]:hover .pred-history-card.in-stack[data-stack-depth="3"] {
-    --fan-x: 24px; --fan-y: 1px; --fan-rot: 10.6deg; --fan-scale: 0.982;
-  }
-
-  /* 5-card compact symmetric poker-hand fan (caps physical layers for >= 5 versions) */
-  .pred-week-stack[data-stack-count="5"]:hover .pred-history-card.in-stack[data-stack-depth="0"] {
-    --fan-x: -14px; --fan-y: 2px; --fan-rot: -5.8deg; --fan-scale: 1;
-  }
-  .pred-week-stack[data-stack-count="5"]:hover .pred-history-card.in-stack[data-stack-depth="1"] {
-    --fan-x: -3.5px; --fan-y: -1px; --fan-rot: -1deg; --fan-scale: 0.994;
-  }
-  .pred-week-stack[data-stack-count="5"]:hover .pred-history-card.in-stack[data-stack-depth="2"] {
-    --fan-x: 7px; --fan-y: -2px; --fan-rot: 3.8deg; --fan-scale: 0.988;
-  }
-  .pred-week-stack[data-stack-count="5"]:hover .pred-history-card.in-stack[data-stack-depth="3"] {
-    --fan-x: 17.5px; --fan-y: -1px; --fan-rot: 8.7deg; --fan-scale: 0.982;
-  }
-  .pred-week-stack[data-stack-count="5"]:hover .pred-history-card.in-stack[data-stack-depth="4"] {
-    --fan-x: 27.5px; --fan-y: 2px; --fan-rot: 13.6deg; --fan-scale: 0.976;
-  }
-
-  .pred-week-stack:hover .pred-history-card.in-stack {
-    transform: translate3d(var(--fan-x), var(--fan-y), 0) rotate(var(--fan-rot)) scale(var(--fan-scale));
-  }
-
   .pred-week-stack:hover .pred-history-card.in-stack[data-stack-depth="0"] {
+    --fan-x: -6px;
+    --fan-y: 0px;
+    --fan-rot: -2.5deg;
+    --fan-scale: 1;
+    transform: translate3d(var(--fan-x), var(--fan-y), 0) rotate(var(--fan-rot)) scale(var(--fan-scale));
     border-color: rgba(255, 255, 255, 0.22);
     box-shadow:
       0 16px 34px rgba(0, 0, 0, 0.5),
@@ -3353,78 +3334,20 @@ button.report-mw-pill.tone-danger {
   }
 
   .pred-week-stack:hover .pred-history-card.in-stack[data-stack-depth="1"] {
+    --fan-x: 11px;
+    --fan-y: 0px;
+    --fan-rot: 4deg;
+    --fan-scale: 0.992;
+    transform: translate3d(var(--fan-x), var(--fan-y), 0) rotate(var(--fan-rot)) scale(var(--fan-scale));
     filter: brightness(0.95);
     box-shadow: 0 12px 26px rgba(0, 0, 0, 0.42);
   }
-  .pred-week-stack:hover .pred-history-card.in-stack[data-stack-depth="2"] {
-    filter: brightness(0.91);
-    box-shadow: 0 12px 26px rgba(0, 0, 0, 0.42);
-  }
-  .pred-week-stack:hover .pred-history-card.in-stack[data-stack-depth="3"] {
-    filter: brightness(0.87);
-    box-shadow: 0 12px 26px rgba(0, 0, 0, 0.42);
-  }
-  .pred-week-stack:hover .pred-history-card.in-stack[data-stack-depth="4"] {
-    filter: brightness(0.83);
-    box-shadow: 0 12px 26px rgba(0, 0, 0, 0.42);
-  }
 
-  .pred-week-stack:hover .pred-history-card.in-stack:not([data-stack-depth="0"]):hover {
-    transform: translate3d(var(--fan-x), calc(var(--fan-y) - 8px), 0) rotate(var(--fan-rot)) scale(1);
+  .pred-week-stack:hover .pred-history-card.in-stack[data-stack-depth="1"]:hover {
+    transform: translate3d(var(--fan-x), calc(var(--fan-y) - 7px), 0) rotate(var(--fan-rot)) scale(1);
     filter: brightness(1.06);
     border-color: rgba(255, 255, 255, 0.3);
   }
-}
-
-.pred-stack-more-btn {
-  position: absolute;
-  bottom: -10px;
-  left: 50%;
-  z-index: 22;
-  height: 22px;
-  padding: 0 10px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  background: rgba(30, 30, 35, 0.94);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  color: #f5f5f7;
-  font-size: 10.5px;
-  font-weight: 650;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-  opacity: 0;
-  pointer-events: none;
-  transform: translate3d(-50%, 4px, 0);
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5);
-  transition: opacity 0.18s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), background 0.15s ease, border-color 0.15s ease;
-}
-
-@media (hover: hover) {
-  .pred-week-stack:hover .pred-stack-more-btn {
-    opacity: 1;
-    pointer-events: auto;
-    transform: translate3d(-50%, 0, 0);
-  }
-
-  .pred-week-stack:hover .pred-stack-more-btn:hover {
-    background: #3d3d44;
-    border-color: rgba(255, 255, 255, 0.36);
-  }
-}
-
-@media (hover: none) {
-  .pred-stack-more-btn {
-    opacity: 1;
-    pointer-events: auto;
-    bottom: -8px;
-    transform: translate3d(-50%, 0, 0);
-  }
-}
-
-.pred-stack-overflow-menu {
-  min-width: 224px;
 }
 
 .pred-card-content {
@@ -5622,19 +5545,7 @@ html:not(.is-desktop-client) .window-root {
   }
 
   .pred-week-stack .pred-history-card.in-stack[data-stack-depth="1"] {
-    transform: translate3d(3px, -2px, 0) scale(0.99);
-  }
-
-  .pred-week-stack .pred-history-card.in-stack[data-stack-depth="2"] {
-    transform: translate3d(6px, -4px, 0) scale(0.98);
-  }
-
-  .pred-week-stack .pred-history-card.in-stack[data-stack-depth="3"] {
-    transform: translate3d(9px, -6px, 0) scale(0.97);
-  }
-
-  .pred-week-stack .pred-history-card.in-stack[data-stack-depth="4"] {
-    transform: translate3d(12px, -8px, 0) scale(0.96);
+    transform: translate3d(5px, -3px, 0) scale(0.988);
   }
 
   .pred-icon-btn {

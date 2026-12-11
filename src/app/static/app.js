@@ -25,6 +25,8 @@ const state = {
   debateRunning: false,
   midweekChecks: {},
   activeWeekStackId: {}, // transient { [wkKey]: predId }, resets to latest version on page refresh
+  predDeckPage: 0,
+  predDeckPageDir: 0,
   drawerSymbol: null,
   mobilePane: "list", // "list" | "detail" (active on <= 820px viewport)
 };
@@ -859,6 +861,10 @@ async function loadStockOverview(symbol, { forceFresh = false, silent = false } 
 }
 
 window.selectStock = async function (symbol) {
+  if (state.selectedSymbol !== symbol) {
+    state.predDeckPage = 0;
+    state.predDeckPageDir = 0;
+  }
   state.selectedSymbol = symbol;
   renderWatchlistCards();
 
@@ -3019,14 +3025,31 @@ function updateActiveDebateCardInPlace() {
   }
 }
 
-let _activeStackOverflowMenu = null;
-function closeStackOverflowMenu() {
-  if (_activeStackOverflowMenu) {
-    _activeStackOverflowMenu.remove();
-    _activeStackOverflowMenu = null;
-  }
+let _predGridResizeBound = false;
+let _lastComputedDeckLayoutKey = "";
+
+function _bindPredGridResizeOnce() {
+  if (_predGridResizeBound || typeof ResizeObserver === "undefined") return;
+  const gridEl = document.getElementById("stock-prediction-grid");
+  if (!gridEl) return;
+  _predGridResizeBound = true;
+  let rafId = null;
+  const ro = new ResizeObserver(() => {
+    if (rafId) cancelAnimationFrame(rafId);
+    rafId = requestAnimationFrame(() => {
+      const isPhone = window.matchMedia("(max-width: 560px)").matches;
+      const w = gridEl.clientWidth || 0;
+      if (!w) return;
+      const slots = isPhone ? 2 : Math.max(1, Math.floor((w - 174) / 191));
+      const key = `${isPhone ? "m" : "d"}:${slots}`;
+      if (_lastComputedDeckLayoutKey && _lastComputedDeckLayoutKey !== key) {
+        renderStockPredictionsUI();
+      }
+      _lastComputedDeckLayoutKey = key;
+    });
+  });
+  ro.observe(gridEl);
 }
-document.addEventListener("click", () => closeStackOverflowMenu());
 
 function _getMultiWeekDemoPredictionsFor601975() {
   const weekSpecs = [
@@ -3223,34 +3246,13 @@ function getEffectiveStockPredictions(symbol, rawItems) {
   return base;
 }
 
-const MAX_WEEK_STACK_LAYERS = 5;
-const STACK_REST_STEP_PX = 4;
+const MAX_WEEK_STACK_LAYERS = 2;
+const STACK_REST_STEP_PX = 5;
 
 function _computeStackVisibleWindow(items, activeIdx) {
-  if (items.length <= MAX_WEEK_STACK_LAYERS) {
-    return [items[activeIdx], ...items.filter((_, idx) => idx !== activeIdx)];
-  }
-  const active = items[activeIdx];
-  const picked = [active];
-  const pickedIds = new Set([Number(active.id)]);
-  const tryPush = (idx) => {
-    if (idx >= 0 && idx < items.length && picked.length < MAX_WEEK_STACK_LAYERS) {
-      const it = items[idx];
-      if (!pickedIds.has(Number(it.id))) {
-        picked.push(it);
-        pickedIds.add(Number(it.id));
-      }
-    }
-  };
-  // Always keep latest version reachable in 1 click, plus immediate neighbors around active version
-  tryPush(0);
-  tryPush(activeIdx - 1);
-  tryPush(activeIdx + 1);
-  for (let i = 0; i < items.length && picked.length < MAX_WEEK_STACK_LAYERS; i++) {
-    tryPush(i);
-  }
-  const backCards = picked.slice(1).sort((a, b) => (b.version || 1) - (a.version || 1));
-  return [active, ...backCards];
+  if (items.length <= 1) return items.slice();
+  const nextIdx = (activeIdx + 1) % items.length;
+  return [items[activeIdx], items[nextIdx]];
 }
 
 function _buildWeekDossiers(symbol) {
@@ -3399,7 +3401,7 @@ function _buildSingleHistoryCardHtml(p, g, { isStacked = false, depth = 0 } = {}
 }
 
 function renderStockPredictionsUI() {
-  closeStackOverflowMenu();
+  _bindPredGridResizeOnce();
   const gridEl = document.getElementById("stock-prediction-grid");
   if (!gridEl) return;
 
@@ -3436,7 +3438,7 @@ function renderStockPredictionsUI() {
     dynamicChunks.push(buildRunningCardHtml(fr, false));
   }
 
-  // 3. Completed historical prediction playing cards (overlapping deck per natural week; defaults to latest on refresh!)
+  // 3. Completed historical prediction playing cards (max 2-card sequential stack per natural week; defaults to latest on refresh!)
   const dossiers = _buildWeekDossiers(state.selectedSymbol || "");
 
   for (const g of dossiers) {
@@ -3450,30 +3452,93 @@ function renderStockPredictionsUI() {
     if (activeIdx < 0) activeIdx = 0;
 
     const ordered = _computeStackVisibleWindow(g.items, activeIdx);
-    const backCount = ordered.length - 1;
-    const extraWidth = backCount * STACK_REST_STEP_PX;
-    const overflowCount = Math.max(0, g.items.length - MAX_WEEK_STACK_LAYERS);
-    const wkKeySafe = esc(g.wkKey).replace(/'/g, "\\'");
+    const extraWidth = (ordered.length - 1) * STACK_REST_STEP_PX;
 
     const cardsHtml = ordered
       .map((item, depth) => _buildSingleHistoryCardHtml(item, g, { isStacked: true, depth }))
       .join("");
-    const overflowHtml =
-      overflowCount > 0
-        ? `<button type="button" class="pred-stack-more-btn" onclick="event.stopPropagation(); openWeekStackOverflowMenu(event, '${wkKeySafe}')" title="查看本周全部 ${g.items.length} 次推演">全部 ${g.items.length} 版 ▾</button>`
-        : "";
     dynamicChunks.push(`
-      <div class="pred-week-stack" data-week-key="${esc(g.wkKey)}" data-stack-count="${ordered.length}" data-total-versions="${g.items.length}" style="--stack-extra:${extraWidth}px;">
+      <div class="pred-week-stack" data-week-key="${esc(g.wkKey)}" data-stack-count="2" data-total-versions="${g.items.length}" style="--stack-extra:${extraWidth}px;">
         ${cardsHtml}
-        ${overflowHtml}
       </div>
     `);
   }
 
-  if (dynamicChunks.length) {
-    gridEl.insertAdjacentHTML("beforeend", dynamicChunks.join(""));
+  // 4. Single-row pagination (never wraps to multiple rows)
+  const isPhone = typeof window !== "undefined" && window.matchMedia("(max-width: 560px)").matches;
+  const gridW = gridEl.clientWidth || gridEl.parentElement?.clientWidth || 980;
+  let totalPages = 1;
+  let page = 0;
+  let visibleChunks = dynamicChunks;
+
+  if (isPhone) {
+    _lastComputedDeckLayoutKey = "m:2";
+    totalPages = dynamicChunks.length <= 1 ? 1 : 1 + Math.ceil((dynamicChunks.length - 1) / 2);
+    page = Math.max(0, Math.min(totalPages - 1, state.predDeckPage || 0));
+    state.predDeckPage = page;
+    if (launchCard) launchCard.style.display = page === 0 ? "" : "none";
+    if (page === 0) {
+      visibleChunks = dynamicChunks.slice(0, 1);
+    } else {
+      const start = 1 + (page - 1) * 2;
+      visibleChunks = dynamicChunks.slice(start, start + 2);
+    }
+  } else {
+    if (launchCard) launchCard.style.display = "";
+    const perPage = Math.max(1, Math.floor((gridW - 174) / 191));
+    _lastComputedDeckLayoutKey = `d:${perPage}`;
+    totalPages = Math.max(1, Math.ceil(dynamicChunks.length / perPage));
+    page = Math.max(0, Math.min(totalPages - 1, state.predDeckPage || 0));
+    state.predDeckPage = page;
+    visibleChunks = dynamicChunks.slice(page * perPage, (page + 1) * perPage);
+  }
+
+  const pagerEl = document.getElementById("pred-deck-pager");
+  if (pagerEl) {
+    if (totalPages > 1) {
+      pagerEl.style.display = "inline-flex";
+      pagerEl.innerHTML = `
+        <span class="pred-pager-count">${page + 1} / ${totalPages}</span>
+        <button type="button" class="pred-pager-btn" ${page <= 0 ? "disabled" : ""} onclick="switchPredDeckPage(${page - 1})" aria-label="上一页" title="上一页">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+        </button>
+        <button type="button" class="pred-pager-btn" ${page >= totalPages - 1 ? "disabled" : ""} onclick="switchPredDeckPage(${page + 1})" aria-label="下一页" title="下一页">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+        </button>
+      `;
+    } else {
+      pagerEl.style.display = "none";
+      pagerEl.innerHTML = "";
+    }
+  }
+
+  const slideDir = state.predDeckPageDir || 0;
+  state.predDeckPageDir = 0;
+
+  if (visibleChunks.length) {
+    gridEl.insertAdjacentHTML("beforeend", visibleChunks.join(""));
+    if (slideDir !== 0 && typeof Element.prototype.animate === "function") {
+      const shiftX = slideDir > 0 ? 18 : -18;
+      gridEl.querySelectorAll(".pred-running-card, .pred-history-card:not(.in-stack), .pred-week-stack").forEach((el) => {
+        el.animate(
+          [
+            { opacity: 0.25, transform: `translate3d(${shiftX}px, 0, 0)` },
+            { opacity: 1, transform: "translate3d(0, 0, 0)" },
+          ],
+          { duration: 220, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
+        );
+      });
+    }
   }
 }
+
+window.switchPredDeckPage = function (nextPage) {
+  const cur = state.predDeckPage || 0;
+  if (nextPage === cur || nextPage < 0) return;
+  state.predDeckPageDir = nextPage > cur ? 1 : -1;
+  state.predDeckPage = nextPage;
+  renderStockPredictionsUI();
+};
 
 window.handleHistoryCardClick = function (evt, wkKey, predId) {
   const cardEl = evt.currentTarget;
@@ -3489,7 +3554,6 @@ window.handleHistoryCardClick = function (evt, wkKey, predId) {
 };
 
 window.selectWeekStackVersion = function (wkKey, predId) {
-  closeStackOverflowMenu();
   const sym = state.selectedSymbol || "";
   const selKey = `${sym}::${wkKey}`;
   state.activeWeekStackId[selKey] = Number(predId);
@@ -3517,161 +3581,144 @@ window.selectWeekStackVersion = function (wkKey, predId) {
 
   const activeIdx = g.items.findIndex((x) => Number(x.id) === Number(predId));
   if (activeIdx < 0) return;
-  const ordered = _computeStackVisibleWindow(g.items, activeIdx);
+  const [newActiveItem, newNextItem] = _computeStackVisibleWindow(g.items, activeIdx);
 
-  // 1. Cancel any running WAAPI card animations & snapshot exact live transforms before mutating depth
+  // Clean up any mid-flight retiring cards & snapshot live transforms
   clearTimeout(stackEl._zTimer);
-  const beforeTransforms = new Map();
-  stackEl.querySelectorAll(".pred-history-card.in-stack").forEach((el) => {
-    const liveTf = getComputedStyle(el).transform;
-    el.getAnimations().forEach((a) => a.cancel());
-    el.style.zIndex = "";
-    beforeTransforms.set(Number(el.dataset.predId), liveTf === "none" ? "translate3d(0, 0, 0)" : liveTf);
-  });
+  stackEl.querySelectorAll(".pred-history-card.is-retiring").forEach((el) => el.remove());
 
   const prevTopEl = stackEl.querySelector('.pred-history-card.in-stack[data-stack-depth="0"]');
-  const prevTopId = prevTopEl ? Number(prevTopEl.dataset.predId) : null;
-  if (prevTopId === Number(predId)) return;
+  const targetEl = stackEl.querySelector(`.pred-history-card.in-stack[data-pred-id="${predId}"]`);
+  if (!prevTopEl || !targetEl || prevTopEl === targetEl) {
+    renderStockPredictionsUI();
+    return;
+  }
 
-  let targetEl = stackEl.querySelector(`.pred-history-card.in-stack[data-pred-id="${predId}"]`);
-  const prevTargetDepth = targetEl ? Number(targetEl.dataset.stackDepth || 1) : (MAX_WEEK_STACK_LAYERS - 1);
+  const oldTopBeforeTf = (() => {
+    const tf = getComputedStyle(prevTopEl).transform;
+    prevTopEl.getAnimations().forEach((a) => a.cancel());
+    prevTopEl.style.zIndex = "";
+    return tf === "none" ? "translate3d(0, 0, 0)" : tf;
+  })();
+  const newTopBeforeTf = (() => {
+    const tf = getComputedStyle(targetEl).transform;
+    targetEl.getAnimations().forEach((a) => a.cancel());
+    targetEl.style.zIndex = "";
+    return tf === "none" ? "translate3d(5px, -3px, 0)" : tf;
+  })();
 
-  // 2. Disable CSS transition momentarily so we can update depths and read exact target matrices
+  const prevTopId = Number(prevTopEl.dataset.predId);
+  const isTwoCardLoop = Number(newNextItem.id) === prevTopId;
+
   stackEl.classList.add("is-measuring");
 
-  const existingById = new Map();
-  stackEl.querySelectorAll(".pred-history-card.in-stack").forEach((el) => {
-    existingById.set(Number(el.dataset.predId), el);
-  });
+  let nextBackEl = null;
+  if (isTwoCardLoop) {
+    // Exact 2 versions: v2 <-> v1 simply swap depth 0 and depth 1
+    targetEl.dataset.stackDepth = "0";
+    targetEl.title = "点击查看完整推演报告";
+    prevTopEl.dataset.stackDepth = "1";
+    prevTopEl.title = `点击切换查看 v${newNextItem.version || 1}`;
+    nextBackEl = prevTopEl;
+  } else {
+    // 3+ versions (e.g. v5->v4->v3...): old front tucks out behind, newNextItem emerges at depth 1
+    prevTopEl.removeAttribute("data-stack-depth");
+    prevTopEl.classList.add("is-retiring");
+    targetEl.dataset.stackDepth = "0";
+    targetEl.title = "点击查看完整推演报告";
 
-  const keepIds = new Set(ordered.map((it) => Number(it.id)));
-  existingById.forEach((el, id) => {
-    if (!keepIds.has(id)) el.remove();
-  });
-
-  const moreBtn = stackEl.querySelector(".pred-stack-more-btn");
-  ordered.forEach((item, newDepth) => {
-    const idNum = Number(item.id);
-    let el = existingById.get(idNum);
-    if (!el) {
-      const wrap = document.createElement("div");
-      wrap.innerHTML = _buildSingleHistoryCardHtml(item, g, { isStacked: true, depth: MAX_WEEK_STACK_LAYERS - 1 }).trim();
-      el = wrap.firstElementChild;
-      stackEl.insertBefore(el, moreBtn || null);
-      const seedTf = getComputedStyle(el).transform;
-      beforeTransforms.set(idNum, seedTf === "none" ? "translate3d(16px, -8px, 0)" : seedTf);
-      existingById.set(idNum, el);
-    }
-    el.dataset.stackDepth = String(newDepth);
-    const ver = item.version || 1;
-    el.title = newDepth === 0 ? "点击查看完整推演报告" : `点击切换查看 v${ver}`;
-  });
+    const wrap = document.createElement("div");
+    wrap.innerHTML = _buildSingleHistoryCardHtml(newNextItem, g, { isStacked: true, depth: 1 }).trim();
+    nextBackEl = wrap.firstElementChild;
+    stackEl.appendChild(nextBackEl);
+  }
 
   void stackEl.offsetWidth;
-
-  const afterTransforms = new Map();
-  ordered.forEach((item) => {
-    const idNum = Number(item.id);
-    const el = existingById.get(idNum);
-    if (el) {
-      const tf = getComputedStyle(el).transform;
-      afterTransforms.set(idNum, tf === "none" ? "translate3d(0, 0, 0)" : tf);
-    }
-  });
+  const newTopAfterTf = (() => {
+    const tf = getComputedStyle(targetEl).transform;
+    return tf === "none" ? "translate3d(0, 0, 0)" : tf;
+  })();
+  const nextBackAfterTf = (() => {
+    const tf = nextBackEl ? getComputedStyle(nextBackEl).transform : "none";
+    return tf === "none" ? "translate3d(5px, -3px, 0)" : tf;
+  })();
 
   stackEl.classList.remove("is-measuring");
   void stackEl.offsetWidth;
 
-  // 3. Play silky parting-riffle shuffle via WAAPI (old top steps slightly left, chosen card steps right-up, swap z-index at max separation)
-  const newTopEl = existingById.get(Number(predId));
-  const oldTopNewEl = prevTopId != null ? existingById.get(prevTopId) : null;
-
-  if (typeof Element.prototype.animate === "function" && newTopEl) {
+  if (typeof Element.prototype.animate === "function") {
     const DURATION = 380;
     const EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
 
-    if (oldTopNewEl && oldTopNewEl !== newTopEl) {
-      const newOldDepth = Number(oldTopNewEl.dataset.stackDepth || 1);
-      oldTopNewEl.style.zIndex = "15";
-      newTopEl.style.zIndex = String(Math.max(4, 9 - prevTargetDepth));
-
+    if (isTwoCardLoop) {
+      prevTopEl.style.zIndex = "15";
+      targetEl.style.zIndex = "8";
       stackEl._zTimer = setTimeout(() => {
-        newTopEl.style.zIndex = "16";
-        oldTopNewEl.style.zIndex = String(Math.max(4, 8 - newOldDepth));
+        targetEl.style.zIndex = "16";
+        prevTopEl.style.zIndex = "7";
       }, 155);
 
-      const oldAnim = oldTopNewEl.animate(
+      const oldAnim = prevTopEl.animate(
         [
-          { transform: beforeTransforms.get(prevTopId) || "translate3d(0, 0, 0)" },
+          { transform: oldTopBeforeTf },
           { transform: "translate3d(-32px, 5px, 0) rotate(-9.5deg) scale(0.97)", offset: 0.42 },
-          { transform: afterTransforms.get(prevTopId) || "translate3d(0, 0, 0)" },
+          { transform: nextBackAfterTf },
         ],
         { duration: DURATION, easing: EASING }
       );
       oldAnim.onfinish = () => {
-        oldTopNewEl.style.zIndex = "";
+        prevTopEl.style.zIndex = "";
       };
+    } else {
+      prevTopEl.style.zIndex = "15";
+      targetEl.style.zIndex = "8";
+      if (nextBackEl) nextBackEl.style.zIndex = "6";
+
+      stackEl._zTimer = setTimeout(() => {
+        targetEl.style.zIndex = "16";
+        prevTopEl.style.zIndex = "5";
+      }, 155);
+
+      const retireAnim = prevTopEl.animate(
+        [
+          { transform: oldTopBeforeTf, opacity: 1 },
+          { transform: "translate3d(-32px, 5px, 0) rotate(-9.5deg) scale(0.97)", opacity: 1, offset: 0.42 },
+          { transform: "translate3d(0px, 2px, 0) rotate(0deg) scale(0.94)", opacity: 0 },
+        ],
+        { duration: DURATION, easing: EASING }
+      );
+      retireAnim.onfinish = () => prevTopEl.remove();
+      retireAnim.oncancel = () => prevTopEl.remove();
+
+      if (nextBackEl) {
+        const emergeAnim = nextBackEl.animate(
+          [
+            { transform: "translate3d(0px, 2px, 0) rotate(0deg) scale(0.95)", opacity: 0 },
+            { transform: "translate3d(4px, 1px, 0) rotate(1.4deg) scale(0.97)", opacity: 0.45, offset: 0.38 },
+            { transform: nextBackAfterTf, opacity: 1 },
+          ],
+          { duration: DURATION, easing: EASING }
+        );
+        emergeAnim.onfinish = () => {
+          nextBackEl.style.zIndex = "";
+        };
+      }
     }
 
-    const promoteAnim = newTopEl.animate(
+    const promoteAnim = targetEl.animate(
       [
-        { transform: beforeTransforms.get(Number(predId)) || "translate3d(0, 0, 0)" },
+        { transform: newTopBeforeTf },
         { transform: "translate3d(24px, -11px, 0) rotate(3.8deg) scale(1.015)", offset: 0.42 },
-        { transform: afterTransforms.get(Number(predId)) || "translate3d(0, 0, 0)" },
+        { transform: newTopAfterTf },
       ],
       { duration: DURATION, easing: EASING }
     );
     promoteAnim.onfinish = () => {
-      newTopEl.style.zIndex = "";
+      targetEl.style.zIndex = "";
     };
-
-    ordered.forEach((item) => {
-      const idNum = Number(item.id);
-      if (idNum === Number(predId) || idNum === prevTopId) return;
-      const el = existingById.get(idNum);
-      const fromTf = beforeTransforms.get(idNum);
-      const toTf = afterTransforms.get(idNum);
-      if (el && fromTf && toTf && fromTf !== toTf) {
-        el.animate([{ transform: fromTf }, { transform: toTf }], { duration: DURATION - 20, easing: EASING });
-      }
-    });
+  } else if (!isTwoCardLoop) {
+    prevTopEl.remove();
   }
-};
-
-window.openWeekStackOverflowMenu = function (evt, wkKey) {
-  closeStackOverflowMenu();
-  const sym = state.selectedSymbol || "";
-  const dossiers = _buildWeekDossiers(sym);
-  const g = dossiers.find((d) => d.wkKey === wkKey);
-  if (!g) return;
-  const selKey = `${sym}::${wkKey}`;
-  const activeId = state.activeWeekStackId[selKey] ?? g.items[0]?.id;
-
-  const menu = document.createElement("div");
-  menu.className = "cselect-menu pred-stack-overflow-menu";
-  menu.addEventListener("click", (e) => e.stopPropagation());
-  const wkKeySafe = esc(g.wkKey).replace(/'/g, "\\'");
-  menu.innerHTML = g.items
-    .map((it) => {
-      const isSel = Number(it.id) === Number(activeId);
-      const dt = String(it.created_at || "").replace("T", " ").slice(5, 16);
-      return `
-        <button type="button" class="cselect-option ${isSel ? "selected" : ""}" onclick="selectWeekStackVersion('${wkKeySafe}', ${it.id})">
-          <span><strong>v${it.version || 1}</strong> · ${esc(it.lights_rating || "--")} <span class="muted small">${esc(dt)}</span></span>
-          <span class="cselect-check">${isSel ? "✓" : ""}</span>
-        </button>`;
-    })
-    .join("");
-  document.body.appendChild(menu);
-  _activeStackOverflowMenu = menu;
-
-  const rect = evt.currentTarget.getBoundingClientRect();
-  const mw = menu.offsetWidth || 210;
-  const mh = menu.offsetHeight || 180;
-  const left = Math.max(8, Math.min(window.innerWidth - mw - 8, rect.right - mw));
-  const top = rect.bottom + mh + 10 > window.innerHeight ? Math.max(8, rect.top - mh - 6) : rect.bottom + 6;
-  menu.style.left = `${left}px`;
-  menu.style.top = `${top}px`;
 };
 
 function saveDetailScrollIfVisible() {
@@ -5027,6 +5074,8 @@ function _attachToRunningDebateFromServer(remote, stockName) {
       }))
     : [];
   const lastLabel = (logs[logs.length - 1] && logs[logs.length - 1].label) || "后台推演中";
+  state.predDeckPage = 0;
+  state.predDeckPageDir = 0;
   state.debateRunning = true;
   state.activeDebate = {
     symbol: remote.symbol,
@@ -5109,6 +5158,8 @@ async function startDebateForSelected() {
     showToast("东财主源维护中，已自动切换新浪/财联社备用源");
   }
 
+  state.predDeckPage = 0;
+  state.predDeckPageDir = 0;
   state.debateRunning = true;
   state.activeDebate = {
     symbol,
