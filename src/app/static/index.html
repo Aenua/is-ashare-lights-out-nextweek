@@ -2,7 +2,10 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#1c1c1e" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>大A下周关灯吗？</title>
   <link rel="stylesheet" href="static/styles.css" />
 </head>
@@ -217,7 +220,13 @@
           <!-- Hero Identity + Action Pills -->
           <div class="stock-hero">
             <div class="hero-identity">
-              <div>
+              <button type="button" class="mobile-back-list-btn" id="btn-mobile-back-list" title="返回自选列表" aria-label="返回自选列表">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="15 18 9 12 15 6"></polyline>
+                </svg>
+                <span>自选</span>
+              </button>
+              <div class="hero-title-block">
                 <div class="hero-name-line">
                   <span class="hero-symbol" id="hero-symbol">--</span>
                   <span class="hero-fullname" id="hero-name">--</span>

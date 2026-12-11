@@ -25,7 +25,65 @@ const state = {
   debateRunning: false,
   midweekChecks: {},
   drawerSymbol: null,
+  mobilePane: "list", // "list" | "detail" (active on <= 820px viewport)
 };
+
+function isMobileViewport() {
+  return typeof window !== "undefined" && window.matchMedia("(max-width: 820px)").matches;
+}
+
+function closeTopbarStrips() {
+  document.getElementById("indices-expand-strip")?.classList.remove("open");
+  document.getElementById("sh-index-trigger")?.classList.remove("open");
+  document.getElementById("cost-expand-strip")?.classList.remove("open");
+  document.getElementById("cost-trigger")?.classList.remove("open");
+}
+
+function syncMobileBodyClass() {
+  document.body.classList.toggle("mobile-pane-detail", state.mobilePane === "detail");
+}
+
+function enterMobileDetailPane({ pushHistory = true } = {}) {
+  const wasList = state.mobilePane !== "detail";
+  state.mobilePane = "detail";
+  syncMobileBodyClass();
+  closeTopbarStrips();
+  const canvas = document.querySelector(".detail-canvas");
+  if (canvas) canvas.scrollTop = 0;
+  if (isMobileViewport() && pushHistory && wasList) {
+    try {
+      window.history.pushState({ loView: "detail", symbol: state.selectedSymbol }, "");
+    } catch (_) {}
+  }
+  requestAnimationFrame(() => {
+    if (typeof klineChart !== "undefined" && klineChart.resize) klineChart.resize();
+  });
+}
+
+function enterMobileListPane({ fromPopState = false } = {}) {
+  const reportView = document.getElementById("prediction-report-view");
+  if (reportView && reportView.style.display !== "none") {
+    closePredictionReportView({ fromPopState: true });
+  }
+  if (state.mobilePane === "list") return;
+  state.mobilePane = "list";
+  syncMobileBodyClass();
+  closeTopbarStrips();
+  if (isMobileViewport() && !fromPopState && window.history.state?.loView === "detail") {
+    try {
+      window.history.back();
+    } catch (_) {}
+  }
+}
+
+function notifyMobileReportOpened() {
+  if (!isMobileViewport()) return;
+  if (window.history.state?.loView !== "report") {
+    try {
+      window.history.pushState({ loView: "report", symbol: state.selectedSymbol }, "");
+    } catch (_) {}
+  }
+}
 
 const TRADE_LABELS = {
   BUY: { text: "买入", cls: "tag-up" },
@@ -466,6 +524,7 @@ async function loadWatchlist(keepSelection = true) {
         state.selectedSymbol = state.watchlist[0].symbol;
       } else {
         state.selectedSymbol = null;
+        if (isMobileViewport()) enterMobileListPane({ fromPopState: true });
         document.getElementById("stock-empty-welcome").style.display = "flex";
         document.getElementById("stock-detail-content").style.display = "none";
         const reportView = document.getElementById("prediction-report-view");
@@ -529,6 +588,9 @@ let _suppressStockClickUntil = 0;
 function handleStockCardClick(symbol) {
   if (Date.now() < _suppressStockClickUntil) return;
   selectStock(symbol);
+  if (isMobileViewport()) {
+    enterMobileDetailPane({ pushHistory: true });
+  }
 }
 
 function renderWatchlistCards() {
@@ -694,7 +756,8 @@ function renderWatchlistCards() {
     const dx = e.clientX - dragState.startX;
     const dy = e.clientY - dragState.startY;
     if (!dragState.active) {
-      if (Math.hypot(dx, dy) > MOVE_CANCEL_PX) {
+      const cancelLimit = dragState.cancelPx || MOVE_CANCEL_PX;
+      if (Math.hypot(dx, dy) > cancelLimit) {
         finishDrag(false);
       }
       return;
@@ -720,6 +783,7 @@ function renderWatchlistCards() {
     if (e.button !== 0 || state.watchlist.length < 2) return;
     const card = e.target.closest(".stock-card[data-symbol]");
     if (!card || !container.contains(card)) return;
+    const isTouch = e.pointerType === "touch";
     finishDrag(false);
     dragState = {
       container,
@@ -727,6 +791,7 @@ function renderWatchlistCards() {
       symbol: card.dataset.symbol,
       startX: e.clientX,
       startY: e.clientY,
+      cancelPx: isTouch ? 12 : MOVE_CANCEL_PX,
       active: false,
       startRect: null,
       placeholder: null,
@@ -735,7 +800,7 @@ function renderWatchlistCards() {
     window.addEventListener("pointermove", onPointerMove, { passive: false });
     window.addEventListener("pointerup", onPointerUp);
     window.addEventListener("pointercancel", onPointerCancel);
-    pressTimer = setTimeout(activateDrag, LONG_PRESS_MS);
+    pressTimer = setTimeout(activateDrag, isTouch ? 450 : LONG_PRESS_MS);
   });
 })();
 
@@ -2295,6 +2360,283 @@ const klineChart = (() => {
       };
     });
 
+    // Mobile & Tablet Touch Gestures: 1-finger tap/hold crosshair, horizontal pan, 2-finger pinch zoom & slider drag
+    let touchGesture = null;
+    let lastMainTapTs = 0;
+
+    function clearTouchHoldTimer() {
+      if (touchGesture && touchGesture.holdTimer) {
+        clearTimeout(touchGesture.holdTimer);
+        touchGesture.holdTimer = null;
+      }
+    }
+
+    function applyHoverAtClientPoint(clientX, clientY) {
+      if (!ctxState.layout || !ctxState.bars.length) return;
+      const rect = mainCanvas.getBoundingClientRect();
+      const mx = clientX - rect.left;
+      const my = clientY - rect.top;
+      const { padL, slotW, s, e } = ctxState.layout;
+      const rel = Math.floor((mx - padL) / slotW);
+      const idx = Math.max(s, Math.min(e, s + rel));
+      ctxState.hoverIdx = idx;
+      ctxState.hoverY = my;
+      drawMain();
+      updateReadout(idx);
+    }
+
+    mainCanvas.addEventListener(
+      "touchstart",
+      (evt) => {
+        if (!ctxState.layout || ctxState.bars.length < 2) return;
+        clearTouchHoldTimer();
+
+        if (evt.touches.length >= 2) {
+          evt.preventDefault();
+          const t0 = evt.touches[0];
+          const t1 = evt.touches[1];
+          const dist0 = Math.max(12, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+          const midX = (t0.clientX + t1.clientX) / 2;
+          const rect = mainCanvas.getBoundingClientRect();
+          const { padL, plotW } = ctxState.layout;
+          const anchorRatio = Math.max(0, Math.min(1, (midX - rect.left - padL) / Math.max(1, plotW)));
+          touchGesture = {
+            mode: "pinch",
+            dist0,
+            anchorRatio,
+            origStart: ctxState.startIdx,
+            origEnd: ctxState.endIdx,
+            holdTimer: null,
+          };
+          return;
+        }
+
+        const t = evt.touches[0];
+        touchGesture = {
+          mode: "pending", // "pending" | "pan" | "scrub" | "scroll"
+          startX: t.clientX,
+          startY: t.clientY,
+          moved: false,
+          origStart: ctxState.startIdx,
+          origEnd: ctxState.endIdx,
+          holdTimer: setTimeout(() => {
+            if (touchGesture && touchGesture.mode === "pending" && !touchGesture.moved) {
+              touchGesture.mode = "scrub";
+              applyHoverAtClientPoint(t.clientX, t.clientY);
+            }
+          }, 220),
+        };
+      },
+      { passive: false }
+    );
+
+    mainCanvas.addEventListener(
+      "touchmove",
+      (evt) => {
+        if (!touchGesture || !ctxState.layout || ctxState.bars.length < 2) return;
+
+        if (evt.touches.length >= 2) {
+          clearTouchHoldTimer();
+          evt.preventDefault();
+          const t0 = evt.touches[0];
+          const t1 = evt.touches[1];
+          const dist = Math.max(12, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+          if (touchGesture.mode !== "pinch") {
+            const midX = (t0.clientX + t1.clientX) / 2;
+            const rect = mainCanvas.getBoundingClientRect();
+            const { padL, plotW } = ctxState.layout;
+            touchGesture = {
+              mode: "pinch",
+              dist0: dist,
+              anchorRatio: Math.max(0, Math.min(1, (midX - rect.left - padL) / Math.max(1, plotW))),
+              origStart: ctxState.startIdx,
+              origEnd: ctxState.endIdx,
+              holdTimer: null,
+            };
+            return;
+          }
+          const origSpan = touchGesture.origEnd - touchGesture.origStart + 1;
+          const scale = touchGesture.dist0 / dist;
+          const nextSpan = Math.max(getMinWindowSize(), Math.min(ctxState.bars.length, Math.round(origSpan * scale)));
+          const anchorIdx = touchGesture.origStart + touchGesture.anchorRatio * (origSpan - 1);
+          const newStart = anchorIdx - touchGesture.anchorRatio * (nextSpan - 1);
+          const newEnd = newStart + nextSpan - 1;
+          const [ns, ne] = clampWindow(newStart, newEnd);
+          if (ns !== ctxState.startIdx || ne !== ctxState.endIdx) {
+            ctxState.startIdx = ns;
+            ctxState.endIdx = ne;
+            ctxState.hoverIdx = null;
+            redrawAll();
+          }
+          return;
+        }
+
+        const t = evt.touches[0];
+        if (!t) return;
+        const dx = t.clientX - touchGesture.startX;
+        const dy = t.clientY - touchGesture.startY;
+
+        if (touchGesture.mode === "pending") {
+          if (Math.hypot(dx, dy) > 7) {
+            touchGesture.moved = true;
+            clearTouchHoldTimer();
+            if (Math.abs(dx) > Math.abs(dy) * 1.05) {
+              touchGesture.mode = "pan";
+            } else {
+              touchGesture.mode = "scroll";
+            }
+          } else {
+            return;
+          }
+        }
+
+        if (touchGesture.mode === "scroll") {
+          return;
+        }
+
+        if (touchGesture.mode === "scrub") {
+          evt.preventDefault();
+          applyHoverAtClientPoint(t.clientX, t.clientY);
+          return;
+        }
+
+        if (touchGesture.mode === "pan") {
+          evt.preventDefault();
+          const span = touchGesture.origEnd - touchGesture.origStart;
+          const backboneSlotW = ctxState.layout.plotW / Math.max(1, span + 1);
+          const barShift = Math.round(-dx / Math.max(backboneSlotW, 1.5));
+          const [ns, ne] = clampWindow(touchGesture.origStart + barShift, touchGesture.origStart + barShift + span);
+          if (ns !== ctxState.startIdx || ne !== ctxState.endIdx) {
+            ctxState.startIdx = ns;
+            ctxState.endIdx = ne;
+            ctxState.hoverIdx = null;
+            redrawAll();
+          }
+        }
+      },
+      { passive: false }
+    );
+
+    const endMainTouch = (evt) => {
+      if (!touchGesture) return;
+      clearTouchHoldTimer();
+      const finished = touchGesture;
+      if (evt.touches && evt.touches.length > 0) return;
+      touchGesture = null;
+
+      if (finished.mode === "pending" && !finished.moved) {
+        const now = Date.now();
+        if (now - lastMainTapTs < 280) {
+          lastMainTapTs = 0;
+          if (ctxState.bars.length) {
+            [ctxState.startIdx, ctxState.endIdx] = defaultWindowRange();
+            ctxState.hoverIdx = null;
+            ctxState.hoverY = null;
+            redrawAll();
+            updateReadout(null);
+          }
+          return;
+        }
+        lastMainTapTs = now;
+        if (ctxState.hoverIdx != null) {
+          const rect = mainCanvas.getBoundingClientRect();
+          const mx = finished.startX - rect.left;
+          const { padL, slotW, s, e } = ctxState.layout || {};
+          const tappedIdx = slotW ? Math.max(s, Math.min(e, s + Math.floor((mx - padL) / slotW))) : null;
+          if (tappedIdx === ctxState.hoverIdx) {
+            ctxState.hoverIdx = null;
+            ctxState.hoverY = null;
+            drawMain();
+            updateReadout(null);
+            return;
+          }
+        }
+        applyHoverAtClientPoint(finished.startX, finished.startY);
+      }
+    };
+    mainCanvas.addEventListener("touchend", endMainTouch);
+    mainCanvas.addEventListener("touchcancel", () => {
+      clearTouchHoldTimer();
+      touchGesture = null;
+    });
+
+    sliderCanvas.addEventListener(
+      "touchstart",
+      (evt) => {
+        const n = ctxState.bars.length;
+        if (n < 2 || !evt.touches.length) return;
+        evt.preventDefault();
+        const t = evt.touches[0];
+        const rect = sliderCanvas.getBoundingClientRect();
+        const padL = 54;
+        const padR = ctxState.mode === "intraday" ? 46 : 14;
+        const trackW = Math.max(60, rect.width - padL - padR);
+        const mx = t.clientX - rect.left;
+        const x1 = padL + (ctxState.startIdx / (n - 1)) * trackW;
+        const x2 = padL + (ctxState.endIdx / (n - 1)) * trackW;
+
+        let mode = "move";
+        if (Math.abs(mx - x1) <= 20 && Math.abs(mx - x1) <= Math.abs(mx - x2)) mode = "left";
+        else if (Math.abs(mx - x2) <= 20) mode = "right";
+        else if (mx < x1 || mx > x2) {
+          const clickRatio = Math.max(0, Math.min(1, (mx - padL) / trackW));
+          const span = ctxState.endIdx - ctxState.startIdx;
+          const center = Math.round(clickRatio * (n - 1));
+          [ctxState.startIdx, ctxState.endIdx] = clampWindow(center - Math.floor(span / 2), center + Math.ceil(span / 2));
+          redrawAll();
+          mode = "move";
+        }
+        ctxState.sliderDrag = {
+          mode,
+          startX: t.clientX,
+          origStart: ctxState.startIdx,
+          origEnd: ctxState.endIdx,
+        };
+      },
+      { passive: false }
+    );
+
+    sliderCanvas.addEventListener(
+      "touchmove",
+      (evt) => {
+        if (!ctxState.sliderDrag || !evt.touches.length || ctxState.bars.length < 2) return;
+        evt.preventDefault();
+        const t = evt.touches[0];
+        const rect = sliderCanvas.getBoundingClientRect();
+        const padL = 54;
+        const padR = ctxState.mode === "intraday" ? 46 : 14;
+        const trackW = Math.max(60, rect.width - padL - padR);
+        const n = ctxState.bars.length;
+        const dxRatio = (t.clientX - ctxState.sliderDrag.startX) / trackW;
+        const deltaBars = Math.round(dxRatio * (n - 1));
+        const { mode, origStart, origEnd } = ctxState.sliderDrag;
+        const minGap = Math.max(1, getMinWindowSize() - 1);
+        let ns = origStart;
+        let ne = origEnd;
+        if (mode === "move") {
+          const span = origEnd - origStart;
+          ns = origStart + deltaBars;
+          ne = ns + span;
+          if (ns < 0) { ns = 0; ne = span; }
+          if (ne > n - 1) { ne = n - 1; ns = Math.max(0, ne - span); }
+        } else if (mode === "left") {
+          ns = Math.min(origEnd - minGap, origStart + deltaBars);
+        } else if (mode === "right") {
+          ne = Math.max(origStart + minGap, origEnd + deltaBars);
+        }
+        [ctxState.startIdx, ctxState.endIdx] = clampWindow(ns, ne);
+        ctxState.hoverIdx = null;
+        redrawAll();
+      },
+      { passive: false }
+    );
+
+    const endSliderTouch = () => {
+      if (ctxState.sliderDrag) ctxState.sliderDrag = null;
+    };
+    sliderCanvas.addEventListener("touchend", endSliderTouch);
+    sliderCanvas.addEventListener("touchcancel", endSliderTouch);
+
     if (typeof ResizeObserver !== "undefined") {
       const ro = new ResizeObserver(() => {
         if (ctxState.bars.length) redrawAll();
@@ -2304,6 +2646,9 @@ const klineChart = (() => {
   }
 
   return {
+    resize() {
+      if (ctxState.bars.length) redrawAll();
+    },
     setData({ bars, period, adjust, asOf, prediction, stockName }) {
       bindEventsOnce();
       ctxState.mode = "kline";
@@ -2833,7 +3178,7 @@ function saveDetailScrollIfVisible() {
   }
 }
 
-function closePredictionReportView() {
+function closePredictionReportView({ fromPopState = false } = {}) {
   state.viewingLiveDebate = null;
   const reportView = document.getElementById("prediction-report-view");
   const detailView = document.getElementById("stock-detail-content");
@@ -2845,7 +3190,13 @@ function closePredictionReportView() {
     canvas.scrollTop = targetScroll;
     requestAnimationFrame(() => {
       canvas.scrollTop = targetScroll;
+      if (typeof klineChart !== "undefined" && klineChart.resize) klineChart.resize();
     });
+  }
+  if (isMobileViewport() && !fromPopState && window.history.state?.loView === "report") {
+    try {
+      window.history.back();
+    } catch (_) {}
   }
 }
 
@@ -3011,7 +3362,9 @@ function renderLiveDebateView(run, isLiveActive = false) {
   `;
 
   if (detailView) detailView.style.display = "none";
+  const wasReportHidden = reportView.style.display === "none";
   reportView.style.display = "block";
+  if (wasReportHidden) notifyMobileReportOpened();
 }
 
 window.openActiveDebateView = function () {
@@ -3745,7 +4098,9 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
 
   saveDetailScrollIfVisible();
   if (detailView) detailView.style.display = "none";
+  const wasReportHidden = reportView.style.display === "none";
   reportView.style.display = "block";
+  if (wasReportHidden) notifyMobileReportOpened();
   const canvas = document.querySelector(".detail-canvas");
   if (canvas) canvas.scrollTop = 0;
 }
@@ -4142,6 +4497,7 @@ document.getElementById("form-add-stock").addEventListener("submit", async (e) =
     showToast(`已添加 ${res.name} (${res.symbol})`);
     state.selectedSymbol = res.symbol;
     await loadWatchlist(true);
+    if (isMobileViewport()) enterMobileDetailPane({ pushHistory: true });
   } catch (err) {
     showToast(err.message);
   }
@@ -4184,6 +4540,7 @@ document.getElementById("btn-hero-remove").addEventListener("click", async () =>
     if (delTrades) cleared.push("持仓数据");
     if (delDebates) cleared.push("推演数据");
     showToast(cleared.length ? `已移出自选并删除${cleared.join("与")}` : "已移出自选（历史数据已保留）");
+    if (isMobileViewport()) enterMobileListPane({ fromPopState: true });
     await loadWatchlist(false);
   } catch (err) {
     showToast(err.message);
@@ -5051,7 +5408,8 @@ if (settingsMoreBtn && settingsMoreMenu) {
 // =====================================================================
 
 document.getElementById("btn-hero-news")?.addEventListener("click", openNewsDrawer);
-document.getElementById("btn-report-back")?.addEventListener("click", closePredictionReportView);
+document.getElementById("btn-report-back")?.addEventListener("click", () => closePredictionReportView());
+document.getElementById("btn-mobile-back-list")?.addEventListener("click", () => enterMobileListPane());
 document.getElementById("btn-pos-trade").addEventListener("click", () => openQuickTradeFor(state.selectedSymbol));
 document.getElementById("btn-drawer-add-trade").addEventListener("click", () => openQuickTradeFor(state.drawerSymbol));
 document.getElementById("btn-hero-history").addEventListener("click", () => openHistoryDrawer(state.selectedSymbol));
@@ -5097,8 +5455,56 @@ document.getElementById("btn-reload-app").addEventListener("click", () => {
   try {
     if (state.selectedSymbol) sessionStorage.setItem("reload_symbol", state.selectedSymbol);
     if (state.chartPeriod) sessionStorage.setItem("reload_period", state.chartPeriod);
+    if (isMobileViewport()) sessionStorage.setItem("reload_mobile_pane", state.mobilePane);
   } catch (_) {}
   window.location.replace(`${window.location.pathname}?_r=${Date.now()}`);
+});
+
+// Close floating topbar dropdown strips when tapping outside on mobile
+document.addEventListener("click", (e) => {
+  if (!isMobileViewport()) return;
+  if (!e.target.closest(".topbar-indices-area")) {
+    closeTopbarStrips();
+  }
+});
+
+// Mobile browser hardware Back / iOS edge swipe-back navigation (Report -> Stock Detail -> Watchlist)
+window.addEventListener("popstate", (e) => {
+  const promptModal = document.getElementById("modal-midweek-prompt");
+  if (promptModal && promptModal.classList.contains("open")) {
+    resolvePromptDialog(false);
+    return;
+  }
+  const confirmModal = document.getElementById("modal-confirm");
+  if (confirmModal && confirmModal.classList.contains("open")) {
+    resolveConfirmDialog(false);
+    return;
+  }
+  const openModals = document.querySelectorAll(".modal-backdrop.open");
+  if (openModals.length) {
+    openModals.forEach((m) => m.classList.remove("open"));
+  }
+
+  const targetView = e.state?.loView || "list";
+  const reportView = document.getElementById("prediction-report-view");
+  if (reportView && reportView.style.display !== "none" && targetView !== "report") {
+    closePredictionReportView({ fromPopState: true });
+  }
+  if (isMobileViewport()) {
+    if (targetView === "list") {
+      enterMobileListPane({ fromPopState: true });
+    } else if (targetView === "detail" || targetView === "report") {
+      state.mobilePane = "detail";
+      syncMobileBodyClass();
+      requestAnimationFrame(() => klineChart.resize());
+    }
+  }
+});
+
+window.addEventListener("resize", () => {
+  requestAnimationFrame(() => {
+    if (typeof klineChart !== "undefined" && klineChart.resize) klineChart.resize();
+  });
 });
 
 // Top-right Settings Icon -> Modal Popup
@@ -5296,11 +5702,14 @@ setInterval(async () => {
 
 (async function boot() {
   let savedSymbol = null;
+  let savedMobilePane = null;
   try {
     savedSymbol = sessionStorage.getItem("reload_symbol");
     const savedPeriod = sessionStorage.getItem("reload_period");
+    savedMobilePane = sessionStorage.getItem("reload_mobile_pane");
     sessionStorage.removeItem("reload_symbol");
     sessionStorage.removeItem("reload_period");
+    sessionStorage.removeItem("reload_mobile_pane");
     if (savedPeriod) {
       state.chartPeriod = savedPeriod;
       document.querySelectorAll("#kline-period-tabs .seg-btn").forEach((b) =>
@@ -5310,6 +5719,17 @@ setInterval(async () => {
     if (savedSymbol) state.selectedSymbol = savedSymbol;
   } catch (_) {}
 
+  if (isMobileViewport()) {
+    state.mobilePane = savedMobilePane === "detail" ? "detail" : "list";
+    syncMobileBodyClass();
+    try {
+      window.history.replaceState({ loView: state.mobilePane, symbol: state.selectedSymbol }, "");
+    } catch (_) {}
+  }
+
   await loadSettings();
   await Promise.all([loadIndices(), loadUsageSummary(), loadWatchlist(!!savedSymbol)]);
+  if (isMobileViewport() && state.mobilePane === "detail") {
+    requestAnimationFrame(() => klineChart.resize());
+  }
 })();
