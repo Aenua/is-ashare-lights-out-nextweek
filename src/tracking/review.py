@@ -11,48 +11,60 @@ from typing import Any
 
 from src.data.kline import compute_window_performance_from_bars, fetch_tx_kline_async
 from src.data.market_intel import fetch_stock_announcements, fetch_stock_news
-from src.db import Database, now_iso
+from src.db import Database, expire_stale_memories_in_conn, now_iso
 from src.debate.engine import get_prediction_detail
 from src.llm.clients import GeminiClient, build_clients_from_settings, extract_json_object
 
 CN_TZ = timezone(timedelta(hours=8))
 
-WEEKLY_REVIEW_SYSTEM = """你是【A股量化投研复盘教练】。
-本自然周交易已经结束，你将拿到完整的**开卷实盘档案**：
-1. 本周初（v1）及周中历次更新（v2/v3…）的决策轨迹、多空一二轮论点与周中快检记录；
-2. 本周真实的逐日 OHLCV 走势、对标市场指数同期涨跌幅与**超额收益 Alpha**；
-3. 机器确定性核算的：**个股 ATR 自适应方向/区间命中结果**（含 v1 初判 vs 终审版各自窗口对照）、**周内路径与止损/压力位触发核验（path_audit）**；
-4. 系统自动补抓的**本周内新增公告、个股资讯与联网催化事实（intraweek_facts）**。
-
-请你做一次严守实证逻辑、不事后编故事的周末全轨迹复盘：
-- **Alpha 与 Beta 剥离归因**：结合对标指数涨跌幅与 `intraweek_facts` 中的周内真实公告/催化，区分本周涨跌究竟来自「大盘/板块系统性 Beta」、「周内突发新事件」，还是「周初多空预判的个股基本面/筹码逻辑兑现」；严禁无视周内新事件去强套周初旧论点！
-- **实盘路径与预案可交易性核验**：重点结合 `path_audit` 检查周内高低点触发顺序——是否存在「周五收盘虽看对，但周中先跌破支撑位把持仓洗盘打止损」或「冲高触及压力位提供有效兑现窗口」的情况；
-- **周中改判净增益评估**：若存在多版更新（v1→v2…），对照 `v1` 与终局版的各自窗口命中结果，诚实评判周中重推是「关键拐点及时纠偏」还是「被日内洗盘噪音带偏」；
-- **防过拟合经验提炼（0~2 条，宁缺毋滥！）**：
-  - 严禁把单周偶然的日历巧合（如“周三冲高回落所以以后周三都要卖”）总结成规律！
-  - 若本周走势仅属常规随机波动或大盘普涨普跌、无新的结构性认知盲区，`lessons` **允许且应该输出空数组 `[]`**！
-  - 若确有高价值教训，必须写成带明确前置触发条件的因果纪律（如：`当【量能/筹码/事件前置条件】出现时，需警惕/采取【应对】`），并诚实标注 `confidence_tier`：
-    - `"STRUCTURAL"`：明确的数据/机制盲区（如漏看解禁/转债/财报口径/板块虹吸）或高确定性风控铁律（默认激活注入后续推演）；
-    - `"OBSERVATION"`：仅基于本周单次样本的股性观察（存入记忆库待观察，默认不自动激活，避免近因偏差）。
-
-严格输出 JSON 对象：
+WEEKLY_REVIEW_SCHEMA_BLOCK = """严格输出 JSON 对象：
 {
   "bull_score": 0到100整数,
   "bear_score": 0到100整数,
   "judge_score": 0到100整数,
   "review_markdown": "结构化中文复盘报告（Markdown，含：### 一、实盘与超额 Alpha 对照；### 二、周内路径与预案执行核验；### 三、多空论据与周中改判点评；### 四、核心驱动归因与改进）",
+  "memory_audits": [
+    {
+      "id": 传入的existing_active_memories中的整数id(无旧记忆时返回空数组[]),
+      "verdict": "VALIDATED | FALSIFIED | EXPIRED | IRRELEVANT",
+      "reason": "25字内客观审计依据（如：本周再次验证止损需留足1.2倍ATR / 减持窗口已结束归档 / 本周实盘证伪该假设）"
+    }
+  ],
   "lessons": [
     {
-      "lesson": "带明确前置触发条件的可执行纪律（40~85字）",
+      "lesson": "无方向性的盲区核查项或风控带宽校准（40~85字，严禁写某条件下必涨/必跌/必卖结论，须写成：核查项：推演该股时须交叉核对【具体指标/传导机制】，并在【支撑/仓位】上留足缓冲）",
       "category": "情绪周期 | 资金筹码 | 财报事件 | 板块联动 | 风险控制",
       "scope": "STOCK 或 GLOBAL（仅当对全市场通用时写 GLOBAL，否则写 STOCK）",
-      "confidence_tier": "STRUCTURAL 或 OBSERVATION"
+      "confidence_tier": "STRUCTURAL 或 OBSERVATION",
+      "regime_tag": "通用 | 缩量震荡期 | 放量趋势期 | 财报窗口期 | 事件催化期",
+      "ttl_days": 30或60(事件/财报窗口期写30，中长期机制核查写60)
     }
   ]
 }"""
 
+WEEKLY_REVIEW_SYSTEM = f"""你是【A股量化投研复盘教练】。
+本自然周交易已经结束，你将拿到完整的**开卷实盘档案**：
+1. 本周初（v1）及周中历次更新（v2/v3…）的决策轨迹、多空一二轮论点与周中快检记录；
+2. 本周真实的逐日 OHLCV 走势、对标市场指数同期涨跌幅与**超额收益 Alpha**；
+3. 机器确定性核算的：**个股 ATR 自适应方向/区间命中结果**（含 v1 初判 vs 终审版各自窗口对照）、**周内路径与止损/压力位触发核验（path_audit）**；
+4. 系统自动补抓的**本周内新增公告、个股资讯与联网催化事实（intraweek_facts）**；
+5. 当前处于激活状态的**历史盲区核查清单（existing_active_memories）**。
+
+请你做一次严守实证逻辑、不事后编故事的周末全轨迹复盘：
+- **Alpha 与 Beta 剥离归因**：结合对标指数涨跌幅与 `intraweek_facts` 中的周内真实公告/催化，区分本周涨跌究竟来自「大盘/板块系统性 Beta」、「周内突发新事件」，还是「周初多空预判的个股基本面/筹码逻辑兑现」；严禁无视周内新事件去强套周初旧论点！
+- **实盘路径与预案可交易性核验**：重点结合 `path_audit` 检查周内高低点触发顺序——是否存在「周五收盘虽看对，但周中先跌破支撑位把持仓洗盘打止损」或「冲高触及压力位提供有效兑现窗口」的情况；
+- **旧记忆反向证伪淘汰审计（`memory_audits`）**：逐条核查 `existing_active_memories` 在本周实盘中的表现——若本周实盘再次证明该核查项有效则标 `VALIDATED`（系统自动续期）；若本周实盘直接证伪了该经验标 `FALSIFIED`、或该事件/财报窗口已过不再适用标 `EXPIRED`（系统将自动淘汰停用！）；若本周未涉及该场景标 `IRRELEVANT`；
+- **去方向结论化的盲区核查项提炼（`lessons`：0~2 条，宁缺毋滥！）**：
+  - 严禁把单周偶然走势或日历巧合（如“周三冲高回落”“遇某均线必跌/必涨”）写成方向性结论，防止后续推演产生回音室偏见！
+  - 沉淀内容只允许写成**无方向性的《防漏查指标清单 / 止损带宽校准》**（将仅提供给裁判终审做防漏查核对，不进入首轮多空事实池）；若本周无新的结构性认知盲区，`lessons` **必须输出空数组 `[]`**！
+
+{WEEKLY_REVIEW_SCHEMA_BLOCK}"""
+
 _CALENDAR_SUPERSTITION_RE = re.compile(
     r"每逢?周[一二三四五]|逢周[一二三四五]必|周[一二三四五]固定|周[一二三四五]律例|周[一二三四五]必(?:跌|涨|卖|买)"
+)
+_DIRECTIONAL_DOGMA_RE = re.compile(
+    r"必涨|必跌|必定(?:上涨|下跌|回落|大涨|破位)|无脑(?:买|卖|追)|果断满仓|100%(?:上涨|下跌)"
 )
 
 
@@ -65,21 +77,7 @@ def build_weekly_review_system_prompt(prompt_overrides: dict[str, str] | None = 
     return f"""【角色：A股量化投研复盘教练】
 {custom}
 
-严格输出 JSON 对象：
-{{
-  "bull_score": 0到100整数,
-  "bear_score": 0到100整数,
-  "judge_score": 0到100整数,
-  "review_markdown": "结构化中文复盘报告（Markdown，含：### 一、实盘与超额 Alpha 对照；### 二、周内路径与预案执行核验；### 三、多空论据与周中改判点评；### 四、核心驱动归因与改进）",
-  "lessons": [
-    {{
-      "lesson": "带明确前置触发条件的可执行纪律（40~85字）",
-      "category": "情绪周期 | 资金筹码 | 财报事件 | 板块联动 | 风险控制",
-      "scope": "STOCK 或 GLOBAL（仅当对全市场通用时写 GLOBAL，否则写 STOCK）",
-      "confidence_tier": "STRUCTURAL 或 OBSERVATION"
-    }}
-  ]
-}}"""
+{WEEKLY_REVIEW_SCHEMA_BLOCK}"""
 
 
 def resolve_benchmark_for_symbol(symbol: str) -> tuple[str, str]:
@@ -574,10 +572,21 @@ def ensure_natural_week_closed(week_end_date: str | None, now_dt: datetime | Non
         )
 
 
-def _normalize_and_filter_lessons(raw_lessons: Any) -> list[dict[str, Any]]:
-    """Sanitize LLM lessons, cap at 2 high-signal items, and quarantine calendar superstitions as OBSERVATION."""
+def _compute_ttl_expiry_date(ref_date_str: str | None, ttl_days: int) -> str:
+    base_str = (ref_date_str or datetime.now(CN_TZ).strftime("%Y-%m-%d"))[:10]
+    try:
+        base_d = date.fromisoformat(base_str)
+    except ValueError:
+        base_d = datetime.now(CN_TZ).date()
+    clamped = max(14, min(120, int(ttl_days or 60)))
+    return (base_d + timedelta(days=clamped)).isoformat()
+
+
+def _normalize_and_filter_lessons(raw_lessons: Any, ref_date_str: str | None = None) -> list[dict[str, Any]]:
+    """Sanitize LLM checklist items, cap at 2, compute TTL expiry, and quarantine directional/calendar dogma."""
     if not isinstance(raw_lessons, list):
         return []
+    valid_regimes = {"通用", "缩量震荡期", "放量趋势期", "财报窗口期", "事件催化期"}
     curated: list[dict[str, Any]] = []
     seen_norms: set[str] = set()
     for item in raw_lessons:
@@ -595,9 +604,18 @@ def _normalize_and_filter_lessons(raw_lessons: Any) -> list[dict[str, Any]]:
         category = str(item.get("category") or "GENERAL").strip() or "GENERAL"
         tier_raw = str(item.get("confidence_tier") or "STRUCTURAL").strip().upper()
         tier = "OBSERVATION" if tier_raw == "OBSERVATION" else "STRUCTURAL"
+        regime = str(item.get("regime_tag") or "通用").strip()
+        if regime not in valid_regimes:
+            regime = "通用"
 
-        # Auto-quarantine unconditioned weekday superstitions (e.g. "每周三必卖") so single-week noise isn't auto-injected
-        if _CALENDAR_SUPERSTITION_RE.search(txt):
+        default_ttl = 30 if regime in {"财报窗口期", "事件催化期"} else 60
+        try:
+            ttl_days = int(item.get("ttl_days") or default_ttl)
+        except (TypeError, ValueError):
+            ttl_days = default_ttl
+
+        # Auto-quarantine unconditioned weekday superstitions or directional dogma so single-week noise isn't auto-injected
+        if _CALENDAR_SUPERSTITION_RE.search(txt) or _DIRECTIONAL_DOGMA_RE.search(txt):
             tier = "OBSERVATION"
 
         curated.append(
@@ -606,6 +624,9 @@ def _normalize_and_filter_lessons(raw_lessons: Any) -> list[dict[str, Any]]:
                 "category": category,
                 "scope": scope,
                 "confidence_tier": tier,
+                "regime_tag": regime,
+                "ttl_days": max(14, min(120, ttl_days)),
+                "expires_at": _compute_ttl_expiry_date(ref_date_str, ttl_days),
             }
         )
         if len(curated) >= 2:
@@ -839,6 +860,42 @@ async def run_weekly_review(
             }
         )
 
+    # Load pre-existing active memories (excluding ones created by an earlier review of THIS same week)
+    # so the review coach can falsify/retire bad priors or validate & extend enduring checklist rules!
+    ref_day_for_ttl = (week_end_date or (now_dt.strftime("%Y-%m-%d") if now_dt else now_iso()[:10]))[:10]
+    with db.connect() as conn:
+        expire_stale_memories_in_conn(conn, today_str=ref_day_for_ttl)
+        ph_dos = ",".join("?" for _ in dossier_ids)
+        same_week_rv_ids = [
+            int(r["id"])
+            for r in conn.execute(
+                f"SELECT id FROM weekly_reviews WHERE prediction_id IN ({ph_dos})", dossier_ids
+            ).fetchall()
+        ]
+        existing_mem_rows = conn.execute(
+            """
+            SELECT id, symbol, source_review_id, category, regime_tag, lesson,
+                   validated_count, contradicted_count, expires_at, created_at
+            FROM stock_memories
+            WHERE active = 1 AND (symbol = ? OR symbol IS NULL)
+            ORDER BY validated_count DESC, id DESC LIMIT 10
+            """,
+            (code,),
+        ).fetchall()
+    existing_active_memories = [
+        {
+            "id": int(m["id"]),
+            "scope": "STOCK" if m["symbol"] else "GLOBAL",
+            "category": m["category"],
+            "regime_tag": m["regime_tag"] or "通用",
+            "lesson": m["lesson"],
+            "validated_count": int(m["validated_count"] or 0),
+            "created_at": str(m["created_at"] or "")[:10],
+        }
+        for m in existing_mem_rows
+        if int(m["source_review_id"] or 0) not in same_week_rv_ids
+    ]
+
     review_prompt = json.dumps(
         {
             "stock": f"{name}({code})",
@@ -855,6 +912,7 @@ async def run_weekly_review(
             "path_audit": week_path_audit,
             "revision_value_add": revision_outcome,
             "intraweek_facts": intraweek_facts,
+            "existing_active_memories": existing_active_memories,
             "version_trajectory": trajectory,
             "v1_initial_anchor": {
                 "version": v1_pred["version"],
@@ -910,8 +968,38 @@ async def run_weekly_review(
     bear_score = float(parsed.get("bear_score") or 50)
     judge_score = float(parsed.get("judge_score") or (75 if direction_hit else 40))
     review_md = str(parsed.get("review_markdown") or "")
-    lessons = _normalize_and_filter_lessons(parsed.get("lessons"))
+    lessons = _normalize_and_filter_lessons(parsed.get("lessons"), ref_date_str=ref_day_for_ttl)
     ts = now_iso()
+    wk_short = str(final_pred.get("iso_week") or v1_pred.get("iso_week") or v1_pred["week_label"])[:8]
+
+    existing_mem_by_id = {m["id"]: m for m in existing_active_memories}
+    raw_audits = parsed.get("memory_audits") if isinstance(parsed.get("memory_audits"), list) else []
+    applied_memory_audits: list[dict[str, Any]] = []
+    seen_audit_ids: set[int] = set()
+    for aud in raw_audits:
+        if not isinstance(aud, dict):
+            continue
+        try:
+            mid = int(aud.get("id"))
+        except (TypeError, ValueError):
+            continue
+        if mid not in existing_mem_by_id or mid in seen_audit_ids:
+            continue
+        verdict = str(aud.get("verdict") or "IRRELEVANT").strip().upper()
+        if verdict not in {"VALIDATED", "FALSIFIED", "EXPIRED", "IRRELEVANT"}:
+            verdict = "IRRELEVANT"
+        reason = str(aud.get("reason") or "").strip()[:80]
+        seen_audit_ids.add(mid)
+        applied_memory_audits.append(
+            {
+                "id": mid,
+                "lesson": existing_mem_by_id[mid]["lesson"],
+                "category": existing_mem_by_id[mid]["category"],
+                "scope": existing_mem_by_id[mid]["scope"],
+                "verdict": verdict,
+                "reason": reason,
+            }
+        )
 
     per_version_eval_list = []
     for vk in full_versions:
@@ -955,11 +1043,54 @@ async def run_weekly_review(
         "final_version": final_pred.get("version"),
         "final_window_actual_pct": final_eval["window_actual_pct"],
         "per_version_eval": per_version_eval_list,
+        "memory_audits": applied_memory_audits,
         "daily_tape": daily_tape,
         "intraweek_facts": intraweek_facts,
     }
 
     with db.connect() as conn:
+        # Apply closed-loop falsification / re-validation updates to pre-existing memories!
+        extended_expiry = _compute_ttl_expiry_date(ref_day_for_ttl, 60)
+        for aud in applied_memory_audits:
+            mid = aud["id"]
+            v_code = aud["verdict"]
+            r_txt = aud["reason"]
+            if v_code == "VALIDATED":
+                note = f"{wk_short} 实盘再验证有效" + (f"：{r_txt}" if r_txt else "")
+                conn.execute(
+                    """
+                    UPDATE stock_memories
+                    SET validated_count = validated_count + 1,
+                        expires_at = ?,
+                        status_note = ?
+                    WHERE id = ?
+                    """,
+                    (extended_expiry, note, mid),
+                )
+            elif v_code in {"FALSIFIED", "EXPIRED"}:
+                row_m = conn.execute(
+                    "SELECT symbol, validated_count, contradicted_count FROM stock_memories WHERE id = ?",
+                    (mid,),
+                ).fetchone()
+                if row_m:
+                    new_contra = int(row_m["contradicted_count"] or 0) + 1
+                    is_global = row_m["symbol"] is None
+                    # Stock-specific falsified/expired rules retire immediately; global rules retire once contradictions exceed validations
+                    should_retire = (not is_global) or (
+                        v_code == "FALSIFIED" and new_contra > int(row_m["validated_count"] or 0)
+                    )
+                    tag_lbl = "证伪淘汰" if v_code == "FALSIFIED" else "时效期满归档"
+                    note = f"{wk_short} 复盘{tag_lbl}" + (f"：{r_txt}" if r_txt else "")
+                    conn.execute(
+                        """
+                        UPDATE stock_memories
+                        SET contradicted_count = ?,
+                            active = ?,
+                            status_note = ?
+                        WHERE id = ?
+                        """,
+                        (new_contra, 0 if should_retire else 1, note, mid),
+                    )
         # Enforce 1 unified review per natural-week dossier (replace any previous review in this version chain)
         ph = ",".join("?" for _ in dossier_ids)
         old_rv_rows = conn.execute(
@@ -1016,20 +1147,42 @@ async def run_weekly_review(
             is_active = 1 if tier == "STRUCTURAL" else 0
             norm_new = re.sub(r"[\s\W_]+", "", item["lesson"].lower())[:24]
 
-            # Deduplicate near-identical existing lessons for the same stock/scope
+            # Deduplicate near-identical existing lessons for the same stock/scope:
+            # if an active identical checklist rule already exists, bump its validation & extend TTL instead of duplicating!
             existing_rows = conn.execute(
-                "SELECT id, lesson FROM stock_memories WHERE COALESCE(symbol, '') = COALESCE(?, '') AND category = ?",
+                "SELECT id, lesson, active, validated_count FROM stock_memories WHERE COALESCE(symbol, '') = COALESCE(?, '') AND category = ?",
                 (mem_symbol, item["category"]),
             ).fetchall()
+            merged_into_existing = False
             for ex in existing_rows:
                 norm_ex = re.sub(r"[\s\W_]+", "", str(ex["lesson"] or "").lower())[:24]
                 if norm_ex and norm_ex == norm_new:
-                    conn.execute("UPDATE stock_memories SET active = 0 WHERE id = ?", (ex["id"],))
+                    if int(ex["active"] or 0) == 1 and is_active == 1:
+                        conn.execute(
+                            """
+                            UPDATE stock_memories
+                            SET validated_count = validated_count + 1,
+                                expires_at = ?,
+                                status_note = ?
+                            WHERE id = ?
+                            """,
+                            (item["expires_at"], f"{wk_short} 同类核查项再次复现验证", ex["id"]),
+                        )
+                        merged_into_existing = True
+                        break
+                    else:
+                        conn.execute("UPDATE stock_memories SET active = 0 WHERE id = ?", (ex["id"],))
+
+            if merged_into_existing:
+                continue
 
             conn.execute(
                 """
-                INSERT INTO stock_memories (symbol, source_review_id, lesson, category, confidence_tier, active, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO stock_memories (
+                    symbol, source_review_id, lesson, category, confidence_tier,
+                    regime_tag, expires_at, status_note, active, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     mem_symbol,
@@ -1037,20 +1190,26 @@ async def run_weekly_review(
                     item["lesson"],
                     item["category"],
                     tier,
+                    item["regime_tag"],
+                    item["expires_at"],
+                    "" if is_active else "单周样本观察，默认休眠待多次验证后手动启用",
                     is_active,
                     ts,
                 ),
             )
 
-        # Rolling active memory cap per stock (keep max 6 active stock-specific structural lessons to prevent prompt bloat)
+        # Rolling active memory cap per stock (keep max 6 active stock-specific checklist items, preferring multi-validated rules)
         active_stock_mems = conn.execute(
-            "SELECT id FROM stock_memories WHERE symbol = ? AND active = 1 ORDER BY id DESC",
+            "SELECT id FROM stock_memories WHERE symbol = ? AND active = 1 ORDER BY validated_count DESC, id DESC",
             (code,),
         ).fetchall()
         if len(active_stock_mems) > 6:
             stale_ids = [int(r["id"]) for r in active_stock_mems[6:]]
             st_ph = ",".join("?" for _ in stale_ids)
-            conn.execute(f"UPDATE stock_memories SET active = 0 WHERE id IN ({st_ph})", stale_ids)
+            conn.execute(
+                f"UPDATE stock_memories SET active = 0, status_note = '超出单股6条激活上限，自动滚动归档' WHERE id IN ({st_ph})",
+                stale_ids,
+            )
 
     return {
         "id": review_id,
@@ -1080,8 +1239,9 @@ async def run_weekly_review(
     }
 
 
-def get_review_scoreboard(db: Database, symbol: str | None = None) -> dict[str, Any]:
+def get_review_scoreboard(db: Database, symbol: str | None = None, today_str: str | None = None) -> dict[str, Any]:
     with db.connect() as conn:
+        expire_stale_memories_in_conn(conn, today_str=today_str)
         if symbol:
             reviews = conn.execute(
                 """
@@ -1101,7 +1261,7 @@ def get_review_scoreboard(db: Database, symbol: str | None = None) -> dict[str, 
                 FROM stock_memories m
                 LEFT JOIN watchlist w ON w.symbol = m.symbol
                 WHERE m.symbol = ? OR m.symbol IS NULL
-                ORDER BY m.active DESC, m.id DESC LIMIT 60
+                ORDER BY m.active DESC, m.validated_count DESC, m.id DESC LIMIT 60
                 """,
                 (symbol,),
             ).fetchall()
@@ -1121,7 +1281,7 @@ def get_review_scoreboard(db: Database, symbol: str | None = None) -> dict[str, 
                 SELECT m.*, w.name AS stock_name
                 FROM stock_memories m
                 LEFT JOIN watchlist w ON w.symbol = m.symbol
-                ORDER BY m.active DESC, m.id DESC LIMIT 60
+                ORDER BY m.active DESC, m.validated_count DESC, m.id DESC LIMIT 60
                 """
             ).fetchall()
 

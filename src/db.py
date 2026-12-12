@@ -119,6 +119,11 @@ CREATE TABLE IF NOT EXISTS stock_memories (
     lesson TEXT NOT NULL,
     category TEXT NOT NULL DEFAULT 'GENERAL',
     confidence_tier TEXT NOT NULL DEFAULT 'STRUCTURAL',
+    regime_tag TEXT NOT NULL DEFAULT '通用',
+    validated_count INTEGER NOT NULL DEFAULT 0,
+    contradicted_count INTEGER NOT NULL DEFAULT 0,
+    expires_at TEXT NOT NULL DEFAULT '',
+    status_note TEXT NOT NULL DEFAULT '',
     active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL
 );
@@ -158,6 +163,41 @@ CREATE INDEX IF NOT EXISTS idx_debate_runs_symbol_id ON debate_runs(symbol, id D
 
 def now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
+
+
+def expire_stale_memories_in_conn(conn: sqlite3.Connection, today_str: str | None = None) -> int:
+    """Auto-archive active memories whose TTL (`expires_at`) has elapsed or are >60d old without re-validation."""
+    from datetime import timedelta
+
+    ref_day = (today_str or datetime.now().strftime("%Y-%m-%d"))[:10]
+    try:
+        cutoff_60d = (datetime.strptime(ref_day, "%Y-%m-%d") - timedelta(days=60)).strftime("%Y-%m-%d")
+    except ValueError:
+        cutoff_60d = ""
+
+    cur1 = conn.execute(
+        """
+        UPDATE stock_memories
+        SET active = 0,
+            status_note = '超过时效半衰期未获复盘再验证，已自动休眠归档'
+        WHERE active = 1 AND expires_at != '' AND SUBSTR(expires_at, 1, 10) < ?
+        """,
+        (ref_day,),
+    )
+    changed = int(cur1.rowcount or 0)
+    if cutoff_60d:
+        cur2 = conn.execute(
+            """
+            UPDATE stock_memories
+            SET active = 0,
+                status_note = '创建满60日未获复盘再验证，已自动休眠归档'
+            WHERE active = 1 AND expires_at = '' AND validated_count = 0
+              AND symbol IS NOT NULL AND SUBSTR(created_at, 1, 10) < ?
+            """,
+            (cutoff_60d,),
+        )
+        changed += int(cur2.rowcount or 0)
+    return changed
 
 
 class Database:
@@ -216,10 +256,17 @@ class Database:
                     conn.execute(f"ALTER TABLE weekly_reviews ADD COLUMN {col_name} {col_def}")
 
             mem_cols = {row["name"] for row in conn.execute("PRAGMA table_info(stock_memories)").fetchall()}
-            if "confidence_tier" not in mem_cols:
-                conn.execute(
-                    "ALTER TABLE stock_memories ADD COLUMN confidence_tier TEXT NOT NULL DEFAULT 'STRUCTURAL'"
-                )
+            mem_additions = [
+                ("confidence_tier", "TEXT NOT NULL DEFAULT 'STRUCTURAL'"),
+                ("regime_tag", "TEXT NOT NULL DEFAULT '通用'"),
+                ("validated_count", "INTEGER NOT NULL DEFAULT 0"),
+                ("contradicted_count", "INTEGER NOT NULL DEFAULT 0"),
+                ("expires_at", "TEXT NOT NULL DEFAULT ''"),
+                ("status_note", "TEXT NOT NULL DEFAULT ''"),
+            ]
+            for col_name, col_def in mem_additions:
+                if col_name not in mem_cols:
+                    conn.execute(f"ALTER TABLE stock_memories ADD COLUMN {col_name} {col_def}")
 
     def _migrate_watchlist_sort_order(self) -> None:
         """Add persistent sort_order column to existing watchlist tables, preserving current display order."""

@@ -2292,3 +2292,169 @@ def test_prompts_workbench_api_runtime_override_and_per_version_review_eval(tmp_
     r_reset_all = client.post("/api/prompts/reset", json={})
     assert r_reset_all.status_code == 200
     assert r_reset_all.json()["customized_count"] == 0
+
+
+def test_scientific_memory_loop_checklist_isolation_falsification_and_ttl_decay(
+    tmp_path: Path,
+) -> None:
+    import json as _json
+    from fastapi.testclient import TestClient
+    from src.app.server import create_app
+    from src.debate.prompts import (
+        build_bear_r1_prompts,
+        build_bull_r1_prompts,
+        build_judge_r1_prompts,
+        build_judge_r2_verdict_prompts,
+    )
+
+    db_file = tmp_path / "mem_lifecycle.db"
+    db = Database(db_path=db_file)
+    with db.connect() as conn:
+        conn.execute(
+            "INSERT INTO watchlist (symbol, name, market, created_at, updated_at) VALUES ('601975', '招商南油', 'sh', '2026-12-01', '2026-12-01')"
+        )
+        # Seed 3 pre-existing active memories:
+        # M1: valid structural checklist item (will be VALIDATED)
+        c1 = conn.execute(
+            """
+            INSERT INTO stock_memories (symbol, source_review_id, lesson, category, confidence_tier, regime_tag, expires_at, active, created_at)
+            VALUES ('601975', 901, '核查项：标定支撑止损位时须预留至少1.2倍日ATR缓冲防日内洗盘', '风险控制', 'STRUCTURAL', '缩量震荡期', '2026-12-20', 1, '2026-11-20T18:00:00')
+            """
+        )
+        m1_id = int(c1.lastrowid)
+        # M2: outdated hypothesis (will be FALSIFIED -> auto-retired!)
+        c2 = conn.execute(
+            """
+            INSERT INTO stock_memories (symbol, source_review_id, lesson, category, confidence_tier, regime_tag, expires_at, active, created_at)
+            VALUES ('601975', 902, '旧假设：上方3.55元减持窗口压制无法突破', '资金筹码', 'STRUCTURAL', '事件催化期', '2026-12-25', 1, '2026-11-25T18:00:00')
+            """
+        )
+        m2_id = int(c2.lastrowid)
+        # M3: already past TTL expiry date -> must auto-expire before review!
+        c3 = conn.execute(
+            """
+            INSERT INTO stock_memories (symbol, source_review_id, lesson, category, confidence_tier, regime_tag, expires_at, active, created_at)
+            VALUES ('601975', 903, '三季报前瞻窗口旧观察', '财报事件', 'STRUCTURAL', '财报窗口期', '2026-11-15', 1, '2026-10-15T18:00:00')
+            """
+        )
+        m3_id = int(c3.lastrowid)
+
+        cur_p = conn.execute(
+            """
+            INSERT INTO predictions (
+                symbol, week_label, version, parent_id, status,
+                lights_rating, expected_direction, expected_low_pct, expected_high_pct,
+                confidence, support_price, resistance_price,
+                data_packet_json, bull_r1_json, bear_r1_json, judge_r1_json,
+                bull_r2_json, bear_r2_json, judge_r2_json,
+                position_advice_json, invalidation_triggers_json, token_usage_json, created_at
+            ) VALUES ('601975', '2026-W50 (12/07-12/11)', 1, NULL, 'DONE', '小口吃肉', 'UP', -1.0, 4.0, 72, 3.42, 3.68, '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '[]', '{}', '2026-12-06T20:00:00')
+            """
+        )
+        pred_id = int(cur_p.lastrowid)
+
+    # 1) Epistemic isolation: checklist items NEVER enter Bull/Bear R1 prompts, ONLY Judge R1 & Judge R2!
+    pkt = _mock_packet()
+    pkt["review_checklist"] = [
+        {
+            "id": m1_id,
+            "symbol": "601975",
+            "category": "风险控制",
+            "regime_tag": "缩量震荡期",
+            "validated_count": 2,
+            "lesson": "核查项：标定支撑止损位时须预留至少1.2倍日ATR缓冲防日内洗盘",
+        }
+    ]
+    b_sys, b_usr = build_bull_r1_prompts(pkt, {}, "2026-W50")
+    r_sys, r_usr = build_bear_r1_prompts(pkt, {}, "2026-W50")
+    assert "1.2倍日ATR缓冲" not in b_sys and "1.2倍日ATR缓冲" not in b_usr
+    assert "1.2倍日ATR缓冲" not in r_sys and "1.2倍日ATR缓冲" not in r_usr
+
+    j1_sys, j1_usr = build_judge_r1_prompts(pkt, {}, {}, {}, "2026-W50")
+    j2_sys, j2_usr = build_judge_r2_verdict_prompts(pkt, {}, {}, {}, {}, {}, {}, "2026-W50")
+    assert "1.2倍日ATR缓冲" not in j1_sys  # Shared prefix cache stays clean!
+    assert "历史复盘盲区与风控带宽核查清单" in j1_usr and "实盘已验证2次" in j1_usr
+    assert "历史复盘盲区与风控带宽核查清单" in j2_usr
+
+    # 2) Closed-loop review: M3 auto-expires by TTL; M1 gets VALIDATED (+60d & count=1); M2 gets FALSIFIED (auto-retired!);
+    #    directional dogma in new lessons gets quarantined as OBSERVATION (active=0)
+    class FalsifyingCoachGemini(MockGemini):
+        async def generate(self, system_prompt: str, user_prompt: str, **kwargs: Any) -> LLMResponse:
+            self.all_prompts.append((system_prompt, user_prompt))
+            sent = _json.loads(user_prompt)
+            # M3 was already expired before prompt construction, so only M1 & M2 are audited
+            active_ids_sent = [m["id"] for m in sent["existing_active_memories"]]
+            assert m1_id in active_ids_sent and m2_id in active_ids_sent and m3_id not in active_ids_sent
+            payload = {
+                "bull_score": 82,
+                "bear_score": 70,
+                "judge_score": 85,
+                "review_markdown": "### 一、实盘对照\n放量突破3.55元，旧减持压制假设已证伪。",
+                "memory_audits": [
+                    {"id": m1_id, "verdict": "VALIDATED", "reason": "本周回踩3.43未破1.2倍ATR止损带"},
+                    {"id": m2_id, "verdict": "FALSIFIED", "reason": "减持届满且放量站稳3.60元"},
+                ],
+                "lessons": [
+                    {
+                        "lesson": "一旦突破5日均线必涨，果断满仓买入",
+                        "category": "情绪周期",
+                        "scope": "STOCK",
+                        "confidence_tier": "STRUCTURAL",  # Dogma -> must be auto-demoted to OBSERVATION (inactive)!
+                        "regime_tag": "放量趋势期",
+                        "ttl_days": 60,
+                    },
+                    {
+                        "lesson": "核查项：推演航运股时须同步核对远东MR日租金周环比与板块超大单流向是否背离",
+                        "category": "板块联动",
+                        "scope": "STOCK",
+                        "confidence_tier": "STRUCTURAL",
+                        "regime_tag": "通用",
+                        "ttl_days": 60,
+                    },
+                ],
+            }
+            return LLMResponse(text=_json.dumps(payload, ensure_ascii=False), provider="gemini", model="gemini-4-carbon")
+
+    rv = asyncio.run(
+        run_weekly_review(
+            db=db,
+            prediction_id=pred_id,
+            actual_override={
+                "actual_open": 3.45,
+                "actual_close": 3.62,
+                "actual_high": 3.65,
+                "actual_low": 3.43,
+                "actual_pct": 3.13,
+            },
+            gemini_client=FalsifyingCoachGemini(),
+        )
+    )
+    assert len(rv["analytics"]["memory_audits"]) == 2
+
+    sb = get_review_scoreboard(db, symbol="601975", today_str="2026-12-12")
+    mem_map = {m["id"]: m for m in sb["memories"]}
+    assert mem_map[m1_id]["active"] == 1
+    assert mem_map[m1_id]["validated_count"] == 1
+    assert mem_map[m1_id]["expires_at"] > "2027-01-15"  # Extended +60d
+
+    assert mem_map[m2_id]["active"] == 0
+    assert mem_map[m2_id]["contradicted_count"] == 1
+    assert "证伪淘汰" in mem_map[m2_id]["status_note"]
+
+    assert mem_map[m3_id]["active"] == 0
+    assert "半衰期" in mem_map[m3_id]["status_note"]
+
+    dogma_mem = next(m for m in sb["memories"] if m["category"] == "情绪周期")
+    clean_mem = next(m for m in sb["memories"] if m["category"] == "板块联动")
+    assert dogma_mem["active"] == 0 and dogma_mem["confidence_tier"] == "OBSERVATION"
+    assert clean_mem["active"] == 1 and clean_mem["expires_at"] != ""
+
+    # 3) Manual re-enable via API renews TTL by 60 days so it won't immediately re-expire
+    app = create_app(db_path=db_file, enable_live_quotes=False)
+    client = TestClient(app)
+    r_tog = client.patch(f"/api/memories/{m3_id}", json={"active": True})
+    assert r_tog.status_code == 200
+    sb_after = get_review_scoreboard(db, symbol="601975", today_str="2026-12-12")
+    m3_after = next(m for m in sb_after["memories"] if m["id"] == m3_id)
+    assert m3_after["active"] == 1
+    assert m3_after["expires_at"] > "2027-01-15"

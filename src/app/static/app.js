@@ -1083,15 +1083,33 @@ function renderStockScoreboard(sb) {
   memArea.innerHTML = mems
     .map((m) => {
       const isObs = String(m.confidence_tier || "").toUpperCase() === "OBSERVATION";
-      const tierBadge = isObs
-        ? `<span class="tag-pill tag-neutral" title="单周样本观察，默认不自动注入推演，确认多次有效后可手动启用">待观察</span>`
-        : "";
+      const valCnt = Number(m.validated_count || 0);
+      const contraCnt = Number(m.contradicted_count || 0);
+      const regime = String(m.regime_tag || "").trim();
+      const note = String(m.status_note || "").trim();
+      const exp = String(m.expires_at || "").slice(0, 10);
+
+      const regimeBadge =
+        regime && regime !== "通用" ? `<span class="tag-pill tag-neutral">${esc(regime)}</span>` : "";
+      let lifeBadge = "";
+      if (!m.active && contraCnt > 0) {
+        lifeBadge = `<span class="tag-pill tag-neutral" title="${esc(note || "复盘实盘证伪，已自动淘汰停用")}">已证伪淘汰</span>`;
+      } else if (!m.active && /半衰期|60日|期满/.test(note)) {
+        lifeBadge = `<span class="tag-pill tag-neutral" title="${esc(note)}">超期休眠</span>`;
+      } else if (isObs && !m.active) {
+        lifeBadge = `<span class="tag-pill tag-neutral" title="${esc(note || "单周样本观察，默认不自动注入裁判核查清单")}">待观察</span>`;
+      } else if (valCnt > 0) {
+        lifeBadge = `<span class="tag-pill tag-neutral" title="${esc(note || `经后续复盘实盘再验证 ${valCnt} 次`)}">已验证${valCnt}次</span>`;
+      }
+      const rowTip = [note, m.active && exp ? `有效期至 ${exp}` : ""].filter(Boolean).join(" · ");
+
       return `
-      <div class="memory-row ${m.active ? "" : "inactive"}">
+      <div class="memory-row ${m.active ? "" : "inactive"}" ${rowTip ? `title="${esc(rowTip)}"` : ""}>
         <div>
-          <span class="tag-pill tag-neutral">${m.symbol ? "本股记忆" : "全局记忆"}</span>
+          <span class="tag-pill tag-neutral">${m.symbol ? "本股核查" : "全局核查"}</span>
           <span class="tag-pill tag-neutral">${esc(m.category)}</span>
-          ${tierBadge}
+          ${regimeBadge}
+          ${lifeBadge}
           <span style="margin-left:6px; font-size:13px;">${renderInlineMarkdown(m.lesson)}</span>
         </div>
         <div style="display:flex; gap:6px; flex-shrink:0;">
@@ -5802,19 +5820,25 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
     const normalizedLessons = rawLessons
       .map((ls) => {
         if (typeof ls === "string") {
-          return { text: ls.trim(), category: "反思记忆", scope: "STOCK", tier: "STRUCTURAL" };
+          return { text: ls.trim(), category: "风控核查", scope: "STOCK", tier: "STRUCTURAL", regime: "通用", ttl: 60 };
         }
         if (ls && typeof ls === "object") {
           return {
             text: String(ls.lesson || ls.text || "").trim(),
-            category: String(ls.category || "反思记忆").trim(),
+            category: String(ls.category || "风控核查").trim(),
             scope: String(ls.scope || "STOCK").trim().toUpperCase(),
             tier: String(ls.confidence_tier || "STRUCTURAL").trim().toUpperCase(),
+            regime: String(ls.regime_tag || "通用").trim(),
+            ttl: Number(ls.ttl_days || 60),
           };
         }
         return null;
       })
       .filter((item) => item && item.text);
+
+    const memoryAudits = (Array.isArray(an.memory_audits) ? an.memory_audits : []).filter(
+      (a) => a && a.verdict && a.verdict !== "IRRELEVANT"
+    );
 
     const dirHit = rev.direction_hit != null ? Boolean(Number(rev.direction_hit)) : null;
     const rngHit = rev.range_hit != null ? Boolean(Number(rev.range_hit)) : null;
@@ -6079,11 +6103,41 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
         </section>
 
         ${
-          normalizedLessons.length
-            ? `<section class="ed-mag-section" aria-label="长期反思记忆">
+          memoryAudits.length
+            ? `<section class="ed-mag-section" aria-label="旧记忆反向证伪审计">
                 <header class="ed-mag-head">
-                  <h4 class="ed-mag-title">长期反思记忆</h4>
-                  <span class="ed-mag-sub">${normalizedLessons.length} 条记录（仅结构性纪律默认激活注入）</span>
+                  <h4 class="ed-mag-title">历史记忆反向审计</h4>
+                  <span class="ed-mag-sub">对照本周实盘验证续期或淘汰失效先验</span>
+                </header>
+                <div class="ed-mag-list">
+                  ${memoryAudits
+                    .map((aud) => {
+                      const v = String(aud.verdict || "").toUpperCase();
+                      const vLabel = v === "VALIDATED" ? "验证有效 · 续期" : v === "FALSIFIED" ? "实盘证伪 · 淘汰" : "窗口期满 · 归档";
+                      const vTone = v === "VALIDATED" ? "bullish" : "bearish";
+                      return `
+                      <div class="ed-mag-row">
+                        <div class="ed-mag-side tone-${vTone}">
+                          <span class="ed-mag-label">${vLabel}</span>
+                          <span class="ed-mag-hint">${esc(aud.category || "历史核查")}</span>
+                        </div>
+                        <div class="ed-mag-body">
+                          <p class="ed-prose-p">${renderInlineMarkdown(aud.lesson || "")}${aud.reason ? ` <span style="color:#8a8a96;">（${esc(aud.reason)}）</span>` : ""}</p>
+                        </div>
+                      </div>`;
+                    })
+                    .join("")}
+                </div>
+              </section>`
+            : ""
+        }
+
+        ${
+          normalizedLessons.length
+            ? `<section class="ed-mag-section" aria-label="盲区核查清单">
+                <header class="ed-mag-head">
+                  <h4 class="ed-mag-title">新增盲区核查清单</h4>
+                  <span class="ed-mag-sub">仅注入裁判防漏查核对 · 不进入首轮多空事实池</span>
                 </header>
                 <div class="ed-mag-list">
                   ${normalizedLessons
@@ -6092,7 +6146,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
                       <div class="ed-mag-row">
                         <div class="ed-mag-side">
                           <span class="ed-mag-label">${esc(item.category)}</span>
-                          <span class="ed-mag-hint">${item.scope === "GLOBAL" ? "全局通用" : "本股专属"} · ${item.tier === "OBSERVATION" ? "待观察" : "已激活"}</span>
+                          <span class="ed-mag-hint">${item.scope === "GLOBAL" ? "全局" : "本股"}${item.regime && item.regime !== "通用" ? ` · ${esc(item.regime)}` : ""} · ${item.tier === "OBSERVATION" ? "待观察" : `${item.ttl}日有效`}</span>
                         </div>
                         <div class="ed-mag-body"><p class="ed-prose-p">${renderInlineMarkdown(item.text)}</p></div>
                       </div>`

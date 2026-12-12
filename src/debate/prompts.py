@@ -433,6 +433,38 @@ def build_bear_r1_prompts(
     return system, user
 
 
+def format_judge_checklist_block(packet: dict[str, Any]) -> str:
+    """Format non-directional historical blind-spot checklist exclusively for Judge R1/R2 (kept out of Bull/Bear R1!)."""
+    items = packet.get("review_checklist") or []
+    if not isinstance(items, list) or not items:
+        return ""
+    lines = [
+        "\n\n【历史复盘盲区与风控带宽核查清单（Checklist · 首轮多空不可见，严禁替代当期硬数据直接预设涨跌方向）】"
+    ]
+    for idx, m in enumerate(items, start=1):
+        if not isinstance(m, dict):
+            continue
+        txt = str(m.get("lesson") or "").strip()
+        if not txt:
+            continue
+        scope_lbl = "本股核查" if m.get("symbol") else "全局核查"
+        cat_lbl = str(m.get("category") or "风控核查").strip()
+        reg_lbl = str(m.get("regime_tag") or "通用").strip()
+        val_cnt = int(m.get("validated_count") or 0)
+        meta_parts = [scope_lbl, cat_lbl]
+        if reg_lbl and reg_lbl != "通用":
+            meta_parts.append(f"适用:{reg_lbl}")
+        if val_cnt > 0:
+            meta_parts.append(f"实盘已验证{val_cnt}次")
+        lines.append(f"- [核查#{idx} | {' · '.join(meta_parts)}] {txt}")
+    if len(lines) <= 1:
+        return ""
+    lines.append(
+        "使用纪律：以上清单仅用于检查多空双方是否遗漏了关键数据维度、以及在设定支撑/止损位时留足防洗盘缓冲；若当期量价/基本面与历史适用状态不符，一律以当期 45 源硬数据为准！"
+    )
+    return "\n".join(lines)
+
+
 def build_judge_r1_prompts(
     packet: dict[str, Any],
     fact_sheet: dict[str, Any],
@@ -448,6 +480,7 @@ def build_judge_r1_prompts(
     from src.prompts_registry import get_custom_instruction
 
     cit_block = f"\n\n{(citation_audit or {}).get('prompt_block', '')}" if (citation_audit or {}).get("prompt_block") else ""
+    checklist_block = format_judge_checklist_block(packet)
 
     system = build_shared_system_prompt(
         packet, fact_sheet, time_ctx=time_ctx, week_label=week_label, shared_prefix=shared_prefix
@@ -459,7 +492,7 @@ def build_judge_r1_prompts(
         role_block = f"""【当前角色与任务】你是【独立投研裁判（Judge）】，正在主持 {packet['name']}({packet['symbol']}) 走势辩论的【第1轮审理】（推演周期：{week_label}）。
 核心纪律（防止锚定偏差与误杀真数据）：
 - 本轮【严禁】提前给出最终涨跌结论或站队！你必须先凝练核心分歧并向多空双方抛出尖锐质证，看双方在第 2 轮正面交锋中的举证与回应后再落槌！
-- 你手里拥有与多空双方完全一致的【系统共享无损卷宗】（全量 `[Q/T/C/F/R/M/A/N/W/MEM#]` 及首轮外部检索 `[G#]`）以及下方 Python 环境层出具的《确定性证据对账单》。注意：Python 对账单仅核验编号存在性，你仍须对照卷宗原编号正文核查双方是否曲解数字、混淆除权前后口径或错配时间周期；质疑任何一方“数据有误”前必须先核对原编号，绝不可误杀真实一手数据！
+- 你手里拥有与多空双方完全一致的【系统共享无损卷宗】（全量 `[Q/T/C/F/R/M/A/N/W#]` 及首轮外部检索 `[G#]`）以及下方 Python 环境层出具的《确定性证据对账单》。注意：Python 对账单仅核验编号存在性，你仍须对照卷宗原编号正文核查双方是否曲解数字、混淆除权前后口径或错配时间周期；质疑任何一方“数据有误”前必须先核对原编号，绝不可误杀真实一手数据！
 - 关于 `followup_queries`（按需第 2 轮联网追证，0~3 条）：
   1. 若当前 45 源官方卷宗与首轮 `[G#]` 检索已覆盖核心可查证外部事实（分歧仅在于多空对已知财报/量价/估值/筹码的推理与权重交锋），请直接返回空数组 `[]`，切勿为了形式主义硬凑搜索词！
   2. 仅当双方争执某个【当前卷宗与 `[G#]` 尚未覆盖、且外部公开网络可查证的硬事实盲区】（如某展会参展/新签订单真伪、换届候选人名单、近期政采中标细节）时，填写 1~3 条 10~45 字清晰核查问题。"""
@@ -470,7 +503,7 @@ def build_judge_r1_prompts(
 {json.dumps(bull_r1, ensure_ascii=False)}
 
 【空方第1轮陈述】
-{json.dumps(bear_r1, ensure_ascii=False)}{cit_block}
+{json.dumps(bear_r1, ensure_ascii=False)}{cit_block}{checklist_block}
 
 严格输出 JSON 对象：
 {{
@@ -661,6 +694,7 @@ def build_judge_r2_verdict_prompts(
     if dispute_fact_check and dispute_fact_check.get("dispute_verifications"):
         fact_parts.append(f"【中立争议事实审计核查结论】\n{json.dumps(dispute_fact_check, ensure_ascii=False)}")
     fact_check_txt = ("\n\n" + "\n\n".join(fact_parts)) if fact_parts else ""
+    checklist_block = format_judge_checklist_block(packet)
 
     prior_rule = (
         "\n3. 本次属于同一自然周内的周中版本更新：请在 `prior_version_audit` 中明确对比本周前序版本（v1及上一版），指出前几天实盘走势验证了哪些旧判断、打破了哪些旧假设，为何维持或修正评级与关键位。"
@@ -701,7 +735,7 @@ def build_judge_r2_verdict_prompts(
 {json.dumps(bear_r1, ensure_ascii=False)}
 
 【第1轮：裁判质证】
-{json.dumps(j1_slim, ensure_ascii=False)}{followup_txt}{fact_check_txt}{r2_block}
+{json.dumps(j1_slim, ensure_ascii=False)}{followup_txt}{fact_check_txt}{r2_block}{checklist_block}
 
 严格输出 JSON 对象：
 {{

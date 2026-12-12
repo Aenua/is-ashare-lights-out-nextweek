@@ -1295,11 +1295,20 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
 
     @app.patch("/api/memories/{memory_id}")
     def api_toggle_memory(memory_id: int, payload: MemoryToggleRequest) -> dict[str, Any]:
+        from datetime import datetime, timedelta
+
         with db.connect() as conn:
-            cur = conn.execute(
-                "UPDATE stock_memories SET active = ? WHERE id = ?",
-                (1 if payload.active else 0, memory_id),
-            )
+            if payload.active:
+                renewed_exp = (datetime.now() + timedelta(days=60)).strftime("%Y-%m-%d")
+                cur = conn.execute(
+                    "UPDATE stock_memories SET active = 1, expires_at = ?, status_note = '手动启用并顺延60日有效期' WHERE id = ?",
+                    (renewed_exp, memory_id),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE stock_memories SET active = 0, status_note = '手动停用' WHERE id = ?",
+                    (memory_id,),
+                )
             if cur.rowcount == 0:
                 raise HTTPException(status_code=404, detail="复盘记忆不存在")
         return {"status": "ok", "id": memory_id, "active": payload.active}

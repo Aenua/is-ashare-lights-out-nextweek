@@ -2797,16 +2797,20 @@ async def build_stock_evidence_packet(
     chips = compute_chip_distribution(bars) if bars else {"status": "failed", "error": kline_res.get("error")}
     weekly_struct = compute_weekly_structure(bars) if bars else {"status": "failed", "error": kline_res.get("error")}
 
-    # Load active past weekend review lessons (stock-specific + global)
+    # Load active past weekend review checklist items (auto-expire stale entries first; NEVER mix into blind R1 facts!)
     memories: list[dict[str, Any]] = []
     if db is not None:
+        from src.db import expire_stale_memories_in_conn
+
         with db.connect() as conn:
+            expire_stale_memories_in_conn(conn)
             rows = conn.execute(
                 """
-                SELECT id, symbol, category, lesson, created_at
+                SELECT id, symbol, category, lesson, confidence_tier, regime_tag,
+                       validated_count, expires_at, created_at
                 FROM stock_memories
                 WHERE active = 1 AND (symbol = ? OR symbol IS NULL)
-                ORDER BY id DESC LIMIT 8
+                ORDER BY validated_count DESC, id DESC LIMIT 6
                 """,
                 (code,),
             ).fetchall()
@@ -3354,9 +3358,6 @@ async def build_stock_evidence_packet(
     )
     for tel in filtered_tels:
         _add_ev("W", "财联社电报", f"{tel['title']} {tel['content']}".strip(), "cls_telegraph", tel["time"])
-    for mem in memories:
-        scope = "个股历史复盘" if mem.get("symbol") else "全局历史复盘"
-        _add_ev("MEM", scope, f"[{mem['category']}] {mem['lesson']}", "weekly_review_memory", mem["created_at"][:10])
 
     # Source health summary
     sources_status = {
@@ -3422,6 +3423,8 @@ async def build_stock_evidence_packet(
         "lockup": lockup_res,
         "market_context": market_ctx,
         "evidence_items": evidence_items,
+        "review_checklist": memories,
+        "applied_memory_ids": [int(m["id"]) for m in memories if m.get("id") is not None],
         "sources_status": sources_status,
         "ok_source_count": sum(1 for v in sources_status.values() if v in {"ok", "partial"}),
         "total_source_count": len(sources_status),
