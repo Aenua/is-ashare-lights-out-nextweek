@@ -582,8 +582,9 @@ async def run_midweek_light_check(
         )
 
     resp_gs = getattr(resp, "grounding_sources", []) or []
+    added_wv = 0
     for wv in (parsed.get("web_verifications") or [])[:6]:
-        if isinstance(wv, dict):
+        if isinstance(wv, dict) and str(wv.get("title") or "").strip():
             w_site = str(wv.get("site") or "Google Search").strip()
             w_url = str(wv.get("url") or "").strip()
             if not w_url or not w_url.startswith(("http://", "https://")):
@@ -596,6 +597,7 @@ async def run_midweek_light_check(
                 wv.get("date") or "",
                 w_site,
             )
+            added_wv += 1
     for w in web_items[:5]:
         if isinstance(w, dict):
             _push_material(
@@ -606,9 +608,12 @@ async def run_midweek_light_check(
                 w.get("date") or "",
                 w.get("site") or "联网检索",
             )
-    for gs in resp_gs:
-        if isinstance(gs, dict):
-            _push_material("联网检索", gs.get("title") or "", "", gs.get("url") or "", "", "Google检索")
+    # Only surface raw grounding chunks as fallback when the model performed grounded search without structured `web_verifications`
+    if added_wv == 0:
+        for gs in resp_gs[:4]:
+            if isinstance(gs, dict) and str(gs.get("url") or "").strip():
+                g_dom = str(gs.get("title") or "Google Search").strip()
+                _push_material("联网检索", f"Google 联网检索来源（{g_dom}）", "", gs.get("url") or "", "", g_dom)
     for a in ann_items[:4]:
         if isinstance(a, dict):
             _push_material("公司公告", a.get("title") or "", a.get("category") or "", "", a.get("date") or "", "交易所公告")

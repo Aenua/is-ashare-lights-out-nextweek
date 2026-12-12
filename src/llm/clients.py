@@ -560,8 +560,16 @@ _SITE_DOMAIN_HINTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("人民日报", "人民网"), ("people.com.cn", "peopleapp.com")),
     (("新华社", "新华网"), ("xinhuanet.com", "news.cn")),
     (("东方财富", "东财"), ("eastmoney.com",)),
-    (("新浪",), ("sina.com.cn",)),
+    (("新浪",), ("sina.com.cn", "sina.cn")),
     (("搜狐",), ("sohu.com",)),
+    (("网易",), ("163.com",)),
+    (("腾讯",), ("qq.com",)),
+    (("国际金融报",), ("ifnews.com",)),
+    (("21世纪", "21财经", "南方财经"), ("21jingji.com", "sfccn.com")),
+    (("证券之星",), ("stockstar.com",)),
+    (("同花顺",), ("10jqka.com.cn",)),
+    (("雪球",), ("xueqiu.com",)),
+    (("经济参考报",), ("jjckb.cn",)),
     (("路透", "reuters"), ("reuters.com",)),
     (("彭博", "bloomberg"), ("bloomberg.com",)),
 )
@@ -597,9 +605,14 @@ def _match_grounding_url(site: str, grounding_sources: list[dict[str, str]]) -> 
                 if g_url and any(d in g_title for d in domains):
                     return g_url
     for gs in grounding_sources:
-        g_title = str(gs.get("title") or "").lower()
+        g_title = str(gs.get("title") or "").strip().lower()
         g_url = str(gs.get("url") or "").strip()
-        if g_url and g_title and (g_title in site_l or site_l in g_title):
+        if not g_url or not g_title:
+            continue
+        if g_title in site_l or site_l in g_title:
+            return g_url
+        g_stem = g_title.split(".")[0].strip()
+        if len(g_stem) >= 3 and g_stem not in {"www", "news", "finance", "stock", "wap", "app"} and g_stem in site_l:
             return g_url
     return ""
 

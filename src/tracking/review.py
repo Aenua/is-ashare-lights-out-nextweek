@@ -79,6 +79,7 @@ WEEKLY_REVIEW_SYSTEM = f"""你是【A股量化投研复盘教练】。
 - **旧记忆反向证伪淘汰审计（`memory_audits`）**：逐条核查 `existing_active_memories` 在本周实盘中的表现——若本周实盘再次证明该核查项有效则标 `VALIDATED`（系统自动续期）；若本周实盘直接证伪了该经验标 `FALSIFIED`、或该事件/财报窗口已过不再适用标 `EXPIRED`（系统将自动淘汰停用！）；若本周未涉及该场景标 `IRRELEVANT`；
 - **去方向结论化的盲区核查项提炼（`lessons`：0~2 条，宁缺毋滥！）**：
   - 严禁把单周偶然走势或日历巧合（如“周三冲高回落”“遇某均线必跌/必涨”）写成方向性结论，防止后续推演产生回音室偏见！
+  - 若本周经验已可被 `existing_active_memories` 中的某条旧记忆覆盖（或仅为其子场景/同义改写），只须在 `memory_audits` 中将该旧记忆标为 `VALIDATED`，**严禁在 `lessons` 中重复新开语义近似的条款**（尤其是 `GLOBAL` 全局条款，全库最多只保留最核心的 5 条）！
   - 沉淀内容只允许写成**无方向性的《防漏查指标清单 / 止损带宽校准》**（将仅提供给裁判终审做防漏查核对，不进入首轮多空事实池）；若本周无新的结构性认知盲区，`lessons` **必须输出空数组 `[]`**！
 
 {WEEKLY_REVIEW_SCHEMA_BLOCK}"""
@@ -89,6 +90,83 @@ _CALENDAR_SUPERSTITION_RE = re.compile(
 _DIRECTIONAL_DOGMA_RE = re.compile(
     r"必涨|必跌|必定(?:上涨|下跌|回落|大涨|破位)|无脑(?:买|卖|追)|果断满仓|100%(?:上涨|下跌)"
 )
+_PROCEDURAL_ANN_RE = re.compile(
+    r"法律意见书|律师事务所|会议资料|网络投票提示|召开.*股东(?:大)?会的(?:通知|提示)|"
+    r"责任险|章程(?:修正案)?$|制度$|议事规则$|独立董事.*意见|核查意见|风险评估报告"
+)
+_ROUNDUP_DIGEST_TITLE_RE = re.compile(
+    r"盘前必读|早盘必读|午间必读|晚间公告|早间公告|公告精选|公告快递|最新快递|早知道|晚报|早报|互动易掘金"
+)
+_MULTI_COMPANY_COLON_RE = re.compile(r"(?:^|[\s　；;])[\*STA-Za-z\u4e00-\u9fa5]{2,6}：")
+_BARE_DOMAIN_RE = re.compile(r"^[a-z0-9-]+(?:\.[a-z0-9-]+)+$", re.IGNORECASE)
+
+
+def _is_procedural_announcement(title: str) -> bool:
+    return bool(_PROCEDURAL_ANN_RE.search(str(title or "").strip()))
+
+
+def _is_digest_roundup_fluff(title: str, snippet: str, stock_name: str = "") -> bool:
+    """Filter multi-stock morning/evening roundup digests where the target stock is only listed in passing."""
+    t = str(title or "").strip()
+    s = str(snippet or "").strip()
+    clean_name = re.sub(r"^(\*?st|s\*st)", "", (stock_name or "").strip(), flags=re.IGNORECASE).strip()
+    name_in_title = bool(clean_name and clean_name in t)
+    if not name_in_title and _ROUNDUP_DIGEST_TITLE_RE.search(t):
+        return True
+    if not name_in_title and len(_MULTI_COMPANY_COLON_RE.findall(s)) >= 3:
+        return True
+    return False
+
+
+def _normalize_fact_core(text: str, stock_name: str = "", code: str = "") -> str:
+    """Strip media tags, stock-name prefixes, and robo boilerplate to expose core event semantics."""
+    s = str(text or "").strip()
+    s = re.sub(r"^【[^】]{1,12}】", "", s).strip()
+    s = re.sub(r"^(?:证券日报网讯|人民财讯|21财经|财联社)\s*\d{0,2}月?\d{1,2}日(?:讯|电)?[，,：:\s]*", "", s)
+    for token in filter(None, [stock_name.strip(), code.strip()]):
+        s = s.replace(token, "")
+    s = re.sub(r"\(\d{6}\)|（\d{6}）", "", s)
+    s = re.sub(r"(?:在互动平台表示|发布公告称|公告称)", "", s)
+    return re.sub(r"[\s\W_]+", "", s.lower())
+
+
+def _char_ngrams(norm_text: str, n: int = 4) -> set[str]:
+    if len(norm_text) < n:
+        return {norm_text} if norm_text else set()
+    return {norm_text[i : i + n] for i in range(len(norm_text) - n + 1)}
+
+
+def _is_near_duplicate_fact(
+    title: str,
+    snippet: str,
+    seen_title_cores: set[str],
+    seen_snip_grams: list[set[str]],
+    stock_name: str = "",
+    code: str = "",
+) -> bool:
+    """Check title-core equality or >=0.45 4-gram overlap on snippet so multi-media reposts don't flood facts."""
+    t_core = _normalize_fact_core(title, stock_name=stock_name, code=code)[:28]
+    if not t_core:
+        return True
+    if t_core in seen_title_cores:
+        return True
+    for ex_t in seen_title_cores:
+        if len(t_core) >= 10 and len(ex_t) >= 10 and (t_core in ex_t or ex_t in t_core):
+            return True
+
+    s_core = _normalize_fact_core(snippet, stock_name=stock_name, code=code)[:110]
+    s_grams = _char_ngrams(s_core, 4) if len(s_core) >= 14 else set()
+    if len(s_grams) >= 6:
+        for prev_g in seen_snip_grams:
+            inter = len(s_grams & prev_g)
+            union = len(s_grams | prev_g)
+            if union > 0 and (inter / union) >= 0.45:
+                return True
+
+    seen_title_cores.add(t_core)
+    if len(s_grams) >= 6:
+        seen_snip_grams.append(s_grams)
+    return False
 
 
 def build_weekly_review_system_prompt(prompt_overrides: dict[str, str] | None = None) -> str:
@@ -425,7 +503,8 @@ async def collect_intraweek_facts(
     web_res = results[2] if len(results) > 2 and isinstance(results[2], list) else []
 
     facts: list[dict[str, Any]] = []
-    seen_titles: set[str] = set()
+    seen_title_cores: set[str] = set()
+    seen_snip_grams: list[set[str]] = []
 
     def _norm_iso_date(dt_str: str) -> str:
         raw = str(dt_str or "").strip()
@@ -447,56 +526,87 @@ async def collect_intraweek_facts(
         return True
 
     def _is_fluff(title: str, snippet: str) -> bool:
-        return _is_etf_robo_news(title, snippet, stock_name=name) or _is_tape_recap_robo_news(title, snippet)
+        return (
+            _is_etf_robo_news(title, snippet, stock_name=name)
+            or _is_tape_recap_robo_news(title, snippet)
+            or _is_digest_roundup_fluff(title, snippet, stock_name=name)
+        )
 
-    def _push(kind: str, title: str, snippet: str, dt_s: str, url: str = "", source: str = "", risk: bool = False) -> None:
+    def _push(kind: str, title: str, snippet: str, dt_s: str, url: str = "", source: str = "", risk: bool = False) -> bool:
         t = str(title or "").strip()
+        s = str(snippet or "").strip()
         if not t:
-            return
-        norm = re.sub(r"[\s\W_]+", "", t.lower())[:26]
-        if not norm or norm in seen_titles:
-            return
-        seen_titles.add(norm)
+            return False
+        if _is_near_duplicate_fact(
+            t,
+            "" if kind == "公司公告" else s,
+            seen_title_cores,
+            seen_snip_grams,
+            stock_name=name,
+            code=code,
+        ):
+            return False
         facts.append(
             {
                 "kind": kind,
                 "title": t,
-                "snippet": str(snippet or "").strip()[:220],
+                "snippet": s[:220],
                 "date": str(dt_s or "").strip()[:16],
                 "url": str(url or "").strip(),
                 "source": str(source or kind).strip(),
                 "is_risk_flag": bool(risk),
             }
         )
+        return True
 
-    for a in (ann_res.get("items") or []):
+    # Separate quota for announcements (max 4 non-risk items, prioritizing substantive filings over procedural attachments)
+    in_week_anns = [
+        a for a in (ann_res.get("items") or []) if isinstance(a, dict) and _in_week(str(a.get("date") or "")[:10])
+    ]
+    in_week_anns.sort(
+        key=lambda a: (
+            0 if a.get("is_risk_flag") else (2 if _is_procedural_announcement(a.get("title") or "") else 1)
+        )
+    )
+    ann_added = 0
+    for a in in_week_anns:
+        a_title = str(a.get("title") or "")
+        is_risk = bool(a.get("is_risk_flag"))
+        if not is_risk and _is_procedural_announcement(a_title) and ann_added >= 2:
+            continue
+        if not is_risk and ann_added >= 4:
+            continue
         dt_s = str(a.get("date") or "")[:10]
-        if _in_week(dt_s):
-            _push(
-                "公司公告",
-                a.get("title") or "",
-                a.get("category") or "交易所正式披露公告",
-                dt_s,
-                source="东方财富公告",
-                risk=bool(a.get("is_risk_flag")),
-            )
+        if _push(
+            "公司公告",
+            a_title,
+            a.get("category") or "交易所正式披露公告",
+            dt_s,
+            source="东方财富公告",
+            risk=is_risk,
+        ):
+            ann_added += 1
 
+    # Independent quota for stock news (up to 5 distinct substantive items, never starved by procedural announcements)
+    news_added = 0
     for n in (news_res.get("items") or []):
         dt_s = str(n.get("date") or n.get("time") or "")
         n_title = str(n.get("title") or "")
         n_snip = str(n.get("content") or n.get("snippet") or "")
         if _in_week(dt_s) and not _is_fluff(n_title, n_snip):
-            _push(
+            if _push(
                 "周内资讯",
                 n_title,
                 n_snip,
                 dt_s,
                 url=n.get("url") or "",
                 source=n.get("media") or n.get("source") or "个股资讯",
-            )
-            if len(facts) >= 10:
-                break
+            ):
+                news_added += 1
+                if news_added >= 5:
+                    break
 
+    web_added = 0
     for w in web_res:
         if not isinstance(w, dict):
             continue
@@ -505,16 +615,17 @@ async def collect_intraweek_facts(
         w_snip = str(w.get("snippet") or "")
         if not _in_week(w_dt) or _is_fluff(w_title, w_snip):
             continue
-        _push(
+        if _push(
             "联网核验",
             w_title,
             w_snip,
             w_dt,
             url=w.get("url") or "",
             source=w.get("site") or "联网检索",
-        )
-        if len(facts) >= 12:
-            break
+        ):
+            web_added += 1
+            if web_added >= 5:
+                break
 
     return facts
 
@@ -1174,12 +1285,18 @@ async def run_weekly_review(
 
     # Merge main-model Google Search verifications & real grounding URLs into intraweek_facts for UI transparency
     resp_gs = getattr(resp, "grounding_sources", []) or []
-    seen_fact_norms = {
-        re.sub(r"[\s\W_]+", "", str(f.get("title") or "").lower())[:26]
+    seen_wv_title_cores: set[str] = {
+        _normalize_fact_core(str(f.get("title") or ""), stock_name=name, code=code)[:28]
         for f in intraweek_facts
         if isinstance(f, dict) and f.get("title")
-    }
+    } - {""}
+    seen_wv_snip_grams: list[set[str]] = [
+        _char_ngrams(_normalize_fact_core(str(f.get("snippet") or ""), stock_name=name, code=code)[:110], 4)
+        for f in intraweek_facts
+        if isinstance(f, dict) and f.get("kind") != "公司公告" and len(str(f.get("snippet") or "")) >= 14
+    ]
     used_gs_urls = {str(f.get("url") or "").strip() for f in intraweek_facts if isinstance(f, dict) and f.get("url")}
+
     def _wv_date_in_window(dt_str: str) -> bool:
         m_dt = re.search(r"(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})", str(dt_str or ""))
         if not m_dt:
@@ -1191,6 +1308,7 @@ async def run_weekly_review(
             return False
         return True
 
+    added_wv_count = 0
     for wv in (parsed.get("web_verifications") or [])[:6]:
         if not isinstance(wv, dict):
             continue
@@ -1199,12 +1317,16 @@ async def run_weekly_review(
         w_dt = str(wv.get("date") or "").strip()[:16]
         if not t or not _wv_date_in_window(w_dt):
             continue
-        if _is_etf_robo_news(t, w_snip, stock_name=name) or _is_tape_recap_robo_news(t, w_snip):
+        if (
+            _is_etf_robo_news(t, w_snip, stock_name=name)
+            or _is_tape_recap_robo_news(t, w_snip)
+            or _is_digest_roundup_fluff(t, w_snip, stock_name=name)
+        ):
             continue
-        norm_t = re.sub(r"[\s\W_]+", "", t.lower())[:26]
-        if not norm_t or norm_t in seen_fact_norms:
+        if _is_near_duplicate_fact(
+            t, w_snip, seen_wv_title_cores, seen_wv_snip_grams, stock_name=name, code=code
+        ):
             continue
-        seen_fact_norms.add(norm_t)
         w_site = str(wv.get("site") or "Google Search").strip()
         w_url = str(wv.get("url") or "").strip()
         if not w_url or not w_url.startswith(("http://", "https://")):
@@ -1222,25 +1344,30 @@ async def run_weekly_review(
                 "is_risk_flag": False,
             }
         )
-    for gs in resp_gs[:6]:
-        if not isinstance(gs, dict):
-            continue
-        g_url = str(gs.get("url") or "").strip()
-        g_title = str(gs.get("title") or "").strip()
-        if not g_url or g_url in used_gs_urls:
-            continue
-        used_gs_urls.add(g_url)
-        intraweek_facts.append(
-            {
-                "kind": "主模型联网求证",
-                "title": g_title or g_url,
-                "snippet": "",
-                "date": "",
-                "url": g_url,
-                "source": "Google Search",
-                "is_risk_flag": False,
-            }
-        )
+        added_wv_count += 1
+
+    # Only fall back to grounding source cards if the model ran Google Search without populating `web_verifications`
+    # (prevents dumping empty bare-domain rows like `sina.com.cn` / `163.com` under structured verifications!)
+    if added_wv_count == 0:
+        for gs in resp_gs[:4]:
+            if not isinstance(gs, dict):
+                continue
+            g_url = str(gs.get("url") or "").strip()
+            g_title = str(gs.get("title") or "").strip()
+            if not g_url or g_url in used_gs_urls:
+                continue
+            used_gs_urls.add(g_url)
+            intraweek_facts.append(
+                {
+                    "kind": "主模型联网求证",
+                    "title": f"Google 联网检索来源（{g_title}）" if g_title else g_url,
+                    "snippet": "",
+                    "date": "",
+                    "url": g_url,
+                    "source": g_title or "Google Search",
+                    "is_risk_flag": False,
+                }
+            )
 
     bull_score = float(parsed.get("bull_score") or 50)
     bear_score = float(parsed.get("bear_score") or 50)
@@ -1510,7 +1637,7 @@ async def run_weekly_review(
                 ),
             )
 
-        # Rolling active memory cap per stock (keep max 6 active stock-specific checklist items, preferring multi-validated rules)
+        # Rolling active memory cap per stock (max 6) and global (max 5), preferring multi-validated rules
         active_stock_mems = conn.execute(
             "SELECT id FROM stock_memories WHERE symbol = ? AND active = 1 ORDER BY validated_count DESC, id DESC",
             (code,),
@@ -1521,6 +1648,17 @@ async def run_weekly_review(
             conn.execute(
                 f"UPDATE stock_memories SET active = 0, status_note = '超出单股6条激活上限，自动滚动归档' WHERE id IN ({st_ph})",
                 stale_ids,
+            )
+
+        active_global_mems = conn.execute(
+            "SELECT id FROM stock_memories WHERE symbol IS NULL AND active = 1 ORDER BY validated_count DESC, id DESC"
+        ).fetchall()
+        if len(active_global_mems) > 5:
+            stale_g_ids = [int(r["id"]) for r in active_global_mems[5:]]
+            stg_ph = ",".join("?" for _ in stale_g_ids)
+            conn.execute(
+                f"UPDATE stock_memories SET active = 0, status_note = '超出全局5条激活上限，自动滚动归档' WHERE id IN ({stg_ph})",
+                stale_g_ids,
             )
 
     db.record_usage_event(
@@ -1869,21 +2007,71 @@ async def repair_existing_reviews_deterministic(db: Database) -> dict[str, Any]:
         except ValueError:
             old_an = {}
 
-        # Filter existing `intraweek_facts` against window dates & ETF/tape-recap fluff
+        # Filter existing `intraweek_facts`: recover bare-domain grounding URLs onto structured items, drop empty domain cards,
+        # cap procedural announcements, and deduplicate multi-media reposts / morning digests!
+        raw_old_facts = [f for f in (old_an.get("intraweek_facts") or []) if isinstance(f, dict)]
+        recovered_gs = [
+            {"title": str(f.get("title") or "").strip(), "url": str(f.get("url") or "").strip()}
+            for f in raw_old_facts
+            if f.get("url") and not str(f.get("snippet") or "").strip() and _BARE_DOMAIN_RE.match(str(f.get("title") or "").strip())
+        ]
+        has_structured_wv = any(
+            f.get("kind") == "主模型联网求证" and str(f.get("snippet") or "").strip()
+            for f in raw_old_facts
+        )
+        # Reorder announcements in existing facts so substantive filings take precedence over procedural attachments
+        old_anns = [f for f in raw_old_facts if f.get("kind") == "公司公告"]
+        old_others = [f for f in raw_old_facts if f.get("kind") != "公司公告"]
+        old_anns.sort(
+            key=lambda a: (0 if a.get("is_risk_flag") else (2 if _is_procedural_announcement(a.get("title") or "") else 1))
+        )
         cleaned_facts: list[dict[str, Any]] = []
-        for f in (old_an.get("intraweek_facts") or []):
-            if not isinstance(f, dict):
+        rep_title_cores: set[str] = set()
+        rep_snip_grams: list[set[str]] = []
+        rep_ann_cnt = 0
+        for f in [*old_anns, *old_others]:
+            f_kind = str(f.get("kind") or "")
+            f_title = str(f.get("title") or "").strip()
+            f_snip = str(f.get("snippet") or "").strip()
+            if not f_title:
                 continue
-            f_title = str(f.get("title") or "")
-            f_snip = str(f.get("snippet") or "")
+            if has_structured_wv and not f_snip and _BARE_DOMAIN_RE.match(f_title):
+                continue
             m_dt = re.search(r"(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})", str(f.get("date") or ""))
             if m_dt:
                 d_iso = f"{int(m_dt.group(1)):04d}-{int(m_dt.group(2)):02d}-{int(m_dt.group(3)):02d}"
                 if (review_after_date and d_iso <= review_after_date) or (week_end_date and d_iso > week_end_date):
                     continue
-            if _is_etf_robo_news(f_title, f_snip, stock_name=name) or _is_tape_recap_robo_news(f_title, f_snip):
+            if f_kind == "公司公告":
+                is_risk = bool(f.get("is_risk_flag"))
+                if not is_risk and _is_procedural_announcement(f_title) and rep_ann_cnt >= 2:
+                    continue
+                if not is_risk and rep_ann_cnt >= 4:
+                    continue
+            else:
+                if (
+                    _is_etf_robo_news(f_title, f_snip, stock_name=name)
+                    or _is_tape_recap_robo_news(f_title, f_snip)
+                    or _is_digest_roundup_fluff(f_title, f_snip, stock_name=name)
+                ):
+                    continue
+            if _is_near_duplicate_fact(
+                f_title,
+                "" if f_kind == "公司公告" else f_snip,
+                rep_title_cores,
+                rep_snip_grams,
+                stock_name=name,
+                code=code,
+            ):
                 continue
-            cleaned_facts.append(f)
+            f_copy = dict(f)
+            if f_kind == "主模型联网求证" and not str(f_copy.get("url") or "").strip() and recovered_gs:
+                matched_u = _match_grounding_url(str(f_copy.get("source") or ""), recovered_gs)
+                if matched_u:
+                    f_copy["url"] = matched_u
+            cleaned_facts.append(f_copy)
+            if f_kind == "公司公告":
+                rep_ann_cnt += 1
 
         tok = old_an.get("token_usage") if isinstance(old_an.get("token_usage"), dict) else {}
         if isinstance(tok.get("search"), dict) and tok["search"].get("provider") == "bocha" and not tok["search"].get("calls"):

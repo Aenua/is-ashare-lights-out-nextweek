@@ -1086,6 +1086,194 @@ def test_weekly_review_audit_6_fixes(tmp_path, monkeypatch):
         assert json.loads(mem_row_w51["validated_weeks_json"]) == ["2026-W51"]
 
 
+def test_review_fact_declutter_grounding_stem_and_global_memory_cap(tmp_path, monkeypatch):
+    """Verify bare-domain suppression, stem URL matching, procedural announcement/repost dedupe, and global memory cap."""
+    import asyncio
+    import json
+    from datetime import datetime, timedelta, timezone
+    from src.llm.clients import GeminiClient, LLMResponse, _match_grounding_url
+    from src.tracking.review import collect_intraweek_facts, run_weekly_review
+
+    # 1. Domain stem & portal hint matching (`市场快讯 / SatoABC` -> `satoabc.com`, `国际金融报` -> `ifnews.com`)
+    gs = [
+        {"title": "satoabc.com", "url": "https://satoabc.com/flash/1"},
+        {"title": "ifnews.com", "url": "https://www.ifnews.com/news/2"},
+        {"title": "sina.cn", "url": "https://sina.cn/detail/3"},
+    ]
+    assert _match_grounding_url("市场快讯 / SatoABC", gs) == "https://satoabc.com/flash/1"
+    assert _match_grounding_url("证券时报 / 国际金融报", gs) == "https://www.ifnews.com/news/2"
+
+    # 2. Procedural announcement flood cap + morning roundup filter + 4x identical CVD repost dedupe
+    async def _fake_ann_flood(code: str, limit: int = 12):
+        return {
+            "status": "ok",
+            "items": [
+                {"date": "2026-12-09", "title": "中航机载:购买董责险公告", "category": "其他"},
+                {"date": "2026-12-09", "title": "中航机载:第四次临时股东会会议资料", "category": "会议资料"},
+                {"date": "2026-12-09", "title": "中航机载:关于召开临时股东会的通知", "category": "通知"},
+                {"date": "2026-12-09", "title": "中航机载:股东会开设网络投票提示服务的公告", "category": "其他"},
+                {"date": "2026-12-10", "title": "中航机载:通商律师事务所关于差异化分红之法律意见书", "category": "法律意见书"},
+                {"date": "2026-12-10", "title": "中航机载:2026年前三季度权益分派实施公告", "category": "分配方案"},
+                {"date": "2026-12-09", "title": "中航机载:2027年度日常关联交易预计情况的公告", "category": "关联交易"},
+            ],
+        }
+
+    async def _fake_news_reposts(code: str, name: str = "", limit: int = 12):
+        return {
+            "status": "ok",
+            "items": [
+                {
+                    "date": "2026-12-10 08:14",
+                    "title": "盘前必读丨美联储宣布加息25个基点；中无人机拟签37亿元销售合同",
+                    "content": "润泽科技：拟理财 　 *ST亿晶：风险 　 同飞股份：拟投资 　 中兵红箭",
+                },
+                {
+                    "date": "2026-12-09 19:32",
+                    "title": "12月9日晚间沪深上市公司重大事项公告最新快递",
+                    "content": "中兵红箭(000519)12月9日在互动平台表示，公司正在推进CVD晶体材料生产线建设，目前尚未形成招标所需相应产能。",
+                },
+                {
+                    "date": "2026-12-09 18:03",
+                    "title": "【答疑室】中兵红箭：正在推进CVD晶体材料生产线建设",
+                    "content": "中兵红箭12月9日在互动平台表示，公司正在推进CVD晶体材料生产线建设，目前尚未形成招标所需相应产能。",
+                },
+                {
+                    "date": "2026-12-09 15:51",
+                    "title": "中兵红箭：正在推进CVD晶体材料生产线建设",
+                    "content": "中兵红箭(000519)12月9日在互动平台表示，公司正在推进CVD晶体材料生产线建设，目前尚未形成招标所需相应产能。",
+                },
+                {
+                    "date": "2026-12-11 12:00",
+                    "title": "中兵红箭：金刚石散热片尚未形成芯片封装领域典型应用案例",
+                    "content": "公司金刚石散热片产品尚未形成AI算力散热及芯片封装典型应用案例，收入未达披露标准。",
+                },
+            ],
+        }
+
+    monkeypatch.setattr("src.tracking.review.fetch_stock_announcements", _fake_ann_flood)
+    monkeypatch.setattr("src.tracking.review.fetch_stock_news", _fake_news_reposts)
+    facts = asyncio.run(
+        collect_intraweek_facts(code="000519", name="中兵红箭", after_date="2026-12-08", until_date="2026-12-11", run_web_search=False)
+    )
+    ann_facts = [f for f in facts if f["kind"] == "公司公告"]
+    news_facts = [f for f in facts if f["kind"] == "周内资讯"]
+    # Substantive announcements prioritized & capped so news is NOT starved!
+    assert len(ann_facts) <= 4
+    assert any("权益分派实施公告" in f["title"] for f in ann_facts)
+    assert any("日常关联交易预计" in f["title"] for f in ann_facts)
+    # Morning roundup dropped, and 3 identical CVD reposts collapsed into 1!
+    assert len(news_facts) == 2
+    assert not any("盘前必读" in f["title"] or "最新快递" in f["title"] for f in news_facts)
+
+    # 3. Bare-domain grounding rows suppressed when `web_verifications` exist, AND global active memories capped at 5
+    client = _make_client(tmp_path)
+    client.post("/api/watchlist", json={"symbol": "000519", "name": "中兵红箭"})
+    db = client.app.state.db
+    cn_tz = timezone(timedelta(hours=8))
+    with db.connect() as conn:
+        for i in range(5):
+            conn.execute(
+                """
+                INSERT INTO stock_memories (
+                    symbol, lesson, category, confidence_tier, regime_tag,
+                    origin_week, validated_count, expires_at, active, created_at
+                ) VALUES (NULL, ?, '风险控制', 'STRUCTURAL', '通用', '2026-W48', ?, '2027-02-15', 1, '2026-12-01T10:00:00')
+                """,
+                (f"核查项：全局历史风控规则编号第{i + 1}条测试样本防越界", 2 if i < 2 else 0),
+            )
+        dp = {
+            "quote": {"name": "中兵红箭", "price": 12.16, "circ_mv_yi": 170.0},
+            "technicals": {"atr14": 0.45, "last_close": 12.16, "as_of_date": "2026-12-08"},
+            "time_ctx": {
+                "iso_week": "2026-W50",
+                "week_label": "2026-W50",
+                "start_date": "2026-12-09",
+                "end_date": "2026-12-11",
+                "latest_close_date": "2026-12-08",
+                "remaining_trading_days": 3,
+            },
+        }
+        cur_p = conn.execute(
+            """
+            INSERT INTO predictions (
+                symbol, week_label, version, lights_rating, expected_direction,
+                expected_low_pct, expected_high_pct, confidence, support_price, resistance_price,
+                invalidation_triggers_json, data_packet_json, created_at
+            ) VALUES ('000519', '2026-W50', 1, 'RED', 'DOWN', -4.0, 1.5, 70, 12.04, 12.50, '[]', ?, '2026-12-08T20:00:00+08:00')
+            """,
+            (json.dumps(dp, ensure_ascii=False),),
+        )
+        pred_id = int(cur_p.lastrowid)
+
+    class _GroundingStub(GeminiClient):
+        def __init__(self):
+            super().__init__(api_key="k", model="gemini-4-carbon", enable_search=True)
+
+        async def generate(self, **kwargs):
+            body = {
+                "bull_score": 80,
+                "bear_score": 72,
+                "judge_score": 70,
+                "review_markdown": "### 一、实盘与超额 Alpha 对照\n培育钻石异动对冲。",
+                "web_verifications": [
+                    {"date": "2026-12-10", "title": "培育钻石板块异动走高", "snippet": "沃尔德涨超6%", "site": "市场快讯 / SatoABC"}
+                ],
+                "memory_audits": [],
+                "lessons": [
+                    {
+                        "lesson": "核查项：盘中未收盘截面作为基准价时须核对已实现波幅占ATR比例与量比留足回归缓冲",
+                        "category": "风险控制",
+                        "scope": "GLOBAL",
+                        "confidence_tier": "STRUCTURAL",
+                        "regime_tag": "缩量震荡期",
+                        "ttl_days": 60,
+                    }
+                ],
+            }
+            return LLMResponse(
+                text=json.dumps(body, ensure_ascii=False),
+                provider="gemini",
+                model=self.model,
+                prompt_tokens=10000,
+                completion_tokens=1500,
+                total_tokens=11500,
+                web_search_requests=1,
+                grounding_sources=[
+                    {"title": "satoabc.com", "url": "https://satoabc.com/flash/99"},
+                    {"title": "sina.com.cn", "url": "https://finance.sina.com.cn/other"},
+                    {"title": "163.com", "url": "https://www.163.com/other"},
+                ],
+            )
+
+    rv = asyncio.run(
+        run_weekly_review(
+            db,
+            pred_id,
+            actual_override={
+                "actual_open": 12.40,
+                "actual_close": 12.25,
+                "actual_high": 12.45,
+                "actual_low": 12.08,
+                "actual_pct": 0.74,
+                "trading_days": 3,
+                "base_close": 12.16,
+            },
+            gemini_client=_GroundingStub(),
+            now_dt=datetime(2026, 12, 13, 0, 20, tzinfo=cn_tz),
+            skip_fact_fetch=True,
+        )
+    )
+    wv_facts = rv["analytics"]["intraweek_facts"]
+    assert len(wv_facts) == 1
+    assert wv_facts[0]["url"] == "https://satoabc.com/flash/99"
+    assert not any(f["title"] in {"sina.com.cn", "163.com"} for f in wv_facts)
+
+    with db.connect() as conn:
+        active_globals = conn.execute("SELECT id FROM stock_memories WHERE symbol IS NULL AND active = 1").fetchall()
+        assert len(active_globals) == 5
+
+
+
 
 
 
