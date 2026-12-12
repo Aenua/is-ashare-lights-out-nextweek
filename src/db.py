@@ -97,11 +97,17 @@ CREATE TABLE IF NOT EXISTS weekly_reviews (
     actual_pct REAL,
     direction_hit INTEGER,
     range_hit INTEGER,
+    v1_direction_hit INTEGER,
+    v1_range_hit INTEGER,
+    benchmark_symbol TEXT NOT NULL DEFAULT '',
+    benchmark_pct REAL,
+    alpha_pct REAL,
     bull_score REAL,
     bear_score REAL,
     judge_score REAL,
     review_markdown TEXT NOT NULL DEFAULT '',
     lessons_json TEXT NOT NULL DEFAULT '[]',
+    analytics_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL,
     FOREIGN KEY (prediction_id) REFERENCES predictions(id) ON DELETE CASCADE
 );
@@ -112,6 +118,7 @@ CREATE TABLE IF NOT EXISTS stock_memories (
     source_review_id INTEGER,
     lesson TEXT NOT NULL,
     category TEXT NOT NULL DEFAULT 'GENERAL',
+    confidence_tier TEXT NOT NULL DEFAULT 'STRUCTURAL',
     active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL
 );
@@ -190,6 +197,29 @@ class Database:
             )
         self._migrate_decouple_watchlist_fk()
         self._migrate_watchlist_sort_order()
+        self._migrate_weekly_reviews_v2()
+
+    def _migrate_weekly_reviews_v2(self) -> None:
+        """Non-destructively add benchmark alpha, v1 hit, path analytics, and memory tier columns."""
+        with self.connect() as conn:
+            rv_cols = {row["name"] for row in conn.execute("PRAGMA table_info(weekly_reviews)").fetchall()}
+            rv_additions = [
+                ("v1_direction_hit", "INTEGER"),
+                ("v1_range_hit", "INTEGER"),
+                ("benchmark_symbol", "TEXT NOT NULL DEFAULT ''"),
+                ("benchmark_pct", "REAL"),
+                ("alpha_pct", "REAL"),
+                ("analytics_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ]
+            for col_name, col_def in rv_additions:
+                if col_name not in rv_cols:
+                    conn.execute(f"ALTER TABLE weekly_reviews ADD COLUMN {col_name} {col_def}")
+
+            mem_cols = {row["name"] for row in conn.execute("PRAGMA table_info(stock_memories)").fetchall()}
+            if "confidence_tier" not in mem_cols:
+                conn.execute(
+                    "ALTER TABLE stock_memories ADD COLUMN confidence_tier TEXT NOT NULL DEFAULT 'STRUCTURAL'"
+                )
 
     def _migrate_watchlist_sort_order(self) -> None:
         """Add persistent sort_order column to existing watchlist tables, preserving current display order."""

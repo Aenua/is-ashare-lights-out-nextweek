@@ -1565,6 +1565,10 @@ def get_prediction_detail(db: Database, prediction_id: int) -> dict[str, Any]:
             rv["lessons"] = json.loads(rv.get("lessons_json") or "[]")
         except Exception:
             rv["lessons"] = []
+        try:
+            rv["analytics"] = json.loads(rv.get("analytics_json") or "{}")
+        except Exception:
+            rv["analytics"] = {}
         item["weekly_review"] = rv
     else:
         item["weekly_review"] = None

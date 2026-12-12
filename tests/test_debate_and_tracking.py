@@ -1955,6 +1955,7 @@ def test_weekly_review_per_version_window_holiday_cap_close_guard_and_intraday_a
             prediction_id=v1_id,
             gemini_client=mock_gm,
             now_dt=datetime(2026, 12, 11, 15, 10, tzinfo=cn_tz),
+            skip_fact_fetch=True,
         )
     )
     assert rv["prediction_id"] == v2_id
@@ -1991,3 +1992,200 @@ def test_weekly_review_per_version_window_holiday_cap_close_guard_and_intraday_a
     }
     assert resolve_intraday_anchor_price(intraday_pred) == 10.52
     assert resolve_intraday_anchor_price(postclose_pred) is None
+
+
+def test_scientific_review_alpha_atr_whipsaw_facts_scoreboard_and_memory_quarantine(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import json as _json
+    from datetime import datetime, timedelta, timezone
+
+    import src.tracking.review as review_mod
+    from src.tracking.review import (
+        compute_adaptive_hit_thresholds,
+        evaluate_objective_hit,
+        evaluate_path_execution,
+    )
+
+    # 1) ATR-adaptive noise floor & Alpha/Beta decoupling
+    high_vol_th = compute_adaptive_hit_thresholds(daily_atr_pct=3.8, window_days=5)
+    assert high_vol_th["dir_threshold_pct"] == 1.25
+    assert high_vol_th["sideways_band_pct"] == 5.5
+    bull_pred = {"expected_direction": "UP", "expected_low_pct": 1.5, "expected_high_pct": 6.0}
+    # +0.5% on a high-volatility STAR Market stock is just intraday noise -> NOT a directional hit
+    assert evaluate_objective_hit(bull_pred, 0.5, daily_atr_pct=3.8, window_days=5) == (0, 0)
+    # Broad market surges +4.2% while stock barely moves +0.45% (alpha -3.75%) -> fake bull hit stripped
+    assert evaluate_objective_hit(bull_pred, 0.45, benchmark_pct=4.2, daily_atr_pct=1.5, window_days=5) == (0, 0)
+    # Broad market crashes -3.2% while stock holds -0.3% (strong +2.9% excess alpha) -> bull resilience hit
+    assert evaluate_objective_hit(bull_pred, -0.3, benchmark_pct=-3.2, daily_atr_pct=1.5, window_days=5) == (1, 0)
+
+    # 2) Path-dependency audit catches mid-week stop-loss whipsaws even when Friday closes green
+    whipsaw_bars = [
+        {"date": "2026-12-07", "open": 10.00, "high": 10.10, "low": 9.95, "close": 10.02},
+        {"date": "2026-12-08", "open": 9.98, "high": 10.00, "low": 9.62, "close": 9.70},  # Pierces 9.85 support (-2.34%)
+        {"date": "2026-12-11", "open": 9.75, "high": 10.35, "low": 9.74, "close": 10.28},
+    ]
+    path_res = evaluate_path_execution(
+        {"expected_direction": "UP", "support_price": 9.85, "resistance_price": 10.60},
+        whipsaw_bars,
+        base_close=10.00,
+    )
+    assert path_res["code"] == "STOPPED_OUT_WHIPSAW"
+    assert path_res["stop_whipsaw_risk"] is True
+    assert path_res["first_break_support_date"] == "2026-12-08"
+
+    # 3) Full open-book review: intraweek facts, STAR 50 benchmark alpha, v1 vs revised scoreboard, & memory quarantine
+    cn_tz = timezone(timedelta(hours=8))
+    db = Database(db_path=tmp_path / "sci_review.db")
+    with db.connect() as conn:
+        conn.execute(
+            "INSERT INTO watchlist (symbol, name, market, created_at, updated_at) VALUES ('688522', '纳睿雷达', 'sh', '2026-12-06', '2026-12-06')"
+        )
+        v1_dp = {
+            "as_of": "2026-12-06T20:00:00",
+            "quote": {"price": 50.00},
+            "technicals": {"atr14": 1.50, "last_close": 50.00},
+            "time_ctx": {
+                "iso_week": "2026-W50",
+                "week_label": "2026-W50 (12/07-12/11)",
+                "start_date": "2026-12-07",
+                "end_date": "2026-12-11",
+                "remaining_trading_days": 5,
+                "latest_close_date": "2026-12-04",
+                "generated_at": "2026-12-06 20:00:00",
+            },
+        }
+        cur1 = conn.execute(
+            """
+            INSERT INTO predictions (
+                symbol, week_label, version, parent_id, status,
+                lights_rating, expected_direction, expected_low_pct, expected_high_pct,
+                confidence, support_price, resistance_price,
+                data_packet_json, bull_r1_json, bear_r1_json, judge_r1_json,
+                bull_r2_json, bear_r2_json, judge_r2_json,
+                position_advice_json, invalidation_triggers_json, token_usage_json, created_at
+            ) VALUES ('688522', '2026-W50 (12/07-12/11)', 1, NULL, 'DONE', '谨慎关灯', 'DOWN', -5.0, -1.0, 65, 47.5, 51.5, ?, '{}', '{}', '{}', '{}', '{}', '{}', '{}', '[]', '{}', '2026-12-06T20:05:00')
+            """,
+            (_json.dumps(v1_dp),),
+        )
+        v1_id = int(cur1.lastrowid)
+
+        v2_dp = {
+            "as_of": "2026-12-08T19:00:00",
+            "quote": {"price": 51.00},
+            "technicals": {"atr14": 1.50, "last_close": 51.00},
+            "time_ctx": {
+                "iso_week": "2026-W50",
+                "week_label": "2026-W50 (12/09-12/11 本周剩余3日)",
+                "start_date": "2026-12-09",
+                "end_date": "2026-12-11",
+                "remaining_trading_days": 3,
+                "latest_close_date": "2026-12-08",
+                "generated_at": "2026-12-08 19:00:00",
+            },
+        }
+        cur2 = conn.execute(
+            """
+            INSERT INTO predictions (
+                symbol, week_label, version, parent_id, status,
+                lights_rating, expected_direction, expected_low_pct, expected_high_pct,
+                confidence, support_price, resistance_price,
+                data_packet_json, bull_r1_json, bear_r1_json, judge_r1_json,
+                bull_r2_json, bear_r2_json, judge_r2_json,
+                position_advice_json, invalidation_triggers_json, token_usage_json, created_at
+            ) VALUES ('688522', '2026-W50 (12/09-12/11 本周剩余3日)', 2, ?, 'DONE', '小口吃肉', 'UP', 1.0, 6.0, 76, 50.0, 54.5, ?, '{}', '{}', '{}', '{}', '{}', '{}', '{}', '[]', '{}', '2026-12-08T19:05:00')
+            """,
+            (v1_id, _json.dumps(v2_dp)),
+        )
+        v2_id = int(cur2.lastrowid)
+
+    stock_bars = [
+        {"date": "2026-12-04", "open": 49.8, "high": 50.2, "low": 49.5, "close": 50.0},
+        {"date": "2026-12-07", "open": 50.1, "high": 50.8, "low": 49.9, "close": 50.5},
+        {"date": "2026-12-08", "open": 50.5, "high": 51.2, "low": 50.3, "close": 51.0},
+        {"date": "2026-12-09", "open": 51.2, "high": 52.8, "low": 51.0, "close": 52.5},
+        {"date": "2026-12-11", "open": 52.5, "high": 53.6, "low": 52.2, "close": 53.0},  # Full week +6.0%, v2 window +3.92%
+    ]
+    bench_bars = [
+        {"date": "2026-12-04", "open": 995.0, "high": 1005.0, "low": 990.0, "close": 1000.0},
+        {"date": "2026-12-07", "open": 1000.0, "high": 1010.0, "low": 998.0, "close": 1005.0},
+        {"date": "2026-12-08", "open": 1005.0, "high": 1012.0, "low": 1002.0, "close": 1010.0},
+        {"date": "2026-12-11", "open": 1010.0, "high": 1022.0, "low": 1008.0, "close": 1020.0},  # STAR 50 +2.0%
+    ]
+
+    async def _mock_kline(symbol: str, period: str = "day", count: int = 60, adjust: str = "qfq"):
+        if symbol == "sh000688":
+            return {"status": "ok", "bars": bench_bars}
+        return {"status": "ok", "bars": stock_bars}
+
+    async def _mock_ann(code: str, limit: int = 12):
+        return {
+            "status": "ok",
+            "items": [
+                {"date": "2026-12-01", "title": "上周旧公告不应混入", "category": "日常", "is_risk_flag": False},
+                {"date": "2026-12-09", "title": "纳睿雷达：新签水利相控阵雷达重大合同公告", "category": "重大合同", "is_risk_flag": False},
+            ],
+        }
+
+    async def _mock_news(code: str, name: str = "", limit: int = 12):
+        return {"status": "ok", "items": []}
+
+    monkeypatch.setattr(review_mod, "fetch_tx_kline_async", _mock_kline)
+    monkeypatch.setattr(review_mod, "fetch_stock_announcements", _mock_ann)
+    monkeypatch.setattr(review_mod, "fetch_stock_news", _mock_news)
+
+    class CustomReviewGemini(MockGemini):
+        async def generate(self, system_prompt: str, user_prompt: str, **kwargs: Any) -> LLMResponse:
+            self.all_prompts.append((system_prompt, user_prompt))
+            payload = {
+                "bull_score": 86,
+                "bear_score": 52,
+                "judge_score": 84,
+                "review_markdown": "### 一、实盘与超额 Alpha 对照\n新签合同催化跑出显著超额。",
+                "lessons": [
+                    {
+                        "lesson": "当在手订单释放叠加板块放量时，周中突破前高应及时由防守转为顺势跟随",
+                        "category": "财报事件",
+                        "scope": "STOCK",
+                        "confidence_tier": "STRUCTURAL",
+                    },
+                    {
+                        "lesson": "每逢周三尾盘冲高必卖",
+                        "category": "情绪周期",
+                        "scope": "STOCK",
+                        "confidence_tier": "STRUCTURAL",  # Calendar superstition must be auto-demoted to OBSERVATION (inactive)!
+                    },
+                ],
+            }
+            return LLMResponse(text=_json.dumps(payload, ensure_ascii=False), provider="gemini", model="gemini-4-carbon")
+
+    cg = CustomReviewGemini()
+    rv = asyncio.run(
+        run_weekly_review(
+            db=db,
+            prediction_id=v2_id,
+            gemini_client=cg,
+            now_dt=datetime(2026, 12, 11, 16, 0, tzinfo=cn_tz),
+        )
+    )
+    assert rv["benchmark_symbol"] == "sh000688"
+    assert rv["benchmark_pct"] == 2.0
+    assert rv["alpha_pct"] == 4.0  # +6.0% - +2.0%
+    assert rv["v1_direction_hit"] is False
+    assert rv["direction_hit"] is True
+    assert rv["analytics"]["revision_outcome"]["code"] == "POSITIVE_FIX"
+    assert len(rv["analytics"]["intraweek_facts"]) == 1
+    assert "新签水利相控阵雷达重大合同" in rv["analytics"]["intraweek_facts"][0]["title"]
+
+    sb = get_review_scoreboard(db, symbol="688522")
+    assert sb["stats"]["v1_direction_hit_rate_pct"] == 0.0
+    assert sb["stats"]["direction_hit_rate_pct"] == 100.0
+    assert sb["stats"]["positive_revisions"] == 1
+    assert sb["stats"]["avg_alpha_pct"] == 4.0
+
+    # Structural lesson is active=1; weekday calendar superstition is quarantined as OBSERVATION (active=0)
+    mems_by_cat = {m["category"]: m for m in sb["memories"]}
+    assert mems_by_cat["财报事件"]["active"] == 1
+    assert mems_by_cat["财报事件"]["confidence_tier"] == "STRUCTURAL"
+    assert mems_by_cat["情绪周期"]["active"] == 0
+    assert mems_by_cat["情绪周期"]["confidence_tier"] == "OBSERVATION"

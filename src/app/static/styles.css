@@ -7526,6 +7526,11 @@ html:not(.is-desktop-client) .window-root {
   color: #ffffff;
 }
 
+#prediction-report-view .ed-front-directive.is-warn {
+  border-left-color: #e5ad4c;
+  color: #f6d38b;
+}
+
 #prediction-report-view .ed-front-note {
   margin: 10px 0 6px 18.5px;
   max-width: 680px;

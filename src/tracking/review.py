@@ -1,48 +1,159 @@
-"""Weekend objective review, scoreboard analytics, and AI lesson memory loop."""
+"""Weekend objective review, benchmark alpha, path-dependency audit, and anti-overfitting memory loop."""
 
 from __future__ import annotations
 
+import asyncio
 import json
+import math
 import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from src.data.kline import compute_window_performance_from_bars, fetch_tx_kline_async
+from src.data.market_intel import fetch_stock_announcements, fetch_stock_news
 from src.db import Database, now_iso
 from src.debate.engine import get_prediction_detail
 from src.llm.clients import GeminiClient, build_clients_from_settings, extract_json_object
 
 CN_TZ = timezone(timedelta(hours=8))
 
-WEEKLY_REVIEW_SYSTEM = """你是【A股投研复盘教练】。
-本自然周交易已经结束，你将拿到：
-1. 本周初（v1）及周中历次更新（v2/v3…）的完整决策轨迹（含各版核心结论、多空一二轮论点与周中快检记录）；
-2. 本周真实的开/高/低/收盘价与整周涨跌幅，以及每个版本在其自身覆盖交易日窗口内的真实涨跌幅与客观方向/区间命中结果。
+WEEKLY_REVIEW_SYSTEM = """你是【A股量化投研复盘教练】。
+本自然周交易已经结束，你将拿到完整的**开卷实盘档案**：
+1. 本周初（v1）及周中历次更新（v2/v3…）的决策轨迹、多空一二轮论点与周中快检记录；
+2. 本周真实的逐日 OHLCV 走势、对标市场指数同期涨跌幅与**超额收益 Alpha**；
+3. 机器确定性核算的：**个股 ATR 自适应方向/区间命中结果**（含 v1 初判 vs 终审版各自窗口对照）、**周内路径与止损/压力位触发核验（path_audit）**；
+4. 系统自动补抓的**本周内新增公告、个股资讯与联网催化事实（intraweek_facts）**。
 
-请你做一次极其诚实、不甩锅、可沉淀的周末单次全轨迹复盘：
-- 分别给多方、空方、裁判打分（0~100分，结合真实走势与论证逻辑质量）；
-- 若本周存在多版更新（v1→v2→v3…），必须结合各版本自身的窗口涨跌幅与改判摘要专门点评【周中动态调整轨迹】：每次周中重跑/修正究竟是“关键拐点及时纠偏”，还是“被日内洗盘噪音带偏了方向”；
-- 拆解本周真正主导涨跌的核心因子是什么，推演漏掉了什么；
-- 提炼 1~3 条**高复用价值的经验教训**，供以后再次推演该股或大A时自动注入记忆库！
+请你做一次严守实证逻辑、不事后编故事的周末全轨迹复盘：
+- **Alpha 与 Beta 剥离归因**：结合对标指数涨跌幅与 `intraweek_facts` 中的周内真实公告/催化，区分本周涨跌究竟来自「大盘/板块系统性 Beta」、「周内突发新事件」，还是「周初多空预判的个股基本面/筹码逻辑兑现」；严禁无视周内新事件去强套周初旧论点！
+- **实盘路径与预案可交易性核验**：重点结合 `path_audit` 检查周内高低点触发顺序——是否存在「周五收盘虽看对，但周中先跌破支撑位把持仓洗盘打止损」或「冲高触及压力位提供有效兑现窗口」的情况；
+- **周中改判净增益评估**：若存在多版更新（v1→v2…），对照 `v1` 与终局版的各自窗口命中结果，诚实评判周中重推是「关键拐点及时纠偏」还是「被日内洗盘噪音带偏」；
+- **防过拟合经验提炼（0~2 条，宁缺毋滥！）**：
+  - 严禁把单周偶然的日历巧合（如“周三冲高回落所以以后周三都要卖”）总结成规律！
+  - 若本周走势仅属常规随机波动或大盘普涨普跌、无新的结构性认知盲区，`lessons` **允许且应该输出空数组 `[]`**！
+  - 若确有高价值教训，必须写成带明确前置触发条件的因果纪律（如：`当【量能/筹码/事件前置条件】出现时，需警惕/采取【应对】`），并诚实标注 `confidence_tier`：
+    - `"STRUCTURAL"`：明确的数据/机制盲区（如漏看解禁/转债/财报口径/板块虹吸）或高确定性风控铁律（默认激活注入后续推演）；
+    - `"OBSERVATION"`：仅基于本周单次样本的股性观察（存入记忆库待观察，默认不自动激活，避免近因偏差）。
 
 严格输出 JSON 对象：
 {
   "bull_score": 0到100整数,
   "bear_score": 0到100整数,
   "judge_score": 0到100整数,
-  "review_markdown": "结构化中文复盘报告（Markdown，含：一、实盘对照；二、多空裁判与周中版本轨迹点评；三、核心归因；四、下周改进建议）",
+  "review_markdown": "结构化中文复盘报告（Markdown，含：### 一、实盘与超额 Alpha 对照；### 二、周内路径与预案执行核验；### 三、多空论据与周中改判点评；### 四、核心驱动归因与改进）",
   "lessons": [
     {
-      "lesson": "一条精炼可执行的经验教训（40~80字）",
+      "lesson": "带明确前置触发条件的可执行纪律（40~85字）",
       "category": "情绪周期 | 资金筹码 | 财报事件 | 板块联动 | 风险控制",
-      "scope": "STOCK 或 GLOBAL（仅当对全市场通用时写 GLOBAL，否则写 STOCK）"
+      "scope": "STOCK 或 GLOBAL（仅当对全市场通用时写 GLOBAL，否则写 STOCK）",
+      "confidence_tier": "STRUCTURAL 或 OBSERVATION"
     }
   ]
 }"""
 
+_CALENDAR_SUPERSTITION_RE = re.compile(
+    r"每逢?周[一二三四五]|逢周[一二三四五]必|周[一二三四五]固定|周[一二三四五]律例|周[一二三四五]必(?:跌|涨|卖|买)"
+)
 
-def evaluate_objective_hit(pred: dict[str, Any], actual_pct: float) -> tuple[int, int]:
-    """Deterministically evaluate direction_hit (0/1) and range_hit (0/1)."""
+
+def resolve_benchmark_for_symbol(symbol: str) -> tuple[str, str]:
+    """Map an A-share stock code to its most representative market benchmark index."""
+    s = str(symbol or "").strip().lower()
+    if s.startswith(("sh", "sz", "bj")) and len(s) >= 8:
+        s = s[2:]
+    if s.startswith("688"):
+        return "sh000688", "科创50"
+    if s.startswith(("300", "301")):
+        return "sz399006", "创业板指"
+    if s.startswith("00"):
+        return "sz399001", "深证成指"
+    return "sh000001", "上证指数"
+
+
+def extract_daily_atr_pct(
+    pred: dict[str, Any],
+    prev_bars: list[dict[str, Any]] | None = None,
+) -> float | None:
+    """Extract stock-specific daily ATR% from prediction data_packet or trailing daily bars."""
+    dp = pred.get("data_packet") or {}
+    tech = dp.get("technicals") or {}
+    quote = dp.get("quote") or {}
+    ws = dp.get("weekly_structure") or {}
+
+    ref_px = 0.0
+    for cand in (quote.get("price"), tech.get("last_close")):
+        try:
+            v = float(cand or 0)
+            if v > 0:
+                ref_px = v
+                break
+        except (TypeError, ValueError):
+            pass
+
+    try:
+        atr14 = float(tech.get("atr14") or 0)
+        if atr14 > 0 and ref_px > 0:
+            return round((atr14 / ref_px) * 100.0, 3)
+    except (TypeError, ValueError):
+        pass
+
+    try:
+        wk_atr = float(ws.get("weekly_atr_est_pct") or 0)
+        if wk_atr > 0:
+            return round(wk_atr / math.sqrt(5.0), 3)
+    except (TypeError, ValueError):
+        pass
+
+    if prev_bars and len(prev_bars) >= 5:
+        tail = prev_bars[-15:]
+        trs: list[float] = []
+        for idx in range(1, len(tail)):
+            pc = float(tail[idx - 1].get("close") or 0)
+            hi = float(tail[idx].get("high") or 0)
+            lo = float(tail[idx].get("low") or 0)
+            if pc <= 0 or hi <= 0 or lo <= 0:
+                continue
+            tr = max(hi - lo, abs(hi - pc), abs(lo - pc))
+            trs.append((tr / pc) * 100.0)
+        if trs:
+            return round(sum(trs) / len(trs), 3)
+
+    return None
+
+
+def compute_adaptive_hit_thresholds(
+    daily_atr_pct: float | None,
+    window_days: int = 5,
+) -> dict[str, float]:
+    """Scale noise floor and sideways band to the stock's own volatility and window length."""
+    if daily_atr_pct is None or daily_atr_pct <= 0:
+        return {
+            "daily_atr_pct": 0.0,
+            "window_sigma_pct": 0.0,
+            "dir_threshold_pct": 0.30,
+            "sideways_band_pct": 2.50,
+        }
+    t = max(1, min(5, int(window_days or 5)))
+    sigma_t = float(daily_atr_pct) * math.sqrt(float(t))
+    dir_th = round(max(0.30, min(1.25, 0.18 * sigma_t)), 2)
+    sw_band = round(max(1.80, min(5.50, 0.65 * sigma_t)), 2)
+    return {
+        "daily_atr_pct": round(float(daily_atr_pct), 2),
+        "window_sigma_pct": round(sigma_t, 2),
+        "dir_threshold_pct": dir_th,
+        "sideways_band_pct": sw_band,
+    }
+
+
+def evaluate_objective_hit(
+    pred: dict[str, Any],
+    actual_pct: float,
+    *,
+    benchmark_pct: float | None = None,
+    daily_atr_pct: float | None = None,
+    window_days: int = 5,
+) -> tuple[int, int]:
+    """Deterministically evaluate direction_hit (0/1) and range_hit (0/1) with ATR & Beta calibration."""
     low = pred.get("expected_low_pct")
     high = pred.get("expected_high_pct")
     if low is not None and high is not None:
@@ -51,15 +162,278 @@ def evaluate_objective_hit(pred: dict[str, Any], actual_pct: float) -> tuple[int
     else:
         range_hit = 0
 
+    th = compute_adaptive_hit_thresholds(daily_atr_pct, window_days=window_days)
+    dir_th = th["dir_threshold_pct"]
+    sw_band = th["sideways_band_pct"]
+    alpha = (actual_pct - float(benchmark_pct)) if benchmark_pct is not None else None
+
     direction = str(pred.get("expected_direction") or "SIDEWAYS").upper()
     if direction == "UP":
-        direction_hit = 1 if actual_pct > 0.3 else 0
+        if benchmark_pct is not None and alpha is not None:
+            # Strip fake bull hit when broad market surges >=3.5% but stock barely moves and lags badly
+            if benchmark_pct >= 3.5 and actual_pct < max(dir_th, 0.8) and alpha <= -2.5:
+                direction_hit = 0
+            elif actual_pct > dir_th:
+                direction_hit = 1
+            # Recognize genuine strong alpha resilience during a broad market selloff (<=-2.0%)
+            elif benchmark_pct <= -2.0 and alpha >= 2.0 and actual_pct >= -0.8:
+                direction_hit = 1
+            else:
+                direction_hit = 0
+        else:
+            direction_hit = 1 if actual_pct > dir_th else 0
     elif direction == "DOWN":
-        direction_hit = 1 if actual_pct < -0.3 else 0
+        if benchmark_pct is not None and alpha is not None:
+            if benchmark_pct <= -3.5 and actual_pct > -max(dir_th, 0.8) and alpha >= 2.5:
+                direction_hit = 0
+            elif actual_pct < -dir_th:
+                direction_hit = 1
+            elif benchmark_pct >= 2.0 and alpha <= -2.0 and actual_pct <= 0.8:
+                direction_hit = 1
+            else:
+                direction_hit = 0
+        else:
+            direction_hit = 1 if actual_pct < -dir_th else 0
     else:
-        # SIDEWAYS hits if return stays within ±2.5% OR lands inside the Judge's own calibrated sideways band
-        direction_hit = 1 if (abs(actual_pct) <= 2.5 or range_hit == 1) else 0
+        # SIDEWAYS hits if return stays within stock's ATR sideways band OR lands inside Judge's calibrated band
+        direction_hit = 1 if (abs(actual_pct) <= sw_band or range_hit == 1) else 0
     return direction_hit, range_hit
+
+
+def evaluate_path_execution(
+    pred: dict[str, Any],
+    window_bars: list[dict[str, Any]],
+    base_close: float | None,
+) -> dict[str, Any]:
+    """Audit intra-week price path against support/resistance playbooks to catch stop-loss whipsaws."""
+    if not window_bars or not base_close or base_close <= 0:
+        return {
+            "code": "NO_BARS",
+            "label": "逐日路径未载入",
+            "summary": "无逐日 K 线明细，仅按期末收盘点对点核验",
+            "stop_whipsaw_risk": False,
+        }
+
+    sup = float(pred["support_price"]) if pred.get("support_price") is not None else None
+    res = float(pred["resistance_price"]) if pred.get("resistance_price") is not None else None
+    direction = str(pred.get("expected_direction") or "SIDEWAYS").upper()
+
+    high_bar = max(window_bars, key=lambda b: float(b.get("high") or 0))
+    low_bar = min(window_bars, key=lambda b: float(b.get("low") or 1e12))
+    max_high = float(high_bar["high"])
+    min_low = float(low_bar["low"])
+    final_close = float(window_bars[-1]["close"])
+
+    max_runup_pct = round(((max_high - base_close) / base_close) * 100.0, 2)
+    max_drawdown_pct = round(((min_low - base_close) / base_close) * 100.0, 2)
+
+    first_break_sup_date = ""
+    close_broke_sup = False
+    first_touch_res_date = ""
+    for idx, b in enumerate(window_bars):
+        b_low = float(b.get("low") or 0)
+        b_high = float(b.get("high") or 0)
+        b_close = float(b.get("close") or 0)
+        b_date = str(b.get("date") or f"D{idx + 1}")
+        if sup and sup > 0:
+            if not first_break_sup_date and b_low < sup:
+                first_break_sup_date = b_date
+            if b_close < sup:
+                close_broke_sup = True
+        if res and res > 0 and not first_touch_res_date and b_high >= res:
+            first_touch_res_date = b_date
+
+    sup_breach_pct = round(((min_low - sup) / sup) * 100.0, 2) if (sup and sup > 0 and min_low < sup) else 0.0
+    recovered_above_sup = bool(sup and final_close >= sup)
+
+    # Detect classic stop-loss whipsaw: bullish/sideways plan pierced support meaningfully (>0.8% or close < sup)
+    # before rebounding above support by Friday close.
+    whipsaw = bool(
+        direction in {"UP", "SIDEWAYS"}
+        and first_break_sup_date
+        and (sup_breach_pct <= -0.8 or close_broke_sup)
+        and recovered_above_sup
+    )
+
+    if whipsaw:
+        code = "STOPPED_OUT_WHIPSAW"
+        label = "先破支撑后拉回 · 洗盘打损警示"
+        summary = (
+            f"{first_break_sup_date} 盘中最低下探 ¥{min_low:.2f}（跌穿支撑位 ¥{sup:.2f} 达 {sup_breach_pct:.2f}%），"
+            f"随后反抽收于 ¥{final_close:.2f}；期末价格虽回升，但实盘按破位止损纪律易被中途震出局，支撑安全垫偏窄。"
+        )
+    elif first_break_sup_date and sup and final_close < sup:
+        code = "SUPPORT_BROKEN"
+        label = "跌破支撑位 · 风控防线触发"
+        summary = (
+            f"{first_break_sup_date} 失守支撑位 ¥{sup:.2f}，周内最低 ¥{min_low:.2f}（最大回撤 {max_drawdown_pct:+.2f}%），"
+            f"收官 ¥{final_close:.2f} 未能收复支撑，破位防守预案被实质触发。"
+        )
+    elif first_touch_res_date and res and final_close >= res:
+        code = "RESISTANCE_BREAKOUT"
+        label = "突破压力位并站稳"
+        summary = (
+            f"{first_touch_res_date} 触及压力位 ¥{res:.2f}，周内最高 ¥{max_high:.2f}（最大上冲 {max_runup_pct:+.2f}%），"
+            f"收官 ¥{final_close:.2f} 站稳压力位上方。"
+        )
+    elif first_touch_res_date and res and final_close < res:
+        code = "RESISTANCE_REJECTED"
+        label = "冲高触压回落 · 兑现窗口有效"
+        summary = (
+            f"{first_touch_res_date} 上探触及压力位 ¥{res:.2f}（最高 ¥{max_high:.2f}，上冲 {max_runup_pct:+.2f}%），"
+            f"其后回落收于 ¥{final_close:.2f}，压力位高抛兑现预案有效。"
+        )
+    elif sup and sup > 0 and min_low >= sup and ((min_low - sup) / sup) <= 0.015:
+        code = "SUPPORT_HELD"
+        label = "回踩支撑有效承接"
+        summary = (
+            f"{low_bar.get('date')} 最低回踩 ¥{min_low:.2f}，在预设支撑位 ¥{sup:.2f} 上方获有效承接，收于 ¥{final_close:.2f}。"
+        )
+    else:
+        code = "CLEAN_CORRIDOR"
+        label = "预设走廊内平稳运行"
+        corridor_txt = (
+            f"[¥{sup:.2f}, ¥{res:.2f}]" if (sup and res) else "预期波动走廊"
+        )
+        summary = (
+            f"全周高低点 ¥{min_low:.2f} ~ ¥{max_high:.2f}（上冲 {max_runup_pct:+.2f}% / 回撤 {max_drawdown_pct:+.2f}%）"
+            f"全程处于 {corridor_txt} 内，未触发破位止损。"
+        )
+
+    return {
+        "code": code,
+        "label": label,
+        "summary": summary,
+        "stop_whipsaw_risk": whipsaw,
+        "max_runup_pct": max_runup_pct,
+        "max_runup_date": str(high_bar.get("date") or ""),
+        "max_drawdown_pct": max_drawdown_pct,
+        "max_drawdown_date": str(low_bar.get("date") or ""),
+        "first_break_support_date": first_break_sup_date,
+        "support_breach_pct": sup_breach_pct,
+        "first_touch_resistance_date": first_touch_res_date,
+    }
+
+
+def classify_revision_value_add(
+    has_revisions: bool,
+    v1_dir_hit: int,
+    v1_rng_hit: int,
+    final_dir_hit: int,
+    final_rng_hit: int,
+) -> dict[str, Any]:
+    """Quantify whether midweek revisions genuinely improved accuracy over the initial v1 thesis."""
+    if not has_revisions:
+        return {"code": "SINGLE_V1", "label": "单版初判到底", "net_gain": 0}
+
+    v1_pts = int(bool(v1_dir_hit)) * 2 + int(bool(v1_rng_hit))
+    final_pts = int(bool(final_dir_hit)) * 2 + int(bool(final_rng_hit))
+    if final_pts > v1_pts:
+        return {"code": "POSITIVE_FIX", "label": "周中及时纠偏（正向增益）", "net_gain": 1}
+    if final_pts < v1_pts:
+        return {"code": "NEGATIVE_NOISE", "label": "周中改判负优化（被盘中噪音带偏）", "net_gain": -1}
+    if final_dir_hit:
+        return {"code": "MAINTAINED_HIT", "label": "周中更新维持正确方向", "net_gain": 0}
+    return {"code": "STILL_MISSED", "label": "周中修正仍未命中", "net_gain": 0}
+
+
+async def collect_intraweek_facts(
+    code: str,
+    name: str,
+    after_date: str,
+    until_date: str | None,
+    search_client: Any = None,
+) -> list[dict[str, Any]]:
+    """Fetch objective intra-week announcements, stock news, and web catalysts so review never guesses blindly."""
+    tasks: list[Any] = [
+        fetch_stock_announcements(code, limit=12),
+        fetch_stock_news(code, name=name, limit=12),
+    ]
+    do_web = bool(search_client is not None and getattr(search_client, "enabled", False))
+    if do_web:
+        ym = (until_date or after_date or "")[:7]
+        q = f"{name} {code} {ym} 公告 异动 催化 业绩 行业".strip()
+        tasks.append(search_client.search(q, count=5, freshness="oneWeek"))
+
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    ann_res = results[0] if len(results) > 0 and isinstance(results[0], dict) else {}
+    news_res = results[1] if len(results) > 1 and isinstance(results[1], dict) else {}
+    web_res = results[2] if len(results) > 2 and isinstance(results[2], list) else []
+
+    facts: list[dict[str, Any]] = []
+    seen_titles: set[str] = set()
+
+    def _in_week(dt_str: str) -> bool:
+        d = str(dt_str or "").strip()[:10]
+        if len(d) < 10 or not d[:4].isdigit():
+            return True
+        if after_date and d <= after_date:
+            return False
+        if until_date and d > until_date:
+            return False
+        return True
+
+    def _push(kind: str, title: str, snippet: str, dt_s: str, url: str = "", source: str = "", risk: bool = False) -> None:
+        t = str(title or "").strip()
+        if not t:
+            return
+        norm = re.sub(r"[\s\W_]+", "", t.lower())[:26]
+        if not norm or norm in seen_titles:
+            return
+        seen_titles.add(norm)
+        facts.append(
+            {
+                "kind": kind,
+                "title": t,
+                "snippet": str(snippet or "").strip()[:220],
+                "date": str(dt_s or "").strip()[:16],
+                "url": str(url or "").strip(),
+                "source": str(source or kind).strip(),
+                "is_risk_flag": bool(risk),
+            }
+        )
+
+    for a in (ann_res.get("items") or []):
+        dt_s = str(a.get("date") or "")[:10]
+        if _in_week(dt_s):
+            _push(
+                "公司公告",
+                a.get("title") or "",
+                a.get("category") or "交易所正式披露公告",
+                dt_s,
+                source="东方财富公告",
+                risk=bool(a.get("is_risk_flag")),
+            )
+
+    for n in (news_res.get("items") or []):
+        dt_s = str(n.get("date") or n.get("time") or "")
+        if _in_week(dt_s):
+            _push(
+                "周内资讯",
+                n.get("title") or "",
+                n.get("content") or n.get("snippet") or "",
+                dt_s,
+                url=n.get("url") or "",
+                source=n.get("media") or n.get("source") or "个股资讯",
+            )
+            if len(facts) >= 10:
+                break
+
+    for w in web_res:
+        if not isinstance(w, dict):
+            continue
+        _push(
+            "联网核验",
+            w.get("title") or "",
+            w.get("snippet") or "",
+            w.get("date") or "",
+            url=w.get("url") or "",
+            source=w.get("site") or "联网检索",
+        )
+        if len(facts) >= 12:
+            break
+
+    return facts
 
 
 def resolve_review_after_date(pred: dict[str, Any]) -> str:
@@ -174,14 +548,55 @@ def ensure_natural_week_closed(week_end_date: str | None, now_dt: datetime | Non
         )
 
 
+def _normalize_and_filter_lessons(raw_lessons: Any) -> list[dict[str, Any]]:
+    """Sanitize LLM lessons, cap at 2 high-signal items, and quarantine calendar superstitions as OBSERVATION."""
+    if not isinstance(raw_lessons, list):
+        return []
+    curated: list[dict[str, Any]] = []
+    seen_norms: set[str] = set()
+    for item in raw_lessons:
+        if not isinstance(item, dict):
+            continue
+        txt = str(item.get("lesson") or "").strip()
+        if len(txt) < 8:
+            continue
+        norm = re.sub(r"[\s\W_]+", "", txt.lower())[:28]
+        if norm in seen_norms:
+            continue
+        seen_norms.add(norm)
+
+        scope = "GLOBAL" if str(item.get("scope") or "STOCK").strip().upper() == "GLOBAL" else "STOCK"
+        category = str(item.get("category") or "GENERAL").strip() or "GENERAL"
+        tier_raw = str(item.get("confidence_tier") or "STRUCTURAL").strip().upper()
+        tier = "OBSERVATION" if tier_raw == "OBSERVATION" else "STRUCTURAL"
+
+        # Auto-quarantine unconditioned weekday superstitions (e.g. "每周三必卖") so single-week noise isn't auto-injected
+        if _CALENDAR_SUPERSTITION_RE.search(txt):
+            tier = "OBSERVATION"
+
+        curated.append(
+            {
+                "lesson": txt,
+                "category": category,
+                "scope": scope,
+                "confidence_tier": tier,
+            }
+        )
+        if len(curated) >= 2:
+            break
+    return curated
+
+
 async def run_weekly_review(
     db: Database,
     prediction_id: int,
     actual_override: dict[str, Any] | None = None,
     gemini_client: GeminiClient | None = None,
+    search_client: Any = None,
     now_dt: datetime | None = None,
+    skip_fact_fetch: bool = False,
 ) -> dict[str, Any]:
-    """Run ONE unified weekend review across the entire natural-week dossier (v1->v2->v3...) and store lessons."""
+    """Run ONE unified weekend review across the entire natural-week dossier with Alpha, ATR, Path, and Fact grounding."""
     clicked_pred = get_prediction_detail(db, prediction_id)
     code = clicked_pred["symbol"]
     name = clicked_pred["stock_name"]
@@ -197,13 +612,21 @@ async def run_weekly_review(
     anchor_pred_id = int(final_pred["id"])
 
     if gemini_client is None:
-        gemini_client, _, _ = build_clients_from_settings(db.get_all_settings())
+        gemini_client, _, built_search = build_clients_from_settings(db.get_all_settings())
+        if search_client is None:
+            search_client = built_search
 
     v1_time_ctx = (v1_pred.get("data_packet") or {}).get("time_ctx") or {}
     target_days = int(v1_time_ctx.get("remaining_trading_days") or 5)
     week_end_date = resolve_review_week_end_date(v1_pred)
+    review_after_date = resolve_review_after_date(v1_pred)
+    bench_code, bench_name = resolve_benchmark_for_symbol(code)
 
     all_bars: list[dict[str, Any]] | None = None
+    bench_bars: list[dict[str, Any]] | None = None
+    intraweek_facts: list[dict[str, Any]] = []
+    benchmark_pct: float | None = None
+
     if actual_override is not None:
         actual = {
             "status": "ok",
@@ -213,14 +636,40 @@ async def run_weekly_review(
             "actual_low": float(actual_override["actual_low"]),
             "actual_pct": float(actual_override["actual_pct"]),
             "trading_days": int(actual_override.get("trading_days", target_days)),
+            "base_close": float(actual_override.get("base_close") or actual_override["actual_open"]),
+            "bars": actual_override.get("bars") or [],
         }
+        if actual_override.get("benchmark_pct") is not None:
+            benchmark_pct = float(actual_override["benchmark_pct"])
     else:
         ensure_natural_week_closed(week_end_date, now_dt=now_dt)
-        kline_res = await fetch_tx_kline_async(code, period="day", count=60, adjust="qfq")
+        fetch_coros: list[Any] = [
+            fetch_tx_kline_async(code, period="day", count=60, adjust="qfq"),
+            fetch_tx_kline_async(bench_code, period="day", count=60, adjust="none"),
+        ]
+        if not skip_fact_fetch:
+            fetch_coros.append(
+                collect_intraweek_facts(
+                    code=code,
+                    name=name,
+                    after_date=review_after_date,
+                    until_date=week_end_date,
+                    search_client=search_client,
+                )
+            )
+        gathered = await asyncio.gather(*fetch_coros, return_exceptions=True)
+        kline_res = gathered[0] if isinstance(gathered[0], dict) else {"status": "failed"}
         if kline_res.get("status") != "ok":
             raise ValueError(kline_res.get("error") or "无法获取本周真实 K 线行情")
         all_bars = kline_res["bars"]
-        review_after_date = resolve_review_after_date(v1_pred)
+
+        bench_res = gathered[1] if len(gathered) > 1 and isinstance(gathered[1], dict) else {"status": "failed"}
+        if bench_res.get("status") == "ok" and bench_res.get("bars"):
+            bench_bars = bench_res["bars"]
+
+        if len(gathered) > 2 and isinstance(gathered[2], list):
+            intraweek_facts = gathered[2]
+
         actual = compute_window_performance_from_bars(
             all_bars,
             after_date=review_after_date,
@@ -231,37 +680,107 @@ async def run_weekly_review(
         if actual.get("status") != "ok":
             raise ValueError(actual.get("error") or "无法获取本周真实 K 线行情")
 
-    # Evaluate each version against ITS OWN remaining-week window so midweek revisions are never judged on Monday's move
+        if bench_bars:
+            bench_perf = compute_window_performance_from_bars(
+                bench_bars,
+                after_date=review_after_date,
+                until_date=week_end_date,
+                max_trading_days=max(1, min(5, target_days)),
+            )
+            if bench_perf.get("status") == "ok":
+                benchmark_pct = float(bench_perf["actual_pct"])
+
+    alpha_pct = round(float(actual["actual_pct"]) - benchmark_pct, 2) if benchmark_pct is not None else None
+    prev_bars_for_atr = [b for b in (all_bars or []) if b["date"] <= review_after_date]
+    daily_atr_pct = extract_daily_atr_pct(v1_pred, prev_bars=prev_bars_for_atr)
+    week_thresholds = compute_adaptive_hit_thresholds(daily_atr_pct, window_days=int(actual.get("trading_days") or target_days))
+
+    # Evaluate each version against ITS OWN remaining-week window, ATR volatility scale, and matching benchmark window
     per_version_eval: dict[int, dict[str, Any]] = {}
     for vk in full_versions:
         vid = int(vk["id"])
+        vk_tc = (vk.get("data_packet") or {}).get("time_ctx") or {}
+        vk_days = max(1, min(5, int(vk_tc.get("remaining_trading_days") or target_days)))
+        vk_after = resolve_review_after_date(vk)
+        vk_bench_pct = benchmark_pct
+        vk_bars: list[dict[str, Any]] = actual.get("bars") or []
+
         if all_bars is not None:
-            vk_tc = (vk.get("data_packet") or {}).get("time_ctx") or {}
-            vk_days = max(1, min(5, int(vk_tc.get("remaining_trading_days") or target_days)))
             vk_perf = compute_window_performance_from_bars(
                 all_bars,
-                after_date=resolve_review_after_date(vk),
+                after_date=vk_after,
                 until_date=week_end_date,
                 max_trading_days=vk_days,
                 anchor_price=resolve_intraday_anchor_price(vk),
             )
-            vk_pct = float(vk_perf["actual_pct"]) if vk_perf.get("status") == "ok" else float(actual["actual_pct"])
-            vk_base = vk_perf.get("base_close") if vk_perf.get("status") == "ok" else actual.get("base_close")
+            if vk_perf.get("status") == "ok":
+                vk_pct = float(vk_perf["actual_pct"])
+                vk_base = vk_perf.get("base_close")
+                vk_bars = vk_perf.get("bars") or []
+                vk_days_real = int(vk_perf.get("trading_days") or vk_days)
+            else:
+                vk_pct = float(actual["actual_pct"])
+                vk_base = actual.get("base_close")
+                vk_days_real = int(actual.get("trading_days") or vk_days)
+
+            if bench_bars:
+                b_perf_k = compute_window_performance_from_bars(
+                    bench_bars,
+                    after_date=vk_after,
+                    until_date=week_end_date,
+                    max_trading_days=vk_days,
+                )
+                if b_perf_k.get("status") == "ok":
+                    vk_bench_pct = float(b_perf_k["actual_pct"])
         else:
             vk_pct = float(actual["actual_pct"])
             vk_base = actual.get("base_close")
-        d_hit, r_hit = evaluate_objective_hit(vk, vk_pct)
+            vk_days_real = int(actual.get("trading_days") or vk_days)
+
+        vk_atr = extract_daily_atr_pct(vk, prev_bars=prev_bars_for_atr) or daily_atr_pct
+        d_hit, r_hit = evaluate_objective_hit(
+            vk,
+            vk_pct,
+            benchmark_pct=vk_bench_pct,
+            daily_atr_pct=vk_atr,
+            window_days=vk_days_real,
+        )
+        vk_path = evaluate_path_execution(vk, vk_bars, vk_base)
         per_version_eval[vid] = {
             "window_actual_pct": vk_pct,
+            "window_benchmark_pct": vk_bench_pct,
+            "window_alpha_pct": round(vk_pct - vk_bench_pct, 2) if vk_bench_pct is not None else None,
             "base_price": vk_base,
             "direction_hit": d_hit,
             "range_hit": r_hit,
+            "path_audit": vk_path,
         }
 
     final_eval = per_version_eval[anchor_pred_id]
     v1_eval = per_version_eval[int(v1_pred["id"])]
     direction_hit, range_hit = final_eval["direction_hit"], final_eval["range_hit"]
     v1_dir_hit, v1_rng_hit = v1_eval["direction_hit"], v1_eval["range_hit"]
+    revision_outcome = classify_revision_value_add(
+        has_revisions=len(full_versions) > 1,
+        v1_dir_hit=v1_dir_hit,
+        v1_rng_hit=v1_rng_hit,
+        final_dir_hit=direction_hit,
+        final_rng_hit=range_hit,
+    )
+    week_path_audit = final_eval["path_audit"]
+
+    daily_tape = [
+        {
+            "date": b.get("date"),
+            "open": b.get("open"),
+            "high": b.get("high"),
+            "low": b.get("low"),
+            "close": b.get("close"),
+            "change_pct": b.get("change_pct"),
+            "turnover_pct": b.get("turnover_pct"),
+        }
+        for b in (actual.get("bars") or [])
+    ]
 
     trajectory = []
     for vk in full_versions:
@@ -282,8 +801,11 @@ async def run_weekly_review(
                 "verdict_summary": str(j2_k.get("verdict_summary") or j2_k.get("revision_reason") or "").strip(),
                 "window_base_price": ev["base_price"],
                 "window_actual_pct": ev["window_actual_pct"],
+                "window_benchmark_pct": ev["window_benchmark_pct"],
+                "window_alpha_pct": ev["window_alpha_pct"],
                 "window_direction_hit": bool(ev["direction_hit"]),
                 "window_range_hit": bool(ev["range_hit"]),
+                "path_verdict": ev["path_audit"]["label"],
             }
         )
 
@@ -292,6 +814,17 @@ async def run_weekly_review(
             "stock": f"{name}({code})",
             "week_label": v1_pred["week_label"],
             "iso_week": final_pred.get("iso_week") or v1_pred.get("iso_week") or "",
+            "benchmark": {
+                "symbol": bench_code,
+                "name": bench_name,
+                "benchmark_pct": benchmark_pct,
+                "excess_alpha_pct": alpha_pct,
+            },
+            "atr_volatility_thresholds": week_thresholds,
+            "daily_price_tape": daily_tape,
+            "path_audit": week_path_audit,
+            "revision_value_add": revision_outcome,
+            "intraweek_facts": intraweek_facts,
             "version_trajectory": trajectory,
             "v1_initial_anchor": {
                 "version": v1_pred["version"],
@@ -321,6 +854,9 @@ async def run_weekly_review(
             },
             "actual_week_result": {
                 **{k: v for k, v in actual.items() if k != "bars"},
+                "benchmark_name": bench_name,
+                "benchmark_pct": benchmark_pct,
+                "alpha_pct": alpha_pct,
                 "final_version_window_actual_pct": final_eval["window_actual_pct"],
                 "direction_hit": bool(direction_hit),
                 "range_hit": bool(range_hit),
@@ -334,7 +870,7 @@ async def run_weekly_review(
     resp = await gemini_client.generate(
         system_prompt=WEEKLY_REVIEW_SYSTEM,
         user_prompt=review_prompt,
-        temperature=0.25,
+        temperature=0.2,
         use_google_search=False,
         json_mode=True,
     )
@@ -344,8 +880,25 @@ async def run_weekly_review(
     bear_score = float(parsed.get("bear_score") or 50)
     judge_score = float(parsed.get("judge_score") or (75 if direction_hit else 40))
     review_md = str(parsed.get("review_markdown") or "")
-    lessons = parsed.get("lessons") or []
+    lessons = _normalize_and_filter_lessons(parsed.get("lessons"))
     ts = now_iso()
+
+    analytics_payload = {
+        "benchmark_symbol": bench_code,
+        "benchmark_name": bench_name,
+        "benchmark_pct": benchmark_pct,
+        "alpha_pct": alpha_pct,
+        "atr_thresholds": week_thresholds,
+        "path_audit": week_path_audit,
+        "revision_outcome": revision_outcome,
+        "v1_window_actual_pct": v1_eval["window_actual_pct"],
+        "v1_direction_hit": bool(v1_dir_hit),
+        "v1_range_hit": bool(v1_rng_hit),
+        "final_version": final_pred.get("version"),
+        "final_window_actual_pct": final_eval["window_actual_pct"],
+        "daily_tape": daily_tape,
+        "intraweek_facts": intraweek_facts,
+    }
 
     with db.connect() as conn:
         # Enforce 1 unified review per natural-week dossier (replace any previous review in this version chain)
@@ -364,9 +917,11 @@ async def run_weekly_review(
             INSERT INTO weekly_reviews (
                 prediction_id, symbol, week_label,
                 actual_open, actual_close, actual_high, actual_low, actual_pct,
-                direction_hit, range_hit, bull_score, bear_score, judge_score,
-                review_markdown, lessons_json, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                direction_hit, range_hit, v1_direction_hit, v1_range_hit,
+                benchmark_symbol, benchmark_pct, alpha_pct,
+                bull_score, bear_score, judge_score,
+                review_markdown, lessons_json, analytics_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 anchor_pred_id,
@@ -379,34 +934,64 @@ async def run_weekly_review(
                 actual["actual_pct"],
                 direction_hit,
                 range_hit,
+                v1_dir_hit,
+                v1_rng_hit,
+                bench_code,
+                benchmark_pct,
+                alpha_pct,
                 bull_score,
                 bear_score,
                 judge_score,
                 review_md,
                 json.dumps(lessons, ensure_ascii=False),
+                json.dumps(analytics_payload, ensure_ascii=False),
                 ts,
             ),
         )
         review_id = int(cur.lastrowid)
 
         for item in lessons:
-            if not isinstance(item, dict) or not str(item.get("lesson") or "").strip():
-                continue
-            scope = str(item.get("scope") or "STOCK").upper()
+            scope = item["scope"]
             mem_symbol = None if scope == "GLOBAL" else code
+            tier = item["confidence_tier"]
+            is_active = 1 if tier == "STRUCTURAL" else 0
+            norm_new = re.sub(r"[\s\W_]+", "", item["lesson"].lower())[:24]
+
+            # Deduplicate near-identical existing lessons for the same stock/scope
+            existing_rows = conn.execute(
+                "SELECT id, lesson FROM stock_memories WHERE COALESCE(symbol, '') = COALESCE(?, '') AND category = ?",
+                (mem_symbol, item["category"]),
+            ).fetchall()
+            for ex in existing_rows:
+                norm_ex = re.sub(r"[\s\W_]+", "", str(ex["lesson"] or "").lower())[:24]
+                if norm_ex and norm_ex == norm_new:
+                    conn.execute("UPDATE stock_memories SET active = 0 WHERE id = ?", (ex["id"],))
+
             conn.execute(
                 """
-                INSERT INTO stock_memories (symbol, source_review_id, lesson, category, active, created_at)
-                VALUES (?, ?, ?, ?, 1, ?)
+                INSERT INTO stock_memories (symbol, source_review_id, lesson, category, confidence_tier, active, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     mem_symbol,
                     review_id,
-                    str(item["lesson"]).strip(),
-                    str(item.get("category") or "GENERAL").strip(),
+                    item["lesson"],
+                    item["category"],
+                    tier,
+                    is_active,
                     ts,
                 ),
             )
+
+        # Rolling active memory cap per stock (keep max 6 active stock-specific structural lessons to prevent prompt bloat)
+        active_stock_mems = conn.execute(
+            "SELECT id FROM stock_memories WHERE symbol = ? AND active = 1 ORDER BY id DESC",
+            (code,),
+        ).fetchall()
+        if len(active_stock_mems) > 6:
+            stale_ids = [int(r["id"]) for r in active_stock_mems[6:]]
+            st_ph = ",".join("?" for _ in stale_ids)
+            conn.execute(f"UPDATE stock_memories SET active = 0 WHERE id IN ({st_ph})", stale_ids)
 
     return {
         "id": review_id,
@@ -421,11 +1006,17 @@ async def run_weekly_review(
         "actual_pct": actual["actual_pct"],
         "direction_hit": bool(direction_hit),
         "range_hit": bool(range_hit),
+        "v1_direction_hit": bool(v1_dir_hit),
+        "v1_range_hit": bool(v1_rng_hit),
+        "benchmark_symbol": bench_code,
+        "benchmark_pct": benchmark_pct,
+        "alpha_pct": alpha_pct,
         "bull_score": bull_score,
         "bear_score": bear_score,
         "judge_score": judge_score,
         "review_markdown": review_md,
         "lessons": lessons,
+        "analytics": analytics_payload,
         "created_at": ts,
     }
 
@@ -482,23 +1073,66 @@ def get_review_scoreboard(db: Database, symbol: str | None = None) -> dict[str, 
             d["lessons"] = json.loads(d.get("lessons_json") or "[]")
         except Exception:
             d["lessons"] = []
+        try:
+            d["analytics"] = json.loads(d.get("analytics_json") or "{}")
+        except Exception:
+            d["analytics"] = {}
         review_list.append(d)
 
     total = len(review_list)
     if total > 0:
         dir_hit_rate = round(sum(1 for r in review_list if r["direction_hit"]) / total * 100.0, 1)
         range_hit_rate = round(sum(1 for r in review_list if r["range_hit"]) / total * 100.0, 1)
+        # Separate un-gamed v1 full-week hit rates from post-revision final hit rates
+        v1_dir_hits = sum(
+            1
+            for r in review_list
+            if (r["v1_direction_hit"] if r.get("v1_direction_hit") is not None else r["direction_hit"])
+        )
+        v1_rng_hits = sum(
+            1
+            for r in review_list
+            if (r["v1_range_hit"] if r.get("v1_range_hit") is not None else r["range_hit"])
+        )
+        v1_dir_hit_rate = round(v1_dir_hits / total * 100.0, 1)
+        v1_range_hit_rate = round(v1_rng_hits / total * 100.0, 1)
+
+        alphas = [float(r["alpha_pct"]) for r in review_list if r.get("alpha_pct") is not None]
+        avg_alpha_pct = round(sum(alphas) / len(alphas), 2) if alphas else None
+
+        revised_weeks = 0
+        positive_revisions = 0
+        negative_revisions = 0
+        for r in review_list:
+            ro = (r.get("analytics") or {}).get("revision_outcome") or {}
+            code = ro.get("code") or ""
+            if code and code != "SINGLE_V1":
+                revised_weeks += 1
+                if code == "POSITIVE_FIX":
+                    positive_revisions += 1
+                elif code == "NEGATIVE_NOISE":
+                    negative_revisions += 1
+
         avg_bull = round(sum(float(r["bull_score"] or 0) for r in review_list) / total, 1)
         avg_bear = round(sum(float(r["bear_score"] or 0) for r in review_list) / total, 1)
         avg_judge = round(sum(float(r["judge_score"] or 0) for r in review_list) / total, 1)
     else:
-        dir_hit_rate = range_hit_rate = avg_bull = avg_bear = avg_judge = 0.0
+        dir_hit_rate = range_hit_rate = v1_dir_hit_rate = v1_range_hit_rate = 0.0
+        avg_bull = avg_bear = avg_judge = 0.0
+        avg_alpha_pct = None
+        revised_weeks = positive_revisions = negative_revisions = 0
 
     return {
         "stats": {
             "total_reviews": total,
             "direction_hit_rate_pct": dir_hit_rate,
             "range_hit_rate_pct": range_hit_rate,
+            "v1_direction_hit_rate_pct": v1_dir_hit_rate,
+            "v1_range_hit_rate_pct": v1_range_hit_rate,
+            "avg_alpha_pct": avg_alpha_pct,
+            "revised_weeks": revised_weeks,
+            "positive_revisions": positive_revisions,
+            "negative_revisions": negative_revisions,
             "avg_bull_score": avg_bull,
             "avg_bear_score": avg_bear,
             "avg_judge_score": avg_judge,

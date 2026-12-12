@@ -1044,13 +1044,28 @@ function renderHeroAndPosition(item, overview) {
 function renderStockScoreboard(sb) {
   const st = sb?.stats || { total_reviews: 0 };
   const hasRev = st.total_reviews > 0;
+  const v1DirRate = st.v1_direction_hit_rate_pct ?? st.direction_hit_rate_pct;
+  const v1RngRate = st.v1_range_hit_rate_pct ?? st.range_hit_rate_pct;
+  const revSub =
+    hasRev && st.revised_weeks > 0
+      ? `${st.direction_hit_rate_pct}% (纠偏+${st.positive_revisions || 0}/带偏-${st.negative_revisions || 0})`
+      : hasRev
+      ? `${st.direction_hit_rate_pct}%`
+      : "--";
+  const alphaVal =
+    hasRev && st.avg_alpha_pct != null
+      ? `<span class="${Number(st.avg_alpha_pct) > 0 ? "up" : Number(st.avg_alpha_pct) < 0 ? "down" : ""}">${fmtPct(st.avg_alpha_pct)}</span>`
+      : "--";
+  const scoresVal = hasRev
+    ? `${st.avg_bull_score} / ${st.avg_bear_score} / ${st.avg_judge_score}`
+    : "--";
   const rows = [
-    ["该股已复盘周次", `${st.total_reviews} 周`],
-    ["方向胜率", hasRev ? `${st.direction_hit_rate_pct}%` : "--"],
-    ["区间命中率", hasRev ? `${st.range_hit_rate_pct}%` : "--"],
-    ["多方历史均分", hasRev ? `${st.avg_bull_score}` : "--"],
-    ["空方历史均分", hasRev ? `${st.avg_bear_score}` : "--"],
-    ["裁判历史均分", hasRev ? `${st.avg_judge_score}` : "--"],
+    ["已复盘周次", `${st.total_reviews} 周`],
+    ["初判方向胜率 (v1)", hasRev ? `${v1DirRate}%` : "--"],
+    ["初判区间命中 (v1)", hasRev ? `${v1RngRate}%` : "--"],
+    ["终审执行胜率", revSub],
+    ["平均超额 Alpha", alphaVal],
+    ["多 / 空 / 裁判均分", scoresVal],
   ];
   document.getElementById("stock-scoreboard-grid").innerHTML = rows
     .map(([k, v]) => `<div class="ks-row"><span class="ks-label">${k}</span><span class="ks-val">${v}</span></div>`)
@@ -1065,20 +1080,25 @@ function renderStockScoreboard(sb) {
   }
   memArea.style.display = "block";
   memArea.innerHTML = mems
-    .map(
-      (m) => `
+    .map((m) => {
+      const isObs = String(m.confidence_tier || "").toUpperCase() === "OBSERVATION";
+      const tierBadge = isObs
+        ? `<span class="tag-pill tag-neutral" title="单周样本观察，默认不自动注入推演，确认多次有效后可手动启用">待观察</span>`
+        : "";
+      return `
       <div class="memory-row ${m.active ? "" : "inactive"}">
         <div>
           <span class="tag-pill tag-neutral">${m.symbol ? "本股记忆" : "全局记忆"}</span>
           <span class="tag-pill tag-neutral">${esc(m.category)}</span>
+          ${tierBadge}
           <span style="margin-left:6px; font-size:13px;">${renderInlineMarkdown(m.lesson)}</span>
         </div>
         <div style="display:flex; gap:6px; flex-shrink:0;">
           <button class="pill-btn ghost sm" onclick="toggleMemory(${m.id}, ${!m.active})">${m.active ? "停用" : "启用"}</button>
           <button class="pill-btn ghost sm" onclick="deleteMemory(${m.id})">删</button>
         </div>
-      </div>`
-    )
+      </div>`;
+    })
     .join("");
 }
 
@@ -5692,17 +5712,27 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
 
     const actPct = Number(rev.actual_pct || 0);
     const actCls = actPct > 0 ? "up" : actPct < 0 ? "down" : "";
+    const an = rev.analytics && typeof rev.analytics === "object" ? rev.analytics : {};
+    const pathAudit = an.path_audit && typeof an.path_audit === "object" ? an.path_audit : null;
+    const revOutcome = an.revision_outcome && typeof an.revision_outcome === "object" ? an.revision_outcome : null;
+    const atrTh = an.atr_thresholds && typeof an.atr_thresholds === "object" ? an.atr_thresholds : null;
+    const intraweekFacts = Array.isArray(an.intraweek_facts) ? an.intraweek_facts : [];
+    const benchName = an.benchmark_name || "基准指数";
+    const benchPct = rev.benchmark_pct ?? an.benchmark_pct;
+    const alphaPct = rev.alpha_pct ?? an.alpha_pct;
+
     const rawLessons = Array.isArray(rev.lessons) ? rev.lessons : [];
     const normalizedLessons = rawLessons
       .map((ls) => {
         if (typeof ls === "string") {
-          return { text: ls.trim(), category: "反思记忆", scope: "STOCK" };
+          return { text: ls.trim(), category: "反思记忆", scope: "STOCK", tier: "STRUCTURAL" };
         }
         if (ls && typeof ls === "object") {
           return {
             text: String(ls.lesson || ls.text || "").trim(),
             category: String(ls.category || "反思记忆").trim(),
             scope: String(ls.scope || "STOCK").trim().toUpperCase(),
+            tier: String(ls.confidence_tier || "STRUCTURAL").trim().toUpperCase(),
           };
         }
         return null;
@@ -5711,8 +5741,11 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
 
     const dirHit = rev.direction_hit != null ? Boolean(Number(rev.direction_hit)) : null;
     const rngHit = rev.range_hit != null ? Boolean(Number(rev.range_hit)) : null;
+    const hasWhipsaw = Boolean(pathAudit?.stop_whipsaw_risk);
     const revHeadline =
-      dirHit && rngHit
+      hasWhipsaw && dirHit
+        ? "方向命中 · 中途破位洗盘"
+        : dirHit && rngHit
         ? "方向与区间命中"
         : dirHit && !rngHit
         ? "方向命中 · 区间越界"
@@ -5721,17 +5754,29 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
         : dirHit === false && rngHit === false
         ? "推演偏差"
         : "终局复盘";
-    const revHeadTone = dirHit && rngHit ? "calm" : "neutral";
+    const revHeadTone = dirHit && rngHit && !hasWhipsaw ? "calm" : "neutral";
     const revAnchorVer =
       versionsAsc.find((v) => Number(v.id) === Number(rev.prediction_id)) ||
       versionsAsc[versionsAsc.length - 1] ||
       p;
     const revTimeStr = rev.created_at ? String(rev.created_at).replace("T", " ").slice(5, 16) : "";
     const fmtScoreInt = (val) => (val != null && Number.isFinite(Number(val)) ? Math.round(Number(val)) : "--");
-    const openCloseSub =
-      rev.actual_open != null && rev.actual_close != null
+
+    const alphaSubStr =
+      alphaPct != null && benchPct != null
+        ? `超额 Alpha ${fmtPct(alphaPct)}（${benchName} ${fmtPct(benchPct)}）`
+        : `预期 ${fmtPct(revAnchorVer.expected_low_pct)} ~ ${fmtPct(revAnchorVer.expected_high_pct)}`;
+    const rangeSubStr =
+      alphaPct != null && benchPct != null
+        ? `预期 ${fmtPct(revAnchorVer.expected_low_pct)} ~ ${fmtPct(revAnchorVer.expected_high_pct)}`
+        : rev.actual_open != null && rev.actual_close != null
         ? `开 ¥${fmtPrice(rev.actual_open)} · 收 ¥${fmtPrice(rev.actual_close)}`
         : "全周高低极值";
+    const scoreSubStr =
+      atrTh && Number(atrTh.daily_atr_pct) > 0
+        ? `ATR 阈值 ±${atrTh.dir_threshold_pct}% · 震荡带 ±${atrTh.sideways_band_pct}%`
+        : "复盘客观打分";
+    const hasMultiVer = revOutcome && revOutcome.code && revOutcome.code !== "SINGLE_V1";
 
     return `
       <section class="ed-chapter ed-stage-panel ed-front" id="stage-review">
@@ -5742,6 +5787,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
             ${revTimeStr ? `<span class="ed-front-sep" aria-hidden="true"></span><span>${esc(revTimeStr)}</span>` : ""}
             <span class="ed-front-sep" aria-hidden="true"></span>
             <span>对照 v${revAnchorVer.version || p.version || 1} 终审（${esc(revAnchorVer.lights_rating || p.lights_rating || "--")}）</span>
+            ${hasMultiVer ? `<span class="ed-front-sep" aria-hidden="true"></span><span>${esc(revOutcome.label)}</span>` : ""}
           </div>
           <h2 class="ed-front-title tone-${revHeadTone}">${esc(revHeadline)}</h2>
         </header>
@@ -5750,7 +5796,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
           <div class="ed-front-fig">
             <span class="ed-front-fig-k">实盘周涨跌</span>
             <span class="ed-front-fig-v ${actCls}">${fmtPct(rev.actual_pct)}</span>
-            <span class="ed-front-fig-s">预期 ${fmtPct(revAnchorVer.expected_low_pct)} ~ ${fmtPct(revAnchorVer.expected_high_pct)}</span>
+            <span class="ed-front-fig-s">${esc(alphaSubStr)}</span>
           </div>
           <div class="ed-front-fig">
             <span class="ed-front-fig-k">实盘高低区间</span>
@@ -5759,14 +5805,31 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
                 ? `¥${fmtPrice(rev.actual_low)} <i>~</i> ¥${fmtPrice(rev.actual_high)}`
                 : "--"
             }</span>
-            <span class="ed-front-fig-s">${esc(openCloseSub)}</span>
+            <span class="ed-front-fig-s">${esc(rangeSubStr)}</span>
           </div>
           <div class="ed-front-fig">
             <span class="ed-front-fig-k">多 / 空 / 裁判评分</span>
             <span class="ed-front-fig-v">${fmtScoreInt(rev.bull_score)} <i>/</i> ${fmtScoreInt(rev.bear_score)} <i>/</i> ${fmtScoreInt(rev.judge_score)}</span>
-            <span class="ed-front-fig-s">复盘客观打分</span>
+            <span class="ed-front-fig-s">${esc(scoreSubStr)}</span>
           </div>
         </div>
+
+        ${
+          pathAudit && pathAudit.code && pathAudit.code !== "NO_BARS"
+            ? `<section class="ed-mag-section" aria-label="周内路径与预案核验">
+                <header class="ed-mag-head">
+                  <h4 class="ed-mag-title">路径与预案核验</h4>
+                  <span class="ed-mag-sub">${
+                    rev.v1_direction_hit != null && versionsAsc.length > 1
+                      ? `周初 v1 方向${rev.v1_direction_hit ? "命中" : "未中"} · 区间${rev.v1_range_hit ? "命中" : "越界"}`
+                      : `支撑 ¥${fmtPrice(revAnchorVer.support_price)} · 压力 ¥${fmtPrice(revAnchorVer.resistance_price)}`
+                  }</span>
+                </header>
+                <blockquote class="ed-front-directive ${hasWhipsaw ? "is-warn" : ""}">${esc(pathAudit.label)}</blockquote>
+                <p class="ed-front-note">${esc(pathAudit.summary || "")}</p>
+              </section>`
+            : ""
+        }
 
         <section class="ed-mag-section" aria-label="实盘归因复盘">
           <header class="ed-mag-head">
@@ -5781,7 +5844,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
             ? `<section class="ed-mag-section" aria-label="长期反思记忆">
                 <header class="ed-mag-head">
                   <h4 class="ed-mag-title">长期反思记忆</h4>
-                  <span class="ed-mag-sub">${normalizedLessons.length} 条经验已沉淀至记忆库</span>
+                  <span class="ed-mag-sub">${normalizedLessons.length} 条记录（仅结构性纪律默认激活注入）</span>
                 </header>
                 <div class="ed-mag-list">
                   ${normalizedLessons
@@ -5790,7 +5853,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
                       <div class="ed-mag-row">
                         <div class="ed-mag-side">
                           <span class="ed-mag-label">${esc(item.category)}</span>
-                          <span class="ed-mag-hint">${item.scope === "GLOBAL" ? "全局通用" : "本股专属"}</span>
+                          <span class="ed-mag-hint">${item.scope === "GLOBAL" ? "全局通用" : "本股专属"} · ${item.tier === "OBSERVATION" ? "待观察" : "已激活"}</span>
                         </div>
                         <div class="ed-mag-body"><p class="ed-prose-p">${renderInlineMarkdown(item.text)}</p></div>
                       </div>`
@@ -5798,6 +5861,12 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
                     .join("")}
                 </div>
               </section>`
+            : ""
+        }
+
+        ${
+          intraweekFacts.length
+            ? foldSection("周内增量核验事实", `${intraweekFacts.length} 条`, renderWebSourcesLedgerHtml(intraweekFacts, "F", "周内事实"))
             : ""
         }
       </section>
