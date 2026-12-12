@@ -107,6 +107,14 @@ class MemoryToggleRequest(BaseModel):
     active: bool
 
 
+class PromptsUpdateRequest(BaseModel):
+    overrides: dict[str, str] = Field(default_factory=dict)
+
+
+class PromptResetRequest(BaseModel):
+    key: str | None = None
+
+
 def _get_fee_config(settings: dict[str, str]) -> FeeConfig:
     def _flt(k: str, fallback: float) -> float:
         try:
@@ -1443,5 +1451,23 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             "search": settings.get("search_provider", "gemini_search"),
         }
         return summary
+
+    @app.get("/api/prompts")
+    def api_get_prompts() -> dict[str, Any]:
+        from src.prompts_registry import serialize_prompts_for_client
+
+        return serialize_prompts_for_client(db)
+
+    @app.put("/api/prompts")
+    def api_save_prompts(payload: PromptsUpdateRequest) -> dict[str, Any]:
+        from src.prompts_registry import save_prompt_overrides_to_db
+
+        return save_prompt_overrides_to_db(db, payload.overrides)
+
+    @app.post("/api/prompts/reset")
+    def api_reset_prompts(payload: PromptResetRequest | None = None) -> dict[str, Any]:
+        from src.prompts_registry import reset_prompt_overrides_in_db
+
+        return reset_prompt_overrides_in_db(db, key=payload.key if payload else None)
 
     return app

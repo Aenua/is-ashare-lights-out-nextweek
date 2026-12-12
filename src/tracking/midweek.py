@@ -59,6 +59,28 @@ LIGHT_CHECK_SYSTEM = f"""你是 A 股周中轻量巡检员与原预案纪律执�
 }}"""
 
 
+def build_light_check_system_prompt(prompt_overrides: dict[str, str] | None = None) -> str:
+    from src.prompts_registry import get_custom_instruction
+
+    custom = get_custom_instruction("midweek_check", prompt_overrides)
+    if not custom:
+        return LIGHT_CHECK_SYSTEM
+    return f"""【角色：A股周中轻量巡检员】
+{custom}
+{SAFETY_RULE}
+严格输出 JSON 对象：
+{{
+  "severity": "NORMAL | WARNING | BLACK_SWAN",
+  "trigger_hit": true或false,
+  "recommend_revision": true或false(仅在触发证伪线或突发重大基本面/政策变化时为 true),
+  "summary": "100~180字客观结论：当前走势与预期偏差、是否需要警惕或修正（勿含个人持仓成本）",
+  "matched_events": ["命中的关键新事件或价位突破说明，没有则写空数组"],
+  "action_code": "严格7选1：HOLD_WAIT | EMPTY_WAIT | WATCH_BUY | PARTIAL_TAKE_PROFIT | DEFENSIVE_TRIM | T1_LOCKED_HOLD | PAUSE_AND_REVISE",
+  "matched_playbook": "命中的原预案分支名称（如：核心操作思路 / 突破压力位应对 / 跌破支撑风控 / 缩量震荡处理 / 证伪风控暂停）",
+  "action_detail": "50~110字可执行纪律提示：结合当前现价所处支撑/压力区间、原预案对应条款以及用户持仓/T+1可卖股数给出克制应对建议"
+}}"""
+
+
 def _resolve_quote_trade_date(quote: dict[str, Any] | None, as_of_date: str | None = None) -> str:
     if as_of_date:
         s = str(as_of_date).strip()[:10]
@@ -300,9 +322,13 @@ async def run_midweek_light_check(
     name = pred["stock_name"]
     norm = normalize_a_share_symbol(code)
 
+    all_settings = db.get_all_settings()
+    from src.prompts_registry import parse_prompt_overrides
+
+    prompt_overrides = parse_prompt_overrides(all_settings)
     search_client: Any = None
     if deepseek_client is None:
-        _, deepseek_client, search_client = build_clients_from_settings(db.get_all_settings())
+        _, deepseek_client, search_client = build_clients_from_settings(all_settings)
 
     if live_quote_override is not None:
         quote = live_quote_override
@@ -445,7 +471,7 @@ async def run_midweek_light_check(
     )
 
     resp = await deepseek_client.chat(
-        system_prompt=LIGHT_CHECK_SYSTEM,
+        system_prompt=build_light_check_system_prompt(prompt_overrides),
         user_prompt=user_prompt,
         temperature=0.15,
         json_mode=True,
@@ -650,7 +676,12 @@ async def run_midweek_revision(
     last_price = (packet.get("quote") or {}).get("price") or (packet.get("technicals") or {}).get("last_close")
     pos_snapshot = compute_position(code, [dict(r) for r in trade_rows]).with_market_price(last_price)
     pos_snapshot["market_price"] = last_price
-    pa_sys, pa_usr = build_position_advice_prompts(packet, revised_verdict, pos_snapshot, time_ctx=time_ctx)
+    from src.prompts_registry import parse_prompt_overrides
+
+    rev_overrides = parse_prompt_overrides(db.get_all_settings())
+    pa_sys, pa_usr = build_position_advice_prompts(
+        packet, revised_verdict, pos_snapshot, time_ctx=time_ctx, prompt_overrides=rev_overrides
+    )
     pa_resp = await gemini_client.generate(
         system_prompt=pa_sys,
         user_prompt=pa_usr,

@@ -56,6 +56,32 @@ _CALENDAR_SUPERSTITION_RE = re.compile(
 )
 
 
+def build_weekly_review_system_prompt(prompt_overrides: dict[str, str] | None = None) -> str:
+    from src.prompts_registry import get_custom_instruction
+
+    custom = get_custom_instruction("weekly_review", prompt_overrides)
+    if not custom:
+        return WEEKLY_REVIEW_SYSTEM
+    return f"""【角色：A股量化投研复盘教练】
+{custom}
+
+严格输出 JSON 对象：
+{{
+  "bull_score": 0到100整数,
+  "bear_score": 0到100整数,
+  "judge_score": 0到100整数,
+  "review_markdown": "结构化中文复盘报告（Markdown，含：### 一、实盘与超额 Alpha 对照；### 二、周内路径与预案执行核验；### 三、多空论据与周中改判点评；### 四、核心驱动归因与改进）",
+  "lessons": [
+    {{
+      "lesson": "带明确前置触发条件的可执行纪律（40~85字）",
+      "category": "情绪周期 | 资金筹码 | 财报事件 | 板块联动 | 风险控制",
+      "scope": "STOCK 或 GLOBAL（仅当对全市场通用时写 GLOBAL，否则写 STOCK）",
+      "confidence_tier": "STRUCTURAL 或 OBSERVATION"
+    }}
+  ]
+}}"""
+
+
 def resolve_benchmark_for_symbol(symbol: str) -> tuple[str, str]:
     """Map an A-share stock code to its most representative market benchmark index."""
     s = str(symbol or "").strip().lower()
@@ -611,8 +637,12 @@ async def run_weekly_review(
     final_pred = full_versions[-1]
     anchor_pred_id = int(final_pred["id"])
 
+    from src.prompts_registry import parse_prompt_overrides
+
+    all_settings = db.get_all_settings()
+    prompt_overrides = parse_prompt_overrides(all_settings)
     if gemini_client is None:
-        gemini_client, _, built_search = build_clients_from_settings(db.get_all_settings())
+        gemini_client, _, built_search = build_clients_from_settings(all_settings)
         if search_client is None:
             search_client = built_search
 
@@ -868,7 +898,7 @@ async def run_weekly_review(
     )
 
     resp = await gemini_client.generate(
-        system_prompt=WEEKLY_REVIEW_SYSTEM,
+        system_prompt=build_weekly_review_system_prompt(prompt_overrides),
         user_prompt=review_prompt,
         temperature=0.2,
         use_google_search=False,
@@ -883,6 +913,34 @@ async def run_weekly_review(
     lessons = _normalize_and_filter_lessons(parsed.get("lessons"))
     ts = now_iso()
 
+    per_version_eval_list = []
+    for vk in full_versions:
+        vid = int(vk["id"])
+        ev = per_version_eval[vid]
+        j2_k = vk.get("judge_r2") or {}
+        per_version_eval_list.append(
+            {
+                "id": vid,
+                "version": vk.get("version"),
+                "created_at": str(vk.get("created_at") or "")[:16],
+                "lights_rating": vk.get("lights_rating"),
+                "expected_direction": vk.get("expected_direction"),
+                "expected_low_pct": vk.get("expected_low_pct"),
+                "expected_high_pct": vk.get("expected_high_pct"),
+                "support_price": vk.get("support_price"),
+                "resistance_price": vk.get("resistance_price"),
+                "confidence": vk.get("confidence"),
+                "verdict_summary": str(j2_k.get("verdict_summary") or j2_k.get("revision_reason") or "").strip(),
+                "base_price": ev["base_price"],
+                "window_actual_pct": ev["window_actual_pct"],
+                "window_benchmark_pct": ev["window_benchmark_pct"],
+                "window_alpha_pct": ev["window_alpha_pct"],
+                "direction_hit": bool(ev["direction_hit"]),
+                "range_hit": bool(ev["range_hit"]),
+                "path_audit": ev["path_audit"],
+            }
+        )
+
     analytics_payload = {
         "benchmark_symbol": bench_code,
         "benchmark_name": bench_name,
@@ -896,6 +954,7 @@ async def run_weekly_review(
         "v1_range_hit": bool(v1_rng_hit),
         "final_version": final_pred.get("version"),
         "final_window_actual_pct": final_eval["window_actual_pct"],
+        "per_version_eval": per_version_eval_list,
         "daily_tape": daily_tape,
         "intraweek_facts": intraweek_facts,
     }

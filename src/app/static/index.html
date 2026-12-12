@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>大A下周关灯吗？</title>
-  <link rel="stylesheet" href="static/styles.css?v=20261212a7" />
+  <link rel="stylesheet" href="static/styles.css?v=20261212a8" />
 </head>
 <body>
   <div class="window-root">
@@ -36,6 +36,9 @@
 
       <div class="window-controls">
         <button type="button" class="win-btn" id="btn-reload-app" title="刷新界面">↻</button>
+        <button type="button" class="win-btn" id="btn-open-prompts" title="架构说明与提示词配置" aria-label="架构说明与提示词配置">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.2"/><path d="M12 16.2v-4.6"/><circle cx="12" cy="8.1" r="0.95" fill="currentColor" stroke="none"/></svg>
+        </button>
         <button type="button" class="win-btn" id="btn-open-settings" title="模型和费用">⚙</button>
         <button type="button" class="win-btn" id="btn-win-min" title="最小化">─</button>
         <button type="button" class="win-btn close" id="btn-win-close" title="关闭">✕</button>
@@ -859,7 +862,64 @@
     </div>
   </div>
 
+  <!-- Modal: System Architecture Guide & Editable Prompts Workbench -->
+  <div class="modal-backdrop" id="modal-prompts">
+    <div class="modal prompts-modal">
+      <div class="modal-header">
+        <div class="prompts-modal-title-wrap">
+          <h3>架构说明与提示词配置</h3>
+          <span class="prompts-custom-badge" id="prompts-custom-badge" hidden></span>
+        </div>
+        <button type="button" class="icon-close" data-close-modal="modal-prompts" title="关闭">✕</button>
+      </div>
+
+      <div class="prompts-overview-bar" id="prompts-overview-bar"></div>
+
+      <div class="prompts-workbench">
+        <nav class="prompts-role-nav" id="prompts-role-nav" aria-label="AI 角色提示词列表"></nav>
+
+        <div class="prompts-editor-pane">
+          <div class="prompts-role-head">
+            <div>
+              <div class="prompts-role-title-row">
+                <h4 id="prompt-detail-title">--</h4>
+                <span class="prompts-role-state" id="prompt-detail-state">默认</span>
+              </div>
+              <div class="prompts-role-slot" id="prompt-detail-slot">--</div>
+            </div>
+          </div>
+          <p class="prompts-role-summary" id="prompt-detail-summary">--</p>
+
+          <label class="prompts-editor-label" for="prompt-editor-input">角色指令与投研纪律（可直接修改并保存，后续推演/快检/复盘立即生效）</label>
+          <textarea
+            id="prompt-editor-input"
+            class="prompts-editor-textarea"
+            spellcheck="false"
+            placeholder="输入该角色的系统提示词指令..."
+          ></textarea>
+
+          <details class="prompt-schema-fold">
+            <summary>查看系统自动拼接的 JSON 输出结构契约（只读 · 系统底层自动维护）</summary>
+            <pre class="prompt-schema-pre" id="prompt-detail-schema"></pre>
+          </details>
+        </div>
+      </div>
+
+      <div class="modal-sticky-footer prompts-modal-footer">
+        <div class="prompts-footer-left">
+          <button type="button" class="pill-btn ghost sm" id="btn-prompt-reset-one">恢复此项默认</button>
+          <button type="button" class="pill-btn ghost sm" id="btn-prompt-reset-all">全部恢复默认</button>
+          <span class="prompts-save-hint" id="prompts-save-hint"></span>
+        </div>
+        <div class="prompts-footer-right">
+          <button type="button" class="pill-btn ghost" data-close-modal="modal-prompts">关闭</button>
+          <button type="button" class="pill-btn primary" id="btn-prompts-save">保存修改</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
-  <script src="static/app.js?v=20261212a7"></script>
+  <script src="static/app.js?v=20261212a8"></script>
 </body>
 </html>

@@ -5816,64 +5816,228 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
       })
       .filter((item) => item && item.text);
 
-    const dirHit = rev.direction_hit != null ? Boolean(Number(rev.direction_hit)) : null;
-    const rngHit = rev.range_hit != null ? Boolean(Number(rev.range_hit)) : null;
-    const hasWhipsaw = Boolean(pathAudit?.stop_whipsaw_risk);
-    const revHeadline =
-      hasWhipsaw && dirHit
-        ? "方向命中 · 中途破位洗盘"
-        : dirHit && rngHit
-        ? "方向与区间命中"
-        : dirHit && !rngHit
-        ? "方向命中 · 区间越界"
-        : !dirHit && rngHit
-        ? "区间命中"
-        : dirHit === false && rngHit === false
-        ? "推演偏差"
-        : "终局复盘";
-    const revHeadTone = dirHit && rngHit && !hasWhipsaw ? "calm" : "neutral";
-    const revAnchorVer =
-      versionsAsc.find((v) => Number(v.id) === Number(rev.prediction_id)) ||
-      versionsAsc[versionsAsc.length - 1] ||
-      p;
-    const revTimeStr = rev.created_at ? String(rev.created_at).replace("T", " ").slice(5, 16) : "";
     const fmtScoreInt = (val) => (val != null && Number.isFinite(Number(val)) ? Math.round(Number(val)) : "--");
-
-    const alphaSubStr =
-      alphaPct != null && benchPct != null
-        ? `超额 Alpha ${fmtPct(alphaPct)}（${benchName} ${fmtPct(benchPct)}）`
-        : `预期 ${fmtPct(revAnchorVer.expected_low_pct)} ~ ${fmtPct(revAnchorVer.expected_high_pct)}`;
-    const rangeSubStr =
-      alphaPct != null && benchPct != null
-        ? `预期 ${fmtPct(revAnchorVer.expected_low_pct)} ~ ${fmtPct(revAnchorVer.expected_high_pct)}`
-        : rev.actual_open != null && rev.actual_close != null
-        ? `开 ¥${fmtPrice(rev.actual_open)} · 收 ¥${fmtPrice(rev.actual_close)}`
-        : "全周高低极值";
+    const revTimeStr = rev.created_at ? String(rev.created_at).replace("T", " ").slice(5, 16) : "";
     const scoreSubStr =
       atrTh && Number(atrTh.daily_atr_pct) > 0
         ? `ATR 阈值 ±${atrTh.dir_threshold_pct}% · 震荡带 ±${atrTh.sideways_band_pct}%`
         : "复盘客观打分";
-    const hasMultiVer = revOutcome && revOutcome.code && revOutcome.code !== "SINGLE_V1";
+    const hasMultiVer = versionsAsc.length > 1;
 
-    return `
-      <section class="ed-chapter ed-stage-panel ed-front" id="stage-review">
+    // Build normalized per-version evaluation entries (works for both newly generated reviews & historical records)
+    const rawPerVer = Array.isArray(an.per_version_eval) ? an.per_version_eval : [];
+    const evalById = new Map(rawPerVer.map((x) => [Number(x.id), x]));
+    const fallbackHitEval = (verObj, winPct) => {
+      const lo = verObj.expected_low_pct != null ? Number(verObj.expected_low_pct) : null;
+      const hi = verObj.expected_high_pct != null ? Number(verObj.expected_high_pct) : null;
+      const rHit = lo != null && hi != null ? winPct >= Math.min(lo, hi) && winPct <= Math.max(lo, hi) : false;
+      const dir = String(verObj.expected_direction || "SIDEWAYS").toUpperCase();
+      const dTh = atrTh?.dir_threshold_pct ?? 0.3;
+      const sBand = atrTh?.sideways_band_pct ?? 2.5;
+      const dHit = dir === "UP" ? winPct > dTh : dir === "DOWN" ? winPct < -dTh : Math.abs(winPct) <= sBand || rHit;
+      return { dHit, rHit };
+    };
+
+    const versionEvalItems = versionsAsc.map((v, idx) => {
+      const vid = Number(v.id);
+      const saved = evalById.get(vid);
+      if (saved) {
+        return {
+          id: vid,
+          version: saved.version || v.version || idx + 1,
+          created_at: saved.created_at || String(v.created_at || "").slice(0, 16),
+          lights_rating: saved.lights_rating || v.lights_rating || "--",
+          expected_direction: saved.expected_direction || v.expected_direction || "SIDEWAYS",
+          expected_low_pct: saved.expected_low_pct ?? v.expected_low_pct,
+          expected_high_pct: saved.expected_high_pct ?? v.expected_high_pct,
+          support_price: saved.support_price ?? v.support_price,
+          resistance_price: saved.resistance_price ?? v.resistance_price,
+          verdict_summary: saved.verdict_summary || v.verdict_summary || "",
+          window_actual_pct: saved.window_actual_pct ?? actPct,
+          window_alpha_pct: saved.window_alpha_pct ?? alphaPct,
+          window_benchmark_pct: saved.window_benchmark_pct ?? benchPct,
+          direction_hit: Boolean(saved.direction_hit),
+          range_hit: Boolean(saved.range_hit),
+          path_audit: saved.path_audit || (idx === versionsAsc.length - 1 ? pathAudit : null),
+        };
+      }
+      const isFirst = idx === 0;
+      const isLast = idx === versionsAsc.length - 1;
+      const winPct = isFirst ? Number(an.v1_window_actual_pct ?? actPct) : isLast ? Number(an.final_window_actual_pct ?? actPct) : actPct;
+      const fb = fallbackHitEval(v, winPct);
+      const dHit = isFirst && rev.v1_direction_hit != null ? Boolean(Number(rev.v1_direction_hit)) : isLast && rev.direction_hit != null ? Boolean(Number(rev.direction_hit)) : fb.dHit;
+      const rHit = isFirst && rev.v1_range_hit != null ? Boolean(Number(rev.v1_range_hit)) : isLast && rev.range_hit != null ? Boolean(Number(rev.range_hit)) : fb.rHit;
+      return {
+        id: vid,
+        version: v.version || idx + 1,
+        created_at: String(v.created_at || "").slice(0, 16),
+        lights_rating: v.lights_rating || "--",
+        expected_direction: v.expected_direction || "SIDEWAYS",
+        expected_low_pct: v.expected_low_pct,
+        expected_high_pct: v.expected_high_pct,
+        support_price: v.support_price,
+        resistance_price: v.resistance_price,
+        verdict_summary: v.verdict_summary || "",
+        window_actual_pct: winPct,
+        window_alpha_pct: isFirst ? alphaPct : null,
+        window_benchmark_pct: isFirst ? benchPct : null,
+        direction_hit: dHit,
+        range_hit: rHit,
+        path_audit: isLast ? pathAudit : null,
+      };
+    });
+
+    const headlineForHit = (dHit, rHit, whipsaw) =>
+      whipsaw && dHit
+        ? "方向命中 · 中途破位洗盘"
+        : dHit && rHit
+        ? "方向与区间命中"
+        : dHit && !rHit
+        ? "方向命中 · 区间越界"
+        : !dHit && rHit
+        ? "区间命中"
+        : dHit === false && rHit === false
+        ? "推演偏差"
+        : "终局复盘";
+
+    const renderReviewPerspective = (modeKey) => {
+      const isCompare = modeKey === "compare";
+      const targetItem = isCompare
+        ? versionEvalItems[versionEvalItems.length - 1]
+        : versionEvalItems.find((x) => String(x.version) === String(modeKey)) || versionEvalItems[versionEvalItems.length - 1];
+
+      const curDirHit = isCompare ? dirHit : targetItem.direction_hit;
+      const curRngHit = isCompare ? rngHit : targetItem.range_hit;
+      const curPath = isCompare ? pathAudit : (targetItem.path_audit || null);
+      const curWhipsaw = Boolean(curPath?.stop_whipsaw_risk);
+      const curHeadline = headlineForHit(curDirHit, curRngHit, curWhipsaw);
+      const curTone = curDirHit && curRngHit && !curWhipsaw ? "calm" : "neutral";
+
+      const verChainStr =
+        versionEvalItems.length > 3
+          ? `v${versionEvalItems[0].version} → … → v${versionEvalItems[versionEvalItems.length - 1].version}（共${versionEvalItems.length}版）`
+          : versionEvalItems.map((x) => `v${x.version}`).join(" → ");
+      const scopeKickerTxt =
+        hasMultiVer && isCompare
+          ? `全周轨迹（${verChainStr}）`
+          : `对照 v${targetItem.version} ${targetItem.version === 1 && hasMultiVer ? "初判" : "裁决"}（${targetItem.lights_rating || "--"}）`;
+
+      const displayPct = isCompare ? actPct : Number(targetItem.window_actual_pct ?? actPct);
+      const displayPctCls = displayPct > 0 ? "up" : displayPct < 0 ? "down" : "";
+      const fig1Label = isCompare || targetItem.version === 1 ? "实盘周涨跌" : `v${targetItem.version} 窗口实盘`;
+      const fig1Sub =
+        isCompare || targetItem.version === 1
+          ? alphaPct != null && benchPct != null
+            ? `超额 Alpha ${fmtPct(alphaPct)}（${benchName} ${fmtPct(benchPct)}）`
+            : `预期 ${fmtPct(targetItem.expected_low_pct)} ~ ${fmtPct(targetItem.expected_high_pct)}`
+          : targetItem.window_alpha_pct != null && targetItem.window_benchmark_pct != null
+          ? `窗口 Alpha ${fmtPct(targetItem.window_alpha_pct)} · 整周实盘 ${fmtPct(actPct)}`
+          : `整周实盘 ${fmtPct(actPct)}`;
+
+      const fig2Sub = `预期 ${fmtPct(targetItem.expected_low_pct)} ~ ${fmtPct(targetItem.expected_high_pct)}${
+        targetItem.support_price != null && targetItem.resistance_price != null
+          ? ` · 走廊 ¥${fmtPrice(targetItem.support_price)}~¥${fmtPrice(targetItem.resistance_price)}`
+          : ""
+      }`;
+
+      const switchBtnsHtml = hasMultiVer
+        ? `<div class="ed-rev-ver-switch" role="tablist" aria-label="复盘多版本对照切换">
+            <button type="button" class="ed-rev-ver-btn ${isCompare ? "active" : ""}" data-rev-mode="compare">对比</button>
+            ${versionEvalItems
+              .map(
+                (it) =>
+                  `<button type="button" class="ed-rev-ver-btn ${!isCompare && String(it.version) === String(targetItem.version) ? "active" : ""}" data-rev-mode="${it.version}">v${it.version}</button>`
+              )
+              .join("")}
+          </div>`
+        : "";
+
+      const compareMatrixHtml =
+        hasMultiVer && isCompare
+          ? `<section class="ed-mag-section" aria-label="各版本轨迹实盘对照">
+              <header class="ed-mag-head">
+                <h4 class="ed-mag-title">版本轨迹实盘对照</h4>
+                <span class="ed-mag-sub">${revOutcome?.label ? esc(revOutcome.label) : "点击任意版本可切换单版核验视角"}</span>
+              </header>
+              <div class="ed-rev-compare-list">
+                ${versionEvalItems
+                  .map((it) => {
+                    const rTone = ratingClass(it.lights_rating);
+                    const wPct = Number(it.window_actual_pct ?? actPct);
+                    const wCls = wPct > 0 ? "up" : wPct < 0 ? "down" : "";
+                    const dtShort = String(it.created_at || "").replace("T", " ").slice(5, 16);
+                    const hitTxt =
+                      it.direction_hit && it.range_hit
+                        ? "方向与区间命中"
+                        : it.direction_hit
+                        ? "方向命中 · 区间越界"
+                        : it.range_hit
+                        ? "区间命中"
+                        : "未命中";
+                    return `
+                      <div class="ed-rev-compare-row" data-rev-mode="${it.version}" title="点击切换至 v${it.version} 单版对照视角">
+                        <div class="ed-rev-ver-col">
+                          <div class="ed-rev-ver-head">
+                            <span class="ed-rev-ver-tag">v${it.version}</span>
+                            <span class="ed-rev-ver-rating tone-${rTone}">${esc(it.lights_rating || "--")}</span>
+                          </div>
+                          ${dtShort ? `<span class="ed-rev-ver-time">${esc(dtShort)}</span>` : ""}
+                        </div>
+                        <div class="ed-rev-metrics-col">
+                          <div class="ed-rev-metrics-line">
+                            <span><i>预期</i>${fmtPct(it.expected_low_pct)} ~ ${fmtPct(it.expected_high_pct)}</span>
+                            <span><i>窗口实盘</i><strong class="${wCls}">${fmtPct(wPct)}</strong></span>
+                            ${
+                              it.support_price != null && it.resistance_price != null
+                                ? `<span><i>支撑/压力</i>¥${fmtPrice(it.support_price)} / ¥${fmtPrice(it.resistance_price)}</span>`
+                                : ""
+                            }
+                          </div>
+                          ${it.verdict_summary ? `<div class="ed-rev-ver-sum">${esc(it.verdict_summary)}</div>` : ""}
+                        </div>
+                        <div class="ed-rev-hit-col ${it.direction_hit || it.range_hit ? "is-hit" : "is-miss"}">
+                          <span>${hitTxt}</span>
+                        </div>
+                      </div>`;
+                  })
+                  .join("")}
+              </div>
+            </section>`
+          : "";
+
+      const pathSectionHtml =
+        curPath && curPath.code && curPath.code !== "NO_BARS"
+          ? `<section class="ed-mag-section" aria-label="周内路径与预案核验">
+              <header class="ed-mag-head">
+                <h4 class="ed-mag-title">路径与预案核验${!isCompare && hasMultiVer ? ` · v${targetItem.version}` : ""}</h4>
+                <span class="ed-mag-sub">支撑 ¥${fmtPrice(targetItem.support_price)} · 压力 ¥${fmtPrice(targetItem.resistance_price)}</span>
+              </header>
+              <blockquote class="ed-front-directive ${curWhipsaw ? "is-warn" : ""}">${esc(curPath.label)}</blockquote>
+              <p class="ed-front-note">${esc(curPath.summary || "")}</p>
+            </section>`
+          : "";
+
+      return `
         <header class="ed-front-head">
-          <div class="ed-front-kicker">
-            <span class="ed-front-dot tone-${revHeadTone}" aria-hidden="true"></span>
-            <span>周末复盘</span>
-            ${revTimeStr ? `<span class="ed-front-sep" aria-hidden="true"></span><span>${esc(revTimeStr)}</span>` : ""}
-            <span class="ed-front-sep" aria-hidden="true"></span>
-            <span>对照 v${revAnchorVer.version || p.version || 1} 终审（${esc(revAnchorVer.lights_rating || p.lights_rating || "--")}）</span>
-            ${hasMultiVer ? `<span class="ed-front-sep" aria-hidden="true"></span><span>${esc(revOutcome.label)}</span>` : ""}
+          <div class="ed-front-kicker-row">
+            <div class="ed-front-kicker">
+              <span class="ed-front-dot tone-${curTone}" aria-hidden="true"></span>
+              <span>周末复盘</span>
+              ${revTimeStr ? `<span class="ed-front-sep" aria-hidden="true"></span><span>${esc(revTimeStr)}</span>` : ""}
+              <span class="ed-front-sep" aria-hidden="true"></span>
+              <span>${esc(scopeKickerTxt)}</span>
+              ${hasMultiVer && isCompare && revOutcome?.label ? `<span class="ed-front-sep" aria-hidden="true"></span><span>${esc(revOutcome.label)}</span>` : ""}
+            </div>
+            ${switchBtnsHtml}
           </div>
-          <h2 class="ed-front-title tone-${revHeadTone}">${esc(revHeadline)}</h2>
+          <h2 class="ed-front-title tone-${curTone}">${esc(curHeadline)}</h2>
         </header>
 
         <div class="ed-front-figures">
           <div class="ed-front-fig">
-            <span class="ed-front-fig-k">实盘周涨跌</span>
-            <span class="ed-front-fig-v ${actCls}">${fmtPct(rev.actual_pct)}</span>
-            <span class="ed-front-fig-s">${esc(alphaSubStr)}</span>
+            <span class="ed-front-fig-k">${esc(fig1Label)}</span>
+            <span class="ed-front-fig-v ${displayPctCls}">${fmtPct(displayPct)}</span>
+            <span class="ed-front-fig-s">${esc(fig1Sub)}</span>
           </div>
           <div class="ed-front-fig">
             <span class="ed-front-fig-k">实盘高低区间</span>
@@ -5882,7 +6046,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
                 ? `¥${fmtPrice(rev.actual_low)} <i>~</i> ¥${fmtPrice(rev.actual_high)}`
                 : "--"
             }</span>
-            <span class="ed-front-fig-s">${esc(rangeSubStr)}</span>
+            <span class="ed-front-fig-s">${esc(fig2Sub)}</span>
           </div>
           <div class="ed-front-fig">
             <span class="ed-front-fig-k">多 / 空 / 裁判评分</span>
@@ -5891,22 +6055,17 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
           </div>
         </div>
 
-        ${
-          pathAudit && pathAudit.code && pathAudit.code !== "NO_BARS"
-            ? `<section class="ed-mag-section" aria-label="周内路径与预案核验">
-                <header class="ed-mag-head">
-                  <h4 class="ed-mag-title">路径与预案核验</h4>
-                  <span class="ed-mag-sub">${
-                    rev.v1_direction_hit != null && versionsAsc.length > 1
-                      ? `周初 v1 方向${rev.v1_direction_hit ? "命中" : "未中"} · 区间${rev.v1_range_hit ? "命中" : "越界"}`
-                      : `支撑 ¥${fmtPrice(revAnchorVer.support_price)} · 压力 ¥${fmtPrice(revAnchorVer.resistance_price)}`
-                  }</span>
-                </header>
-                <blockquote class="ed-front-directive ${hasWhipsaw ? "is-warn" : ""}">${esc(pathAudit.label)}</blockquote>
-                <p class="ed-front-note">${esc(pathAudit.summary || "")}</p>
-              </section>`
-            : ""
-        }
+        ${compareMatrixHtml}
+        ${pathSectionHtml}
+      `;
+    };
+
+    const defaultRevMode = hasMultiVer ? "compare" : String(versionEvalItems[0]?.version || 1);
+    state._renderReviewPerspective = renderReviewPerspective;
+
+    return `
+      <section class="ed-chapter ed-stage-panel ed-front" id="stage-review">
+        <div id="ed-rev-dynamic-view">${renderReviewPerspective(defaultRevMode)}</div>
 
         <section class="ed-mag-section" aria-label="实盘归因复盘">
           <header class="ed-mag-head">
@@ -6192,6 +6351,16 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
       const ledgerRow = e.target.closest(".ed-ledger-row.has-more");
       if (ledgerRow && !e.target.closest("a")) {
         ledgerRow.classList.toggle("is-open");
+        return;
+      }
+
+      const revModeEl = e.target.closest("[data-rev-mode]");
+      if (revModeEl && state._renderReviewPerspective) {
+        const nextMode = revModeEl.getAttribute("data-rev-mode");
+        const dynBox = stageEl.querySelector("#ed-rev-dynamic-view");
+        if (dynBox && nextMode) {
+          dynBox.innerHTML = state._renderReviewPerspective(nextMode);
+        }
         return;
       }
 
@@ -8022,6 +8191,189 @@ window.addEventListener("resize", () => {
 document.getElementById("btn-open-settings").addEventListener("click", async () => {
   await loadSettings();
   openModal("modal-settings");
+});
+
+// Top-right Prompts & Architecture Guide Icon -> Modal Workbench
+const promptsWorkbenchState = {
+  overview: "",
+  items: [],
+  activeKey: "bull_r1",
+  drafts: {},
+};
+
+function _syncActivePromptDraftFromInput() {
+  const input = document.getElementById("prompt-editor-input");
+  const k = promptsWorkbenchState.activeKey;
+  if (!input || !k) return;
+  promptsWorkbenchState.drafts[k] = input.value;
+}
+
+function renderPromptsWorkbenchUI(hintText = "") {
+  const items = promptsWorkbenchState.items || [];
+  if (!items.length) return;
+  if (!items.some((it) => it.key === promptsWorkbenchState.activeKey)) {
+    promptsWorkbenchState.activeKey = items[0].key;
+  }
+
+  const ovBar = document.getElementById("prompts-overview-bar");
+  if (ovBar) ovBar.textContent = promptsWorkbenchState.overview || "";
+
+  let customCnt = 0;
+  items.forEach((it) => {
+    const draftVal = (promptsWorkbenchState.drafts[it.key] ?? it.current_instructions ?? "").trim();
+    const defVal = (it.default_instructions || "").trim();
+    if (draftVal && draftVal !== defVal) customCnt += 1;
+  });
+  const badgeEl = document.getElementById("prompts-custom-badge");
+  if (badgeEl) {
+    badgeEl.hidden = customCnt === 0;
+    badgeEl.textContent = customCnt > 0 ? `已自定义 ${customCnt} 项` : "";
+  }
+
+  const navEl = document.getElementById("prompts-role-nav");
+  if (navEl) {
+    navEl.innerHTML = items
+      .map((it) => {
+        const isActive = it.key === promptsWorkbenchState.activeKey;
+        const draftVal = (promptsWorkbenchState.drafts[it.key] ?? it.current_instructions ?? "").trim();
+        const savedVal = (it.current_instructions || "").trim();
+        const defVal = (it.default_instructions || "").trim();
+        const isDirty = draftVal !== savedVal;
+        const isCustom = draftVal && draftVal !== defVal;
+        const shortName = it.title.split("·")[0].trim();
+        const dotHtml = isDirty
+          ? `<span class="prompt-nav-dot is-dirty" title="有未保存修改"></span>`
+          : isCustom
+          ? `<span class="prompt-nav-dot" title="已自定义"></span>`
+          : "";
+        return `
+          <button type="button" class="prompt-nav-item ${isActive ? "active" : ""}" data-prompt-key="${esc(it.key)}">
+            <span class="prompt-nav-left">
+              <span class="prompt-nav-stage">${esc(it.stage)}</span>
+              <span class="prompt-nav-name">${esc(shortName)}</span>
+            </span>
+            ${dotHtml}
+          </button>`;
+      })
+      .join("");
+  }
+
+  const cur = items.find((it) => it.key === promptsWorkbenchState.activeKey) || items[0];
+  const curText = promptsWorkbenchState.drafts[cur.key] ?? cur.current_instructions ?? "";
+  const isCurCustom = curText.trim() !== (cur.default_instructions || "").trim();
+  const isCurDirty = curText.trim() !== (cur.current_instructions || "").trim();
+
+  const titleEl = document.getElementById("prompt-detail-title");
+  const stateEl = document.getElementById("prompt-detail-state");
+  const slotEl = document.getElementById("prompt-detail-slot");
+  const sumEl = document.getElementById("prompt-detail-summary");
+  const inputEl = document.getElementById("prompt-editor-input");
+  const schemaEl = document.getElementById("prompt-detail-schema");
+  const hintEl = document.getElementById("prompts-save-hint");
+
+  if (titleEl) titleEl.textContent = cur.title;
+  if (stateEl) {
+    stateEl.textContent = isCurDirty ? "已编辑 · 待保存" : isCurCustom ? "已自定义" : "官方默认";
+    stateEl.classList.toggle("is-custom", isCurCustom || isCurDirty);
+  }
+  if (slotEl) slotEl.textContent = `运行槽位：${cur.model_slot}`;
+  if (sumEl) sumEl.textContent = cur.summary;
+  if (inputEl && inputEl.value !== curText) inputEl.value = curText;
+  if (schemaEl) schemaEl.textContent = cur.locked_schema_preview || "";
+  if (hintEl && hintText !== null) hintEl.textContent = hintText;
+}
+
+async function loadPromptsWorkbench(hintText = "") {
+  const res = await api("/api/prompts");
+  promptsWorkbenchState.overview = res.overview || "";
+  promptsWorkbenchState.items = res.items || [];
+  promptsWorkbenchState.drafts = {};
+  for (const it of promptsWorkbenchState.items) {
+    promptsWorkbenchState.drafts[it.key] = it.current_instructions || it.default_instructions || "";
+  }
+  renderPromptsWorkbenchUI(hintText);
+}
+
+document.getElementById("btn-open-prompts")?.addEventListener("click", async () => {
+  try {
+    await loadPromptsWorkbench("");
+    openModal("modal-prompts");
+  } catch (err) {
+    showToast("加载提示词配置失败：" + err.message);
+  }
+});
+
+document.getElementById("prompts-role-nav")?.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-prompt-key]");
+  if (!btn) return;
+  _syncActivePromptDraftFromInput();
+  promptsWorkbenchState.activeKey = btn.getAttribute("data-prompt-key");
+  renderPromptsWorkbenchUI(null);
+});
+
+document.getElementById("prompt-editor-input")?.addEventListener("input", () => {
+  _syncActivePromptDraftFromInput();
+  renderPromptsWorkbenchUI("");
+});
+
+document.getElementById("btn-prompt-reset-one")?.addEventListener("click", async () => {
+  const k = promptsWorkbenchState.activeKey;
+  if (!k) return;
+  try {
+    const res = await api("/api/prompts/reset", { method: "POST", body: JSON.stringify({ key: k }) });
+    const freshItem = (res.items || []).find((x) => x.key === k);
+    if (freshItem) {
+      const idx = promptsWorkbenchState.items.findIndex((x) => x.key === k);
+      if (idx >= 0) promptsWorkbenchState.items[idx] = freshItem;
+      promptsWorkbenchState.drafts[k] = freshItem.current_instructions;
+    }
+    renderPromptsWorkbenchUI("此角色已恢复官方默认提示词");
+  } catch (err) {
+    renderPromptsWorkbenchUI("恢复失败：" + err.message);
+  }
+});
+
+document.getElementById("btn-prompt-reset-all")?.addEventListener("click", async () => {
+  const ok = await showConfirmDialog({
+    title: "全部恢复默认提示词",
+    message: "确定将全部 10 个 AI 角色提示词恢复为系统官方默认版本吗？",
+    confirmText: "全部恢复默认",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    const res = await api("/api/prompts/reset", { method: "POST", body: JSON.stringify({}) });
+    promptsWorkbenchState.items = res.items || [];
+    promptsWorkbenchState.drafts = {};
+    for (const it of promptsWorkbenchState.items) {
+      promptsWorkbenchState.drafts[it.key] = it.current_instructions;
+    }
+    renderPromptsWorkbenchUI("全部提示词已恢复官方默认");
+  } catch (err) {
+    renderPromptsWorkbenchUI("恢复失败：" + err.message);
+  }
+});
+
+document.getElementById("btn-prompts-save")?.addEventListener("click", async () => {
+  _syncActivePromptDraftFromInput();
+  const saveBtn = document.getElementById("btn-prompts-save");
+  if (saveBtn) saveBtn.disabled = true;
+  try {
+    const res = await api("/api/prompts", {
+      method: "PUT",
+      body: JSON.stringify({ overrides: promptsWorkbenchState.drafts }),
+    });
+    promptsWorkbenchState.items = res.items || [];
+    promptsWorkbenchState.drafts = {};
+    for (const it of promptsWorkbenchState.items) {
+      promptsWorkbenchState.drafts[it.key] = it.current_instructions;
+    }
+    renderPromptsWorkbenchUI("已保存，后续推演 / 快检 / 复盘立即生效");
+  } catch (err) {
+    renderPromptsWorkbenchUI("保存失败：" + err.message);
+  } finally {
+    if (saveBtn) saveBtn.disabled = false;
+  }
 });
 
 // Frameless Window Controls

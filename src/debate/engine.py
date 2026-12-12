@@ -1189,6 +1189,9 @@ async def run_weekly_debate(
     )
 
     # Byte-identical lossless dossier prefix shared by ALL blind stages (zero asymmetry + 100% implicit prefix caching!)
+    from src.prompts_registry import parse_prompt_overrides
+
+    prompt_overrides = parse_prompt_overrides(settings)
     shared_prefix = build_shared_dossier_prefix(
         packet,
         fact_sheet,
@@ -1218,6 +1221,7 @@ async def run_weekly_debate(
         time_ctx=time_ctx,
         shared_prefix=shared_prefix,
         has_external_web=has_r1_web,
+        prompt_overrides=prompt_overrides,
     )
     bear_sys, bear_usr = build_bear_r1_prompts(
         packet,
@@ -1229,6 +1233,7 @@ async def run_weekly_debate(
         time_ctx=time_ctx,
         shared_prefix=shared_prefix,
         has_external_web=has_r1_web,
+        prompt_overrides=prompt_overrides,
     )
 
     (bull_r1, bull_sources), (bear_r1, bear_sources) = await asyncio.gather(
@@ -1264,6 +1269,7 @@ async def run_weekly_debate(
         shared_prefix=shared_prefix,
         citation_audit=r1_citation_audit,
         has_prior_version=prior_week_context is not None,
+        prompt_overrides=prompt_overrides,
     )
     judge_r1, _ = await _call_json_gemini(gemini_client, "judge_r1", j1_sys, j1_usr, tracker, use_google_search=False, temperature=0.22)
     judge_r1["env_citation_audit"] = r1_citation_audit
@@ -1307,6 +1313,7 @@ async def run_weekly_debate(
         time_ctx=time_ctx,
         shared_prefix=shared_prefix,
         citation_audit=r1_citation_audit,
+        prompt_overrides=prompt_overrides,
     )
     dispute_fact_check, _ = await _call_json_gemini(
         gemini_client, "dispute_fact_check", fc_sys, fc_usr, tracker, use_google_search=False, temperature=0.15
@@ -1325,10 +1332,12 @@ async def run_weekly_debate(
     b2_sys, b2_usr = build_round2_rebuttal_prompts(
         "bull", packet, fact_sheet, bull_r1, bear_r1, judge_r1, target_week, followup_web, dispute_fact_check,
         time_ctx=time_ctx, shared_prefix=shared_prefix, citation_audit=r1_citation_audit,
+        prompt_overrides=prompt_overrides,
     )
     r2_sys, r2_usr = build_round2_rebuttal_prompts(
         "bear", packet, fact_sheet, bear_r1, bull_r1, judge_r1, target_week, followup_web, dispute_fact_check,
         time_ctx=time_ctx, shared_prefix=shared_prefix, citation_audit=r1_citation_audit,
+        prompt_overrides=prompt_overrides,
     )
     (bull_r2, _), (bear_r2, _) = await asyncio.gather(
         _call_json_gemini(gemini_client, "bull_r2", b2_sys, b2_usr, tracker, use_google_search=False, temperature=0.3),
@@ -1345,7 +1354,7 @@ async def run_weekly_debate(
     j2_sys, j2_usr = build_judge_r2_verdict_prompts(
         packet, fact_sheet, bull_r1, bear_r1, judge_r1, bull_r2, bear_r2, target_week, followup_web, dispute_fact_check,
         time_ctx=time_ctx, shared_prefix=shared_prefix, has_prior_version=prior_week_context is not None,
-        citation_audit=r2_citation_audit,
+        citation_audit=r2_citation_audit, prompt_overrides=prompt_overrides,
     )
     judge_r2, _ = await _call_json_gemini(gemini_client, "judge_r2", j2_sys, j2_usr, tracker, use_google_search=False, temperature=0.2)
 
@@ -1357,7 +1366,9 @@ async def run_weekly_debate(
     last_price = (packet.get("quote") or {}).get("price") or (packet.get("technicals") or {}).get("last_close")
     pos_snapshot = compute_position(code, [dict(r) for r in trade_rows]).with_market_price(last_price)
     pos_snapshot["market_price"] = last_price
-    pa_sys, pa_usr = build_position_advice_prompts(packet, judge_r2, pos_snapshot, time_ctx=time_ctx)
+    pa_sys, pa_usr = build_position_advice_prompts(
+        packet, judge_r2, pos_snapshot, time_ctx=time_ctx, prompt_overrides=prompt_overrides
+    )
     position_advice, _ = await _call_json_gemini(
         gemini_client, "position_advice", pa_sys, pa_usr, tracker, use_google_search=False, temperature=0.2, thinking_budget=1024
     )

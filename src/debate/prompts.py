@@ -304,7 +304,10 @@ def build_bull_r1_prompts(
     time_ctx: dict[str, str] | None = None,
     shared_prefix: str = "",
     has_external_web: bool = False,
+    prompt_overrides: dict[str, str] | None = None,
 ) -> tuple[str, str]:
+    from src.prompts_registry import get_custom_instruction
+
     if allow_google_search:
         search_hint = "请结合系统共享无损卷宗，并主动使用联网搜索补充该股票/行业近 7 天的潜在利好催化（中标订单/产品涨价/互动易回复/政策催化）。"
         hl_rule = "通过外部联网搜索补充到的 1~3 条最新催化事实(含日期与来源)；若未搜到任何外部新增信息则必须返回空数组 []"
@@ -329,12 +332,18 @@ def build_bull_r1_prompts(
     else:
         bocha_txt = "\n\n【本轮外部增量检索线索】\n（本轮外部增量检索收录为 0 篇，search_highlights 请返回 []）"
 
-    user = f"""【当前角色与任务】你是【多方研究员（Bull）】，正在撰写 {packet['name']}({packet['symbol']}) 的【第1轮多方看多报告】（推演周期：{week_label}）。
+    custom_role = get_custom_instruction("bull_r1", prompt_overrides)
+    if custom_role:
+        role_block = f"【当前角色与任务 · 多方研究员 第1轮（{packet['name']}({packet['symbol']}) · {week_label}）】\n{custom_role}\n{search_hint}"
+    else:
+        role_block = f"""【当前角色与任务】你是【多方研究员（Bull）】，正在撰写 {packet['name']}({packet['symbol']}) 的【第1轮多方看多报告】（推演周期：{week_label}）。
 你处于【第1轮独立调研阶段】：你看不到空方任何材料，也不知道用户的持仓成本（严格盲测）。
 {search_hint}
 要求：
 1. 给出 3~5 条最具说服力的看多核心理由，每条必须附带明确原因和具体证据编号（如 [Q1]/[T3]/[C6]/[F17]/[A1]/[G1]）或真实搜索 URL。
-2. 严禁无证据编造；严禁将【除权前未复权价】或【疑似单位异常数值】当作有效上涨空间论据；若该票当前基本面、估值分位与资金面确实极弱，必须诚实标注较低的 stance_strength 与 confidence。{focus_line}{bocha_txt}
+2. 严禁无证据编造；严禁将【除权前未复权价】或【疑似单位异常数值】当作有效上涨空间论据；若该票当前基本面、估值分位与资金面确实极弱，必须诚实标注较低的 stance_strength 与 confidence。"""
+
+    user = f"""{role_block}{focus_line}{bocha_txt}
 
 请只输出一个合法 JSON 对象（不要在 JSON 外写多余说明）：
 {{
@@ -364,7 +373,10 @@ def build_bear_r1_prompts(
     time_ctx: dict[str, str] | None = None,
     shared_prefix: str = "",
     has_external_web: bool = False,
+    prompt_overrides: dict[str, str] | None = None,
 ) -> tuple[str, str]:
+    from src.prompts_registry import get_custom_instruction
+
     if allow_google_search:
         search_hint = "请结合系统共享无损卷宗，并主动使用联网搜索定向挖掘反共识风险信号（竞品冲击、降价/产能过剩、客户砍单、监管/舆情突发、买方质疑）。"
         hl_rule = "通过外部联网搜索挖出的 1~3 条反共识风险事实(含日期与来源)；若未搜到任何外部新增信息则必须返回空数组 []"
@@ -389,13 +401,19 @@ def build_bear_r1_prompts(
     else:
         bocha_txt = "\n\n【本轮外部反共识风险线索】\n（本轮外部增量检索收录为 0 篇，search_highlights 请返回 []）"
 
-    user = f"""【当前角色与任务】你是【空方风控官（Bear）】，正在撰写 {packet['name']}({packet['symbol']}) 的【第1轮空方反共识风控报告】（推演周期：{week_label}）。
+    custom_role = get_custom_instruction("bear_r1", prompt_overrides)
+    if custom_role:
+        role_block = f"【当前角色与任务 · 空方风控官 第1轮（{packet['name']}({packet['symbol']}) · {week_label}）】\n{custom_role}\n{search_hint}"
+    else:
+        role_block = f"""【当前角色与任务】你是【空方风控官（Bear）】，正在撰写 {packet['name']}({packet['symbol']}) 的【第1轮空方反共识风控报告】（推演周期：{week_label}）。
 你处于【第1轮独立调研阶段】：你看不到多方任何材料，也不知道用户的持仓成本（严格盲测）。
 重要原则——【反共识独立思维】：A 股主流研报和媒体天然偏唱多，你的职责是刻意跳出主流乐观情绪！
 {search_hint}
 要求：
 1. 给出 3~5 条最具杀伤力的看空/避险核心理由，每条必须附带明确原因和具体证据编号（如 [T3]/[C6]/[R19]/[A1]/[G1]）或真实搜索 URL。
-2. 严禁危言耸听或凭空编造；若该票确实风控极稳、没有硬利空，须诚实降低 stance_strength 与 confidence。{focus_line}{bocha_txt}
+2. 严禁危言耸听或凭空编造；若该票确实风控极稳、没有硬利空，须诚实降低 stance_strength 与 confidence。"""
+
+    user = f"""{role_block}{focus_line}{bocha_txt}
 
 请只输出一个合法 JSON 对象（不要在 JSON 外写多余说明）：
 {{
@@ -425,19 +443,28 @@ def build_judge_r1_prompts(
     shared_prefix: str = "",
     citation_audit: dict[str, Any] | None = None,
     has_prior_version: bool = False,
+    prompt_overrides: dict[str, str] | None = None,
 ) -> tuple[str, str]:
+    from src.prompts_registry import get_custom_instruction
+
     cit_block = f"\n\n{(citation_audit or {}).get('prompt_block', '')}" if (citation_audit or {}).get("prompt_block") else ""
 
     system = build_shared_system_prompt(
         packet, fact_sheet, time_ctx=time_ctx, week_label=week_label, shared_prefix=shared_prefix
     )
-    user = f"""【当前角色与任务】你是【独立投研裁判（Judge）】，正在主持 {packet['name']}({packet['symbol']}) 走势辩论的【第1轮审理】（推演周期：{week_label}）。
+    custom_role = get_custom_instruction("judge_r1", prompt_overrides)
+    if custom_role:
+        role_block = f"【当前角色与任务 · 第1轮审理（{packet['name']}({packet['symbol']}) · {week_label}）】\n{custom_role}"
+    else:
+        role_block = f"""【当前角色与任务】你是【独立投研裁判（Judge）】，正在主持 {packet['name']}({packet['symbol']}) 走势辩论的【第1轮审理】（推演周期：{week_label}）。
 核心纪律（防止锚定偏差与误杀真数据）：
 - 本轮【严禁】提前给出最终涨跌结论或站队！你必须先凝练核心分歧并向多空双方抛出尖锐质证，看双方在第 2 轮正面交锋中的举证与回应后再落槌！
 - 你手里拥有与多空双方完全一致的【系统共享无损卷宗】（全量 `[Q/T/C/F/R/M/A/N/W/MEM#]` 及首轮外部检索 `[G#]`）以及下方 Python 环境层出具的《确定性证据对账单》。注意：Python 对账单仅核验编号存在性，你仍须对照卷宗原编号正文核查双方是否曲解数字、混淆除权前后口径或错配时间周期；质疑任何一方“数据有误”前必须先核对原编号，绝不可误杀真实一手数据！
 - 关于 `followup_queries`（按需第 2 轮联网追证，0~3 条）：
   1. 若当前 45 源官方卷宗与首轮 `[G#]` 检索已覆盖核心可查证外部事实（分歧仅在于多空对已知财报/量价/估值/筹码的推理与权重交锋），请直接返回空数组 `[]`，切勿为了形式主义硬凑搜索词！
-  2. 仅当双方争执某个【当前卷宗与 `[G#]` 尚未覆盖、且外部公开网络可查证的硬事实盲区】（如某展会参展/新签订单真伪、换届候选人名单、近期政采中标细节）时，填写 1~3 条 10~45 字清晰核查问题。
+  2. 仅当双方争执某个【当前卷宗与 `[G#]` 尚未覆盖、且外部公开网络可查证的硬事实盲区】（如某展会参展/新签订单真伪、换届候选人名单、近期政采中标细节）时，填写 1~3 条 10~45 字清晰核查问题。"""
+
+    user = f"""{role_block}
 
 【多方第1轮陈述】
 {json.dumps(bull_r1, ensure_ascii=False)}
@@ -468,8 +495,11 @@ def build_dispute_fact_check_prompts(
     time_ctx: dict[str, str] | None = None,
     shared_prefix: str = "",
     citation_audit: dict[str, Any] | None = None,
+    prompt_overrides: dict[str, str] | None = None,
 ) -> tuple[str, str]:
     """Prompt for high-rigor neutral dispute fact-checker between Round 1 and Round 2."""
+    from src.prompts_registry import get_custom_instruction
+
     system = build_shared_system_prompt(
         packet, fact_sheet, time_ctx=time_ctx, shared_prefix=shared_prefix
     )
@@ -482,13 +512,19 @@ def build_dispute_fact_check_prompts(
     else:
         followup_txt = "\n\n【第2轮定向检索到的相关资料】\n（本轮外部定向追证为 0 篇，请直接基于系统共享无损卷宗原编号正文做逐条交叉审计）"
 
-    user = f"""【当前角色与任务】你是【中立争议事实审计核查员（Neutral Fact-Checker）】。
+    custom_role = get_custom_instruction("dispute_fact_check", prompt_overrides)
+    if custom_role:
+        role_block = f"【当前角色与任务 · 中立争议事实审计核查员（{packet['name']}({packet['symbol']})）】\n{custom_role}"
+    else:
+        role_block = f"""【当前角色与任务】你是【中立争议事实审计核查员（Neutral Fact-Checker）】。
 你的唯一职责是：针对 {packet['name']}({packet['symbol']}) 第 1 轮辩论中裁判提炼的核心争议焦点，逐条对照【系统共享无损卷宗】全量一手数字与第 2 轮追加检索资料，做 100% 客观、无立场的审计级事实核验（重点抓出“编号虽存在、但把原编号里的数字或因果说反/以偏概全”的情况）。
 严格纪律：
 - 严禁预测涨跌，严禁替多方或空方站队；
 - 必须直接核对无损结构化总表与公告/调研原文中的原始编号（如 `[T3]` 的 KDJ、`[C6]` 的超大单/小单、`[F*]` 的单家样本或除权标注），若某方曲解了原编号含义或裁判一审误判了真实一手数据，必须明确指正；
 - 同步执行金融数值数量级与除权口径审计，拦截单位错位或除权前未复权价；
-- 无法查证的内容必须如实标注“缺乏证据”并写入 `unverified_gaps`，绝不脑补。
+- 无法查证的内容必须如实标注“缺乏证据”并写入 `unverified_gaps`，绝不脑补。"""
+
+    user = f"""{role_block}
 
 【裁判第1轮核心争议焦点与证据审查】
 {json.dumps({'key_disputes': judge_r1.get('key_disputes', []), 'evidence_audit': judge_r1.get('evidence_audit', '')}, ensure_ascii=False)}{cit_txt}{followup_txt}
@@ -522,7 +558,10 @@ def build_round2_rebuttal_prompts(
     time_ctx: dict[str, str] | None = None,
     shared_prefix: str = "",
     citation_audit: dict[str, Any] | None = None,
+    prompt_overrides: dict[str, str] | None = None,
 ) -> tuple[str, str]:
+    from src.prompts_registry import get_custom_instruction
+
     is_bull = role == "bull"
     role_cn = "多方研究员（Bull）" if is_bull else "空方风控官（Bear）"
     opp_cn = "空方" if is_bull else "多方"
@@ -544,12 +583,19 @@ def build_round2_rebuttal_prompts(
         audit_parts.append(f"【中立争议事实审计核查结论（双方须直面事实）】\n{json.dumps(dispute_fact_check, ensure_ascii=False)}")
     audit_txt = ("\n\n" + "\n\n".join(audit_parts)) if audit_parts else ""
 
-    user = f"""【当前角色与任务】你是【{role_cn}】，现在进入 {packet['name']}({packet['symbol']}) 的【第2轮交叉质证辩论】（推演周期：{week_label}）。
+    ov_key = "bull_r2" if is_bull else "bear_r2"
+    custom_role = get_custom_instruction(ov_key, prompt_overrides)
+    if custom_role:
+        role_block = f"【当前角色与任务 · {role_cn} 第2轮交叉质证辩论（{packet['name']}({packet['symbol']}) · {week_label}）】\n{custom_role}"
+    else:
+        role_block = f"""【当前角色与任务】你是【{role_cn}】，现在进入 {packet['name']}({packet['symbol']}) 的【第2轮交叉质证辩论】（推演周期：{week_label}）。
 第 1 轮双方处于信息隔离状态，现在你首次看到{opp_cn}的完整第 1 轮论点，同时收到了裁判质证清单与中立争议事实审计核查结论。
 要求：
 1. 逐条正面回应裁判给你的必答质证问题，不得回避，亦不得车轱辘话照抄第 1 轮旧文；若裁判一审误判了你引用的真实一手编号，可直接引用无损卷宗原编号据理力争。
 2. 精准反驳{opp_cn}第 1 轮最有杀伤力的 2~3 个核心论点（拆穿其估值锚失真、样本单一、时间错配、已被股价计价、除权口径瑕疵或被追证资料证伪之处）。
-3. 保持专业诚实：如果{opp_cn}某个论点或中立审计/追证资料确实证伪了己方某项假设，须诚实承认并在修正后的陈述中说明己方边界或调整信心分。
+3. 保持专业诚实：如果{opp_cn}某个论点或中立审计/追证资料确实证伪了己方某项假设，须诚实承认并在修正后的陈述中说明己方边界或调整信心分。"""
+
+    user = f"""{role_block}
 
 【己方第1轮材料】
 {json.dumps(own_r1, ensure_ascii=False)}
@@ -592,7 +638,10 @@ def build_judge_r2_verdict_prompts(
     shared_prefix: str = "",
     has_prior_version: bool = False,
     citation_audit: dict[str, Any] | None = None,
+    prompt_overrides: dict[str, str] | None = None,
 ) -> tuple[str, str]:
+    from src.prompts_registry import get_custom_instruction
+
     last_price = (packet.get("quote") or {}).get("price") or (packet.get("technicals") or {}).get("last_close")
     rem_days = int((time_ctx or {}).get("remaining_trading_days") or 5)
     vol_line = ((fact_sheet or {}).get("volatility_anchor") or {}).get("summary_line") or ""
@@ -630,11 +679,20 @@ def build_judge_r2_verdict_prompts(
         else ""
     )
 
-    user = f"""【当前角色与任务】你是【独立投研裁判（Judge）】，现在对 {packet['name']}({packet['symbol']}) 下达【最终盲测裁决】（推演周期：{week_label}，覆盖剩余 {rem_days} 个交易日）。
+    custom_role = get_custom_instruction("judge_r2", prompt_overrides)
+    if custom_role:
+        role_block = (
+            f"【当前角色与任务 · 最终盲测裁决（{packet['name']}({packet['symbol']}) · {week_label} · 覆盖剩余 {rem_days} 个交易日）】\n"
+            f"当前参考最新价：{last_price} 元。{vol_anchor_note}\n{custom_role}{prior_rule}"
+        )
+    else:
+        role_block = f"""【当前角色与任务】你是【独立投研裁判（Judge）】，现在对 {packet['name']}({packet['symbol']}) 下达【最终盲测裁决】（推演周期：{week_label}，覆盖剩余 {rem_days} 个交易日）。
 当前参考最新价：{last_price} 元。你不知道用户是否持股或成本价，必须给出 100% 客观、刚性、可验证的判断，严禁模棱两可的“进可攻退可守”算命话术！
 区间与日期校准纪律：
 1. 给出 `expected_low_pct` 与 `expected_high_pct` 时，直接对照 Python 环境层已折算好的 {rem_days} 日客观波动率校准带，避免脱离真实波幅拍脑袋。{vol_anchor_note}
-2. `key_watch_dates` 与 `detailed_rationale` 中的每一个日期与事件，必须严格落在时间锚点的【推演覆盖交易日】内并核对星期几，严禁张冠李戴到其他周！{prior_rule}
+2. `key_watch_dates` 与 `detailed_rationale` 中的每一个日期与事件，必须严格落在时间锚点的【推演覆盖交易日】内并核对星期几，严禁张冠李戴到其他周！{prior_rule}"""
+
+    user = f"""{role_block}
 
 【第1轮：多方】
 {json.dumps(bull_r1, ensure_ascii=False)}
@@ -682,13 +740,22 @@ def build_position_advice_prompts(
     verdict: dict[str, Any],
     position: dict[str, Any],
     time_ctx: dict[str, str] | None = None,
+    prompt_overrides: dict[str, str] | None = None,
 ) -> tuple[str, str]:
+    from src.prompts_registry import get_custom_instruction
+
     time_block = format_time_context_block(time_ctx)
-    system = f"""你是【个人仓位风控顾问】。
+    custom_role = get_custom_instruction("position_advice", prompt_overrides)
+    if custom_role:
+        role_block = f"【角色：个人仓位风控顾问】\n{time_block}\n{custom_role}"
+    else:
+        role_block = f"""你是【个人仓位风控顾问】。
 {time_block}
 注意：本推演周期的客观行情裁决已经独立锁定完毕，你绝不能为了迎合用户的成本价而篡改客观行情判断！
 你的任务是：基于已锁定的客观裁决（关灯评级、支撑位、压力位、证伪条件）以及用户当前的真实持仓状态，给出一份**结论极度精简干脆、展开论据详实可执行**的个人风控预案（严禁重复写“仅供研究参考”等免责套话）。
-写作结构要求：每个场景字段必须严格采用 `一句话精简动作结论（18字内）：详细触发条件、量能门槛与仓位执行细则` 的冒号分段格式，方便前端先展示精简结论、点击再展开细则。
+写作结构要求：每个场景字段必须严格采用 `一句话精简动作结论（18字内）：详细触发条件、量能门槛与仓位执行细则` 的冒号分段格式，方便前端先展示精简结论、点击再展开细则。"""
+
+    system = f"""{role_block}
 严格输出 JSON 对象：
 {{
   "position_status": "28字内极简持仓评估（如：深套59.8%无安全垫，禁场外盲目补仓 / 微亏1.7%卡在均线压力区）",

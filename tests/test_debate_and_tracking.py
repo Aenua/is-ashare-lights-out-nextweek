@@ -2189,3 +2189,106 @@ def test_scientific_review_alpha_atr_whipsaw_facts_scoreboard_and_memory_quarant
     assert mems_by_cat["财报事件"]["confidence_tier"] == "STRUCTURAL"
     assert mems_by_cat["情绪周期"]["active"] == 0
     assert mems_by_cat["情绪周期"]["confidence_tier"] == "OBSERVATION"
+
+
+def test_prompts_workbench_api_runtime_override_and_per_version_review_eval(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+    from src.app.server import create_app
+
+    db_file = tmp_path / "prompts_wb.db"
+    db = Database(db_path=db_file)
+    with db.connect() as conn:
+        conn.execute(
+            "INSERT INTO watchlist (symbol, name, market, created_at, updated_at) VALUES ('600519', '贵州茅台', 'sh', '2026-12-06', '2026-12-06')"
+        )
+    app = create_app(db_path=db_file, enable_live_quotes=False)
+    client = TestClient(app)
+
+    # 1) GET /api/prompts returns all 10 active AI roles with default instructions & schema previews
+    r0 = client.get("/api/prompts")
+    assert r0.status_code == 200
+    data0 = r0.json()
+    assert data0["customized_count"] == 0
+    assert len(data0["items"]) == 10
+    keys = [it["key"] for it in data0["items"]]
+    assert "bull_r1" in keys and "weekly_review" in keys and "midweek_check" in keys
+
+    # 2) PUT /api/prompts persists custom instructions without losing normal settings
+    r1 = client.put(
+        "/api/prompts",
+        json={
+            "overrides": {
+                "bull_r1": "【开源自定义多方指令】聚焦自由现金流折现与批价边际拐点，给出3条硬核论据。",
+                "weekly_review": "【开源自定义复盘教练】严查盘中止损纪律与超额Alpha来源。",
+            }
+        },
+    )
+    assert r1.status_code == 200
+    data1 = r1.json()
+    assert data1["customized_count"] == 2
+    bull_item = next(x for x in data1["items"] if x["key"] == "bull_r1")
+    assert bull_item["is_customized"] is True
+    assert "开源自定义多方指令" in bull_item["current_instructions"]
+
+    # 3) Custom prompts actively take effect in live debate & weekend review runs!
+    class SimpleBocha(BochaSearchClient):
+        def __init__(self) -> None:
+            super().__init__("mock-key")
+
+        async def search(self, query: str, count: int = 5, freshness: str = "oneWeek") -> list[dict[str, str]]:
+            return []
+
+    mock_gm = MockGemini()
+    mock_ds = MockDeepSeek()
+    v1 = asyncio.run(
+        run_weekly_debate(
+            db=db,
+            symbol="600519",
+            week_label="2026-W50",
+            gemini_client=mock_gm,
+            deepseek_client=mock_ds,
+            bocha_client=SimpleBocha(),
+            preloaded_packet=_mock_packet(),
+        )
+    )
+    assert any("开源自定义多方指令" in usr for _, usr in mock_gm.all_prompts)
+
+    v2 = asyncio.run(
+        run_weekly_debate(
+            db=db,
+            symbol="600519",
+            week_label="2026-W50",
+            gemini_client=mock_gm,
+            deepseek_client=mock_ds,
+            bocha_client=SimpleBocha(),
+            preloaded_packet=_mock_packet(),
+        )
+    )
+    rv = asyncio.run(
+        run_weekly_review(
+            db=db,
+            prediction_id=v2["id"],
+            actual_override={
+                "actual_open": 1510.0,
+                "actual_close": 1545.0,
+                "actual_high": 1558.0,
+                "actual_low": 1502.0,
+                "actual_pct": 2.12,
+            },
+            gemini_client=mock_gm,
+        )
+    )
+    assert "开源自定义复盘教练" in mock_gm.all_prompts[-1][0]
+    # Multi-version review analytics saves per_version_eval entries for both v1 and v2
+    pve = rv["analytics"]["per_version_eval"]
+    assert len(pve) == 2
+    assert [x["version"] for x in pve] == [1, 2]
+
+    # 4) Reset single role and then reset all back to official defaults
+    r_reset1 = client.post("/api/prompts/reset", json={"key": "bull_r1"})
+    assert r_reset1.status_code == 200
+    assert r_reset1.json()["customized_count"] == 1
+
+    r_reset_all = client.post("/api/prompts/reset", json={})
+    assert r_reset_all.status_code == 200
+    assert r_reset_all.json()["customized_count"] == 0
