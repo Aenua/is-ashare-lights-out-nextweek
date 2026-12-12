@@ -12,6 +12,7 @@ const state = {
   inflightIntraday: {},
   inflightKline: {},
   inflightOverview: {},
+  inflightLocalBundle: {},
   prewarmTimer: null,
   usageSummary: null,
   lastSeenUsageEventId: null,
@@ -617,10 +618,61 @@ async function loadIndices() {
 // Left Floating Watchlist Rail
 // =====================================================================
 
+function _storeLocalStockBundle(symbol, bundle) {
+  if (!symbol || !bundle) return null;
+  const predictions = bundle.predictions || [];
+  const allRuns = bundle.runs || [];
+  const failedRuns = allRuns.filter((r) => r.status === "FAILED");
+  const runningRun = allRuns.find((r) => r.status === "RUNNING") || null;
+  const scoreboard = bundle.scoreboard || null;
+  const entry = {
+    predictions,
+    failedRuns,
+    runningRun,
+    scoreboard,
+    ts: Date.now(),
+  };
+  state.localStockCache[symbol] = entry;
+  return entry;
+}
+
+async function loadLocalStockBundle(symbol, { forceFresh = false } = {}) {
+  const cached = state.localStockCache[symbol];
+  if (!forceFresh && cached) return cached;
+  if (!forceFresh && state.inflightLocalBundle[symbol]) {
+    return state.inflightLocalBundle[symbol];
+  }
+  const req = api(`/api/stocks/${symbol}/local-bundle`)
+    .then((bundle) => _storeLocalStockBundle(symbol, bundle))
+    .finally(() => {
+      delete state.inflightLocalBundle[symbol];
+    });
+  state.inflightLocalBundle[symbol] = req;
+  return req;
+}
+
+window.warmStockOnHover = function (symbol) {
+  if (!symbol || symbol === state.selectedSymbol) return;
+  if (!state.localStockCache[symbol]) {
+    loadLocalStockBundle(symbol).catch(() => {});
+  }
+  const isIntraday = state.chartPeriod === "intraday";
+  if (isIntraday && !state.intradayCache[symbol]) {
+    loadStockIntraday(symbol, false, true).catch(() => {});
+  } else if (!isIntraday && !state.klineCache[`${symbol}_${state.chartPeriod}_${state.chartAdjust}`]) {
+    loadStockKline(symbol, state.chartPeriod, state.chartAdjust, true).catch(() => {});
+  }
+};
+
 async function loadWatchlist(keepSelection = true) {
   try {
     const data = await api("/api/watchlist?refresh_quotes=true");
     state.watchlist = data.items || [];
+    for (const it of state.watchlist) {
+      if (it?.symbol && it?.local_bundle) {
+        _storeLocalStockBundle(it.symbol, it.local_bundle);
+      }
+    }
     renderMiniSummary(data.summary);
     renderWatchlistCards();
 
@@ -663,11 +715,14 @@ function schedulePrewarmWatchlist() {
         if (!sym || sym === state.selectedSymbol) continue;
         try {
           await Promise.all([
+            !state.localStockCache[sym] ? loadLocalStockBundle(sym) : Promise.resolve(),
             isIntraday
               ? loadStockIntraday(sym, false, true)
               : loadStockKline(sym, state.chartPeriod, state.chartAdjust, true),
             loadStockOverview(sym, { silent: true }),
           ]);
+          const topPredId = state.localStockCache[sym]?.predictions?.[0]?.id;
+          if (topPredId > 0) prefetchPredictionDetail(topPredId);
         } catch (_) {}
       }
     };
@@ -710,7 +765,7 @@ function renderWatchlistCards() {
       const tip = `${item.name} (${item.symbol})${item.position.shares > 0 ? ` · 持仓 ${item.position.shares} 股` : ""} · 长按可拖动排序`;
 
       return `
-        <div class="stock-card ${active}" data-symbol="${esc(item.symbol)}" title="${esc(tip)}" onclick="handleStockCardClick('${item.symbol}')">
+        <div class="stock-card ${active}" data-symbol="${esc(item.symbol)}" title="${esc(tip)}" onpointerenter="warmStockOnHover('${item.symbol}')" onclick="handleStockCardClick('${item.symbol}')">
           <div class="sc-left">
             <div class="sc-name">${esc(item.name)}</div>
           </div>
@@ -966,91 +1021,121 @@ window.selectStock = async function (symbol) {
 
   const cachedOv = state.overviewCache[symbol] || null;
   const cachedLocal = state.localStockCache[symbol] || null;
+  const isIntraday = state.chartPeriod === "intraday";
+  syncChartToolbarMode(state.chartPeriod);
 
-  // 0ms immediate paint from in-memory caches so switching feels instantaneous
+  // 0ms synchronous paint from in-memory caches (and immediate clear on cache miss so old stock NEVER flashes!)
   renderHeroAndPosition(item, cachedOv);
-  if (cachedOv) {
-    renderStockNews(cachedOv.news || [], cachedOv.announcements || []);
-  }
+  renderStockNews(cachedOv?.news || [], cachedOv?.announcements || []);
+
   if (cachedLocal) {
     state.stockPredictions = cachedLocal.predictions;
     state.stockFailedRuns = cachedLocal.failedRuns;
     state.stockScoreboard = cachedLocal.scoreboard;
     state.chartPrediction = state.stockPredictions[0] || null;
     state.currentPrediction = state.chartPrediction;
+    if (cachedLocal.runningRun && !state.debateRunning) {
+      _attachToRunningDebateFromServer(cachedLocal.runningRun, item?.name || symbol);
+    }
     renderStockPredictionsUI();
     renderStockScoreboard(cachedLocal.scoreboard);
+    if (state.chartPrediction?.id > 0) {
+      setTimeout(() => prefetchPredictionDetail(state.chartPrediction.id), 120);
+    }
   } else {
     state.stockPredictions = [];
     state.stockFailedRuns = [];
+    state.stockScoreboard = null;
     state.chartPrediction = null;
     state.currentPrediction = null;
+    renderStockPredictionsUI();
+    renderStockScoreboard(null);
   }
 
-  const isIntraday = state.chartPeriod === "intraday";
-  syncChartToolbarMode(state.chartPeriod);
-
-  // Pipeline 1 (Local SQLite ~3ms): Predictions + Scoreboard + Failed Runs — NEVER blocked by external network!
-  const localPromise = Promise.all([
-    api(`/api/predictions?symbol=${symbol}&limit=30`),
-    api(`/api/reviews/scoreboard?symbol=${symbol}`),
-    api(`/api/debate/runs?symbol=${symbol}&limit=10`).catch(() => ({ items: [] })),
-  ])
-    .then(([predList, sb, runsRes]) => {
-      const predictions = predList.items || [];
-      const allRuns = runsRes?.items || [];
-      const failedRuns = allRuns.filter((r) => r.status === "FAILED");
-      const runningRun = allRuns.find((r) => r.status === "RUNNING");
-      state.localStockCache[symbol] = { predictions, failedRuns, scoreboard: sb };
-      if (state.selectedSymbol !== symbol) return;
-      state.stockPredictions = predictions;
-      state.stockFailedRuns = failedRuns;
-      state.stockScoreboard = sb;
-      state.chartPrediction = predictions[0] || null;
-      state.currentPrediction = state.chartPrediction;
-      if (runningRun && !state.debateRunning) {
-        _attachToRunningDebateFromServer(runningRun, item?.name || symbol);
-      }
-      renderStockPredictionsUI();
-      renderStockScoreboard(sb);
-      klineChart.setPrediction(state.chartPrediction);
-      if (predictions[0]?.id > 0) {
-        setTimeout(() => prefetchPredictionDetail(predictions[0].id), 180);
-      }
-    })
-    .catch((err) => {
-      if (state.selectedSymbol === symbol) showToast("加载推演记录失败：" + err.message);
+  // Synchronous 0ms chart paint on cache hit, or immediate canvas clear on cache miss (never show previous stock's curve!)
+  const klineCacheKey = `${symbol}_${state.chartPeriod}_${state.chartAdjust}`;
+  const cachedIntra = isIntraday ? state.intradayCache[symbol] : null;
+  const cachedKl = !isIntraday ? state.klineCache[klineCacheKey] : null;
+  if (isIntraday) {
+    klineChart.setIntradayData({
+      points1m: cachedIntra?.points_1m || cachedIntra?.points || [],
+      points5m: cachedIntra?.points_5m || [],
+      dates: cachedIntra?.dates || [],
+      dates1m: cachedIntra?.dates_1m || [],
+      preClose: cachedIntra?.pre_close ?? cachedOv?.quote?.prev_close ?? item.quote?.prev_close,
+      asOf: cachedIntra?.as_of,
+      prediction: state.chartPrediction,
     });
+  } else {
+    const syncBars = (cachedKl && cachedKl.bars && cachedKl.bars.length) ? cachedKl.bars : (cachedOv?.bars || []);
+    klineChart.setData({
+      bars: syncBars,
+      period: state.chartPeriod,
+      adjust: state.chartAdjust,
+      asOf: cachedKl?.as_of || cachedOv?.as_of,
+      prediction: state.chartPrediction,
+      stockName: cachedOv?.name || item.name || symbol,
+    });
+  }
 
-  // Pipeline 2 (Chart — 0ms on cache hit, independent of news/overview!):
-  const chartPromise = (isIntraday
-    ? loadStockIntraday(symbol)
-    : loadStockKline(symbol, state.chartPeriod, state.chartAdjust)
-  ).then((chartRes) => {
-    if (state.selectedSymbol !== symbol) return;
-    const ovNow = state.overviewCache[symbol];
-    if (isIntraday) {
-      klineChart.setIntradayData({
-        points1m: chartRes?.points_1m || chartRes?.points || [],
-        points5m: chartRes?.points_5m || [],
-        dates: chartRes?.dates || [],
-        dates1m: chartRes?.dates_1m || [],
-        preClose: chartRes?.pre_close ?? ovNow?.quote?.prev_close ?? item.quote?.prev_close,
-        asOf: chartRes?.as_of,
-        prediction: state.chartPrediction,
+  // Pipeline 1 (Single-roundtrip Local SQLite Bundle — skip redundant network hit if hydrated <4s ago and no active debate):
+  const cacheAgeMs = cachedLocal?.ts ? Date.now() - cachedLocal.ts : Infinity;
+  const needLocalFetch = !cachedLocal || cacheAgeMs > 4000 || state.debateRunning;
+  const localPromise = needLocalFetch
+    ? loadLocalStockBundle(symbol, { forceFresh: true })
+        .then((entry) => {
+          if (!entry || state.selectedSymbol !== symbol) return;
+          state.stockPredictions = entry.predictions;
+          state.stockFailedRuns = entry.failedRuns;
+          state.stockScoreboard = entry.scoreboard;
+          state.chartPrediction = entry.predictions[0] || null;
+          state.currentPrediction = state.chartPrediction;
+          if (entry.runningRun && !state.debateRunning) {
+            _attachToRunningDebateFromServer(entry.runningRun, item?.name || symbol);
+          }
+          renderStockPredictionsUI();
+          renderStockScoreboard(entry.scoreboard);
+          klineChart.setPrediction(state.chartPrediction);
+          if (entry.predictions[0]?.id > 0) {
+            setTimeout(() => prefetchPredictionDetail(entry.predictions[0].id), 150);
+          }
+        })
+        .catch((err) => {
+          if (state.selectedSymbol === symbol) showToast("加载推演记录失败：" + err.message);
+        })
+    : Promise.resolve();
+
+  // Pipeline 2 (Chart — only repaint when network fetch brings new data on cache miss):
+  const chartPromise = (isIntraday && cachedIntra) || (!isIntraday && cachedKl)
+    ? Promise.resolve()
+    : (isIntraday
+        ? loadStockIntraday(symbol)
+        : loadStockKline(symbol, state.chartPeriod, state.chartAdjust)
+      ).then((chartRes) => {
+        if (state.selectedSymbol !== symbol) return;
+        const ovNow = state.overviewCache[symbol];
+        if (isIntraday) {
+          klineChart.setIntradayData({
+            points1m: chartRes?.points_1m || chartRes?.points || [],
+            points5m: chartRes?.points_5m || [],
+            dates: chartRes?.dates || [],
+            dates1m: chartRes?.dates_1m || [],
+            preClose: chartRes?.pre_close ?? ovNow?.quote?.prev_close ?? item.quote?.prev_close,
+            asOf: chartRes?.as_of,
+            prediction: state.chartPrediction,
+          });
+        } else {
+          const barsToUse = (chartRes && chartRes.bars && chartRes.bars.length) ? chartRes.bars : (ovNow?.bars || []);
+          klineChart.setData({
+            bars: barsToUse,
+            period: state.chartPeriod,
+            adjust: state.chartAdjust,
+            asOf: chartRes?.as_of || ovNow?.as_of,
+            prediction: state.chartPrediction,
+            stockName: ovNow?.name || item.name || symbol,
+          });
+        }
       });
-    } else {
-      const barsToUse = (chartRes && chartRes.bars && chartRes.bars.length) ? chartRes.bars : (ovNow?.bars || []);
-      klineChart.setData({
-        bars: barsToUse,
-        period: state.chartPeriod,
-        adjust: state.chartAdjust,
-        asOf: chartRes?.as_of || ovNow?.as_of,
-        prediction: state.chartPrediction,
-        stockName: ovNow?.name || item.name || symbol,
-      });
-    }
-  });
 
   // Pipeline 3 (Overview: 52w high/low + News + Announcements — 0ms if fresh, background refresh otherwise):
   loadStockOverview(symbol, { silent: Boolean(cachedOv) }).then((overview) => {
@@ -1224,6 +1309,11 @@ window.toggleMemory = async function (id, active) {
   await api(`/api/memories/${id}`, { method: "PATCH", body: JSON.stringify({ active }) });
   if (state.selectedSymbol) {
     const sb = await api(`/api/reviews/scoreboard?symbol=${state.selectedSymbol}`);
+    state.stockScoreboard = sb;
+    if (state.localStockCache[state.selectedSymbol]) {
+      state.localStockCache[state.selectedSymbol].scoreboard = sb;
+      state.localStockCache[state.selectedSymbol].ts = Date.now();
+    }
     renderStockScoreboard(sb);
   }
 };
@@ -1239,6 +1329,11 @@ window.deleteMemory = async function (id) {
   await api(`/api/memories/${id}`, { method: "DELETE" });
   if (state.selectedSymbol) {
     const sb = await api(`/api/reviews/scoreboard?symbol=${state.selectedSymbol}`);
+    state.stockScoreboard = sb;
+    if (state.localStockCache[state.selectedSymbol]) {
+      state.localStockCache[state.selectedSymbol].scoreboard = sb;
+      state.localStockCache[state.selectedSymbol].ts = Date.now();
+    }
     renderStockScoreboard(sb);
   }
 };
@@ -3976,6 +4071,10 @@ window.dismissDebateRun = async function (runId, closeView = false) {
   try {
     await api(`/api/debate/runs/${runId}`, { method: "DELETE" });
     state.stockFailedRuns = (state.stockFailedRuns || []).filter((r) => Number(r.id) !== Number(runId));
+    if (state.selectedSymbol && state.localStockCache[state.selectedSymbol]) {
+      state.localStockCache[state.selectedSymbol].failedRuns = state.stockFailedRuns;
+      state.localStockCache[state.selectedSymbol].ts = Date.now();
+    }
     if (state.activeDebate && Number(state.activeDebate.runId) === Number(runId)) {
       state.activeDebate = null;
     }
@@ -4082,9 +4181,16 @@ window.deletePrediction = async function (predId, fromReportView = false) {
     renderStockPredictionsUI();
     await loadUsageSummary();
     if (state.selectedSymbol) {
+      if (state.localStockCache[state.selectedSymbol]) {
+        state.localStockCache[state.selectedSymbol].predictions = state.stockPredictions;
+        state.localStockCache[state.selectedSymbol].ts = Date.now();
+      }
       const sb = await api(`/api/reviews/scoreboard?symbol=${state.selectedSymbol}`).catch(() => null);
       if (sb) {
         state.stockScoreboard = sb;
+        if (state.localStockCache[state.selectedSymbol]) {
+          state.localStockCache[state.selectedSymbol].scoreboard = sb;
+        }
         renderStockScoreboard(sb);
       }
     }

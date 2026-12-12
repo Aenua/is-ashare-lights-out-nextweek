@@ -525,6 +525,22 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             _mem_set(cache_key, result, ttl_sec=120.0)
         return result
 
+    def _build_local_stock_bundle(sym_code: str) -> dict[str, Any]:
+        return {
+            "predictions": list_predictions(db, symbol=sym_code, limit=30),
+            "scoreboard": get_review_scoreboard(db, symbol=sym_code),
+            "runs": list_debate_runs(db, symbol=sym_code, limit=10),
+        }
+
+    @app.get("/api/stocks/{symbol}/local-bundle")
+    def stock_local_bundle(symbol: str) -> dict[str, Any]:
+        """Single-roundtrip local SQLite bundle (predictions + scoreboard + runs) for instant stock switching."""
+        try:
+            norm = normalize_a_share_symbol(symbol)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"symbol": norm.code, **_build_local_stock_bundle(norm.code)}
+
     @app.get("/api/stocks/{symbol}/quote")
     def stock_live_quote(symbol: str) -> dict[str, Any]:
         """Lightweight Level-1 real-time snapshot for 3-second trading-hours chart ticking."""
@@ -679,6 +695,7 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
                     "quote": quote,
                     "position": {**pos, "day_pnl": day_pnl},
                     "latest_prediction": pred_by_symbol.get(sym),
+                    "local_bundle": _build_local_stock_bundle(sym),
                 }
             )
 
