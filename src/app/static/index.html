@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>大A下周关灯吗？</title>
-  <link rel="stylesheet" href="static/styles.css?v=20261212b1" />
+  <link rel="stylesheet" href="static/styles.css?v=20261212b2" />
 </head>
 <body>
   <div class="window-root">
@@ -30,6 +30,24 @@
           <div class="strip-meta-col">
             <span class="indices-live-dot" id="indices-live-dot" title="交易时段每15秒自动刷新"></span>
             <button type="button" class="strip-refresh-btn" id="btn-refresh-indices" title="立即刷新指数">↻</button>
+          </div>
+        </div>
+
+        <div class="topbar-divider" aria-hidden="true"></div>
+
+        <button type="button" class="idx-vstack-card sh-index-trigger cost-trigger" id="cost-trigger" title="点击展开查看推理、快检与联网检索费用明细">
+          <div class="idx-top-row">
+            <span class="idx-name cost-op-name" id="cost-main-label">费用</span>
+            <span class="idx-caret">›</span>
+          </div>
+          <div class="idx-price-big cost-delta-val" id="cost-delta-money">¥0.00</div>
+          <div class="idx-chg-row cost-sub" id="cost-total-money">累计 ¥0.00</div>
+        </button>
+
+        <div class="indices-expand-strip cost-expand-strip" id="cost-expand-strip">
+          <div class="indices-expand-inner" id="cost-expand-inner"></div>
+          <div class="strip-meta-col">
+            <button type="button" class="cost-scope-btn" id="btn-cost-scope" title="切换展开明细：本次操作 / 历史累计">本次</button>
           </div>
         </div>
       </div>
@@ -920,6 +938,6 @@
   </div>
 
   <div class="toast" id="toast"></div>
-  <script src="static/app.js?v=20261212b1"></script>
+  <script src="static/app.js?v=20261212b2"></script>
 </body>
 </html>

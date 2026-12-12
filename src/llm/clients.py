@@ -81,6 +81,9 @@ class LLMResponse:
     completion_tokens: int = 0
     total_tokens: int = 0
     cached_tokens: int = 0
+    thoughts_tokens: int = 0
+    tool_prompt_tokens: int = 0
+    web_search_requests: int = 0
     grounding_sources: list[dict[str, str]] = field(default_factory=list)
 
 
@@ -282,9 +285,12 @@ class GeminiClient:
             answer_parts = [p for p in parts if "text" in p]
         text = "\n".join(str(p.get("text") or "") for p in answer_parts).strip()
 
-        # Extract real web grounding citations if Google Search was used
+        # Extract real web grounding citations & search query executions if Google Search was used
         grounding_sources: list[dict[str, str]] = []
         gm = cand.get("groundingMetadata") or {}
+        web_search_queries = [
+            str(q).strip() for q in (gm.get("webSearchQueries") or []) if str(q).strip()
+        ]
         seen_urls: set[str] = set()
         for chunk in gm.get("groundingChunks") or []:
             web = chunk.get("web") or {}
@@ -295,10 +301,14 @@ class GeminiClient:
                 grounding_sources.append({"title": title or uri, "url": uri})
 
         usage = data.get("usageMetadata") or {}
-        prompt_t = int(usage.get("promptTokenCount") or 0)
-        cand_t = int(usage.get("candidatesTokenCount") or 0) + int(usage.get("thoughtsTokenCount") or 0)
+        raw_prompt_t = int(usage.get("promptTokenCount") or 0)
+        tool_prompt_t = int(usage.get("toolUsePromptTokenCount") or 0)
+        prompt_t = raw_prompt_t + tool_prompt_t
+        thoughts_t = int(usage.get("thoughtsTokenCount") or 0)
+        cand_t = int(usage.get("candidatesTokenCount") or 0) + thoughts_t
         total_t = int(usage.get("totalTokenCount") or (prompt_t + cand_t))
         cached_t = int(usage.get("cachedContentTokenCount") or 0)
+        ws_reqs = 1 if (use_google_search and (web_search_queries or grounding_sources)) else 0
 
         return LLMResponse(
             text=text,
@@ -308,6 +318,9 @@ class GeminiClient:
             completion_tokens=cand_t,
             total_tokens=total_t,
             cached_tokens=cached_t,
+            thoughts_tokens=thoughts_t,
+            tool_prompt_tokens=tool_prompt_t,
+            web_search_requests=ws_reqs,
             grounding_sources=grounding_sources,
         )
 
@@ -606,6 +619,13 @@ class GeminiSearchClient:
         )
         self.last_r1_grounding_sources: list[dict[str, str]] = []
         self.last_r2_grounding_sources: list[dict[str, str]] = []
+        self.collected_responses: list[LLMResponse] = []
+
+    def drain_responses(self) -> list[LLMResponse]:
+        """Return and clear LLM responses accumulated via `.search()` calls."""
+        items = list(self.collected_responses)
+        self.collected_responses.clear()
+        return items
 
     @property
     def enabled(self) -> bool:
@@ -678,6 +698,7 @@ class GeminiSearchClient:
                 json_mode=False,
                 timeout=timeout,
             )
+            self.collected_responses.append(resp)
             return self._parse_items(resp, default_bucket="shared", limit=count)
         except Exception as exc:
             logger.warning("Gemini search failed for %r: %s", query, _format_exc(exc))
@@ -779,12 +800,17 @@ class GeminiSearchClient:
             logs.append(f"[{dim_label}] Gemini Search({self.model}) → 提炼{len(parsed_items)}条(溯源{len(res.grounding_sources)}站)")
 
         self.last_r1_grounding_sources = grounding_sources
+        billed_calls = (
+            sum(r.web_search_requests for r in responses)
+            if any(r.prompt_tokens > 0 or r.web_search_requests > 0 for r in responses)
+            else len(responses)
+        )
         return {
             "items": all_items,
             "grounding_sources": grounding_sources,
             "responses": responses,
             "logs": logs,
-            "calls": len(specs),
+            "calls": billed_calls,
         }
 
     async def research_dispute_round2(
@@ -849,12 +875,17 @@ class GeminiSearchClient:
             logs.append(f"[{lbl}] Gemini Search({self.model}) `{q_str[:28]}` → 提炼{len(items)}条(溯源{len(res.grounding_sources)}站)")
 
         self.last_r2_grounding_sources = grounding_sources
+        billed_calls = (
+            sum(r.web_search_requests for r in responses)
+            if any(r.prompt_tokens > 0 or r.web_search_requests > 0 for r in responses)
+            else len(responses)
+        )
         return {
             "items": all_items,
             "grounding_sources": grounding_sources,
             "responses": responses,
             "logs": logs,
-            "calls": len(active_queries),
+            "calls": billed_calls,
         }
 
     async def ping(self, timeout: float = 45.0) -> dict[str, Any]:

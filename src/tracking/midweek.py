@@ -326,6 +326,8 @@ async def run_midweek_light_check(
     from src.prompts_registry import parse_prompt_overrides
 
     prompt_overrides = parse_prompt_overrides(all_settings)
+    search_provider_name = (all_settings.get("search_provider") or "gemini_search").strip().lower()
+    tracker = TokenTracker()
     search_client: Any = None
     if deepseek_client is None:
         _, deepseek_client, search_client = build_clients_from_settings(all_settings)
@@ -348,7 +350,19 @@ async def run_midweek_light_check(
             mw_q = f"{name} {code} {(user_note or '').strip() or '最新公告 异动 消息'}".strip()
             try:
                 if hasattr(search_client, "search"):
-                    rows = await search_client.search(mw_q, count=4, timeout=10.0)
+                    rows = await search_client.search(mw_q, count=4, timeout=25.0)
+                    if hasattr(search_client, "drain_responses"):
+                        for sr in search_client.drain_responses():
+                            tracker.add("midweek_web_search", sr)
+                            billed = (
+                                int(getattr(sr, "web_search_requests", 0) or 0)
+                                if (sr.prompt_tokens > 0 or getattr(sr, "web_search_requests", 0))
+                                else 1
+                            )
+                            if billed > 0:
+                                tracker.add_search(billed, provider="gemini_search")
+                    else:
+                        tracker.add_search(1, provider=search_provider_name)
                     return rows if isinstance(rows, list) else []
                 if hasattr(search_client, "research_dispute_round2"):
                     res = await search_client.research_dispute_round2(
@@ -357,6 +371,10 @@ async def run_midweek_light_check(
                         queries=[("周中快检", mw_q)],
                         timeout=40.0,
                     )
+                    for sr in res.get("responses") or []:
+                        tracker.add("midweek_web_search", sr)
+                    if int(res.get("calls") or 0) > 0:
+                        tracker.add_search(int(res["calls"]), provider="gemini_search")
                     items = list(res.get("items") or [])
                     if not items:
                         for gs in (res.get("grounding_sources") or [])[:4]:
@@ -476,6 +494,7 @@ async def run_midweek_light_check(
         temperature=0.15,
         json_mode=True,
     )
+    tracker.add("midweek_light_check", resp)
     parsed = extract_json_object(resp.text)
 
     severity = str(parsed.get("severity") or "NORMAL").upper()
@@ -554,6 +573,7 @@ async def run_midweek_light_check(
                 "财联社",
             )
 
+    token_usage = tracker.summary()
     raw_news_payload = {
         "price_alerts": price_alerts,
         "matched_events": parsed.get("matched_events") or [],
@@ -561,7 +581,8 @@ async def run_midweek_light_check(
         "action_guide": action_guide,
         "materials": materials,
         "user_note": user_note,
-        "tokens": resp.total_tokens,
+        "tokens": token_usage["total_tokens"],
+        "token_usage": token_usage,
     }
 
     with db.connect() as conn:
@@ -585,6 +606,16 @@ async def run_midweek_light_check(
             ),
         )
         check_id = int(cur.lastrowid)
+
+    db.record_usage_event(
+        op_type="CHECK",
+        op_label="快检",
+        symbol=code,
+        stock_name=name,
+        ref_id=check_id,
+        token_usage=token_usage,
+        created_at=ts,
+    )
 
     return {
         "id": check_id,
@@ -755,5 +786,15 @@ async def run_midweek_revision(
                 "UPDATE midweek_checks SET revised_prediction_id = ? WHERE id = ?",
                 (new_pred_id, check_id),
             )
+
+    db.record_usage_event(
+        op_type="REVISE",
+        op_label="修正",
+        symbol=code,
+        stock_name=name,
+        ref_id=new_pred_id,
+        token_usage=tracker.summary(),
+        created_at=ts,
+    )
 
     return get_prediction_detail(db, new_pred_id)

@@ -1441,15 +1441,17 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
 
     @app.get("/api/usage/summary")
     def get_usage_summary() -> dict[str, Any]:
-        """Return latest-run and cumulative token & estimated CNY cost breakdown."""
+        """Return latest-operation delta and cumulative token & CNY cost breakdown across all operations."""
+        db.sync_unlogged_predictions_to_usage_events()
         with db.connect() as conn:
             rows = conn.execute(
                 """
-                SELECT p.id, p.symbol, COALESCE(w.name, p.symbol) AS stock_name, p.token_usage_json, p.created_at
-                FROM predictions p
-                LEFT JOIN watchlist w ON p.symbol = w.symbol
-                ORDER BY p.id DESC
-                LIMIT 200
+                SELECT u.id, u.op_type, u.op_label, u.symbol,
+                       COALESCE(NULLIF(u.stock_name, ''), w.name, u.symbol) AS stock_name,
+                       u.ref_id, u.token_usage_json, u.created_at
+                FROM usage_events u
+                LEFT JOIN watchlist w ON u.symbol = w.symbol
+                ORDER BY u.id DESC
                 """
             ).fetchall()
         summary = aggregate_usage_summaries([dict(r) for r in rows])

@@ -158,6 +158,20 @@ CREATE TABLE IF NOT EXISTS debate_runs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_debate_runs_symbol_id ON debate_runs(symbol, id DESC);
+
+CREATE TABLE IF NOT EXISTS usage_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    op_type TEXT NOT NULL,
+    op_label TEXT NOT NULL,
+    symbol TEXT NOT NULL DEFAULT '',
+    stock_name TEXT NOT NULL DEFAULT '',
+    ref_id INTEGER,
+    token_usage_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_usage_events_id_desc ON usage_events(id DESC);
+CREATE INDEX IF NOT EXISTS idx_usage_events_ref ON usage_events(op_type, ref_id);
 """
 
 
@@ -238,6 +252,7 @@ class Database:
         self._migrate_decouple_watchlist_fk()
         self._migrate_watchlist_sort_order()
         self._migrate_weekly_reviews_v2()
+        self.sync_unlogged_predictions_to_usage_events()
 
     def _migrate_weekly_reviews_v2(self) -> None:
         """Non-destructively add benchmark alpha, v1 hit, path analytics, and memory tier columns."""
@@ -391,3 +406,100 @@ class Database:
                     (key, str(val), ts),
                 )
         return self.get_all_settings()
+
+    def record_usage_event(
+        self,
+        *,
+        op_type: str,
+        op_label: str,
+        symbol: str,
+        stock_name: str = "",
+        ref_id: int | None = None,
+        token_usage: dict | str | None = None,
+        created_at: str | None = None,
+    ) -> int:
+        """Append one operation's token & search usage into the persistent `usage_events` ledger."""
+        import json
+
+        if isinstance(token_usage, str):
+            raw_json = token_usage.strip() or "{}"
+        elif isinstance(token_usage, dict):
+            raw_json = json.dumps(token_usage, ensure_ascii=False)
+        else:
+            raw_json = "{}"
+
+        ts = (created_at or "").strip() or now_iso()
+        clean_sym = (symbol or "").strip()
+        clean_name = (stock_name or "").strip()
+
+        with self.connect() as conn:
+            if not clean_name and clean_sym:
+                w_row = conn.execute("SELECT name FROM watchlist WHERE symbol = ?", (clean_sym,)).fetchone()
+                clean_name = (w_row["name"] if w_row and w_row["name"] else "") or clean_sym
+            if ref_id is not None and op_type in {"DEBATE", "REVISE"}:
+                existing = conn.execute(
+                    "SELECT id FROM usage_events WHERE op_type IN ('DEBATE', 'REVISE') AND ref_id = ? LIMIT 1",
+                    (int(ref_id),),
+                ).fetchone()
+                if existing:
+                    conn.execute(
+                        """
+                        UPDATE usage_events
+                        SET op_type = ?, op_label = ?, symbol = ?, stock_name = ?, token_usage_json = ?, created_at = ?
+                        WHERE id = ?
+                        """,
+                        (op_type, op_label, clean_sym, clean_name, raw_json, ts, int(existing["id"])),
+                    )
+                    return int(existing["id"])
+
+            cur = conn.execute(
+                """
+                INSERT INTO usage_events (op_type, op_label, symbol, stock_name, ref_id, token_usage_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (op_type, op_label, clean_sym, clean_name, ref_id, raw_json, ts),
+            )
+            return int(cur.lastrowid)
+
+    def sync_unlogged_predictions_to_usage_events(self) -> int:
+        """Backfill historical or directly-inserted `predictions` rows into `usage_events` without duplicating."""
+        with self.connect() as conn:
+            max_row = conn.execute(
+                "SELECT COALESCE(MAX(ref_id), 0) AS max_ref FROM usage_events WHERE op_type IN ('DEBATE', 'REVISE') AND ref_id IS NOT NULL"
+            ).fetchone()
+            max_ref_id = int(max_row["max_ref"] if max_row else 0)
+            rows = conn.execute(
+                """
+                SELECT p.id, p.symbol, COALESCE(w.name, p.symbol) AS stock_name,
+                       p.version, p.status, p.token_usage_json, p.created_at
+                FROM predictions p
+                LEFT JOIN watchlist w ON p.symbol = w.symbol
+                WHERE p.id > ?
+                  AND p.token_usage_json IS NOT NULL
+                  AND TRIM(p.token_usage_json) NOT IN ('', '{}')
+                ORDER BY p.id ASC
+                """,
+                (max_ref_id,),
+            ).fetchall()
+            inserted = 0
+            for r in rows:
+                is_rev = str(r["status"] or "").upper() == "REVISED"
+                op_type = "REVISE" if is_rev else "DEBATE"
+                op_label = "修正" if is_rev else "推演"
+                conn.execute(
+                    """
+                    INSERT INTO usage_events (op_type, op_label, symbol, stock_name, ref_id, token_usage_json, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        op_type,
+                        op_label,
+                        r["symbol"] or "",
+                        r["stock_name"] or r["symbol"] or "",
+                        int(r["id"]),
+                        r["token_usage_json"] or "{}",
+                        r["created_at"] or now_iso(),
+                    ),
+                )
+                inserted += 1
+            return inserted

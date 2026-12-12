@@ -14,6 +14,7 @@ const state = {
   inflightOverview: {},
   prewarmTimer: null,
   usageSummary: null,
+  lastSeenUsageEventId: null,
   costScope: "latest", // "latest" | "total"
   chartPrediction: null, // strictly latest/current week prediction for K-line & intraday S/R lines
   currentPrediction: null, // currently opened prediction report in #prediction-report-view
@@ -407,49 +408,94 @@ function fmtTokensShort(n) {
   return `${Math.round(v)} tok`;
 }
 
-function fmtCostCny(v) {
+function fmtCostCny(v, { signedPlus = false } = {}) {
   const num = Number(v || 0);
-  if (!Number.isFinite(num) || num <= 0) return "¥0.00";
-  if (num < 0.01) return `¥${num.toFixed(4)}`;
-  return `¥${num.toFixed(2)}`;
+  if (!Number.isFinite(num) || num <= 0) return signedPlus ? "+¥0.00" : "¥0.00";
+  const prefix = signedPlus ? "+" : "";
+  if (num < 0.01) return `${prefix}¥${num.toFixed(4)}`;
+  return `${prefix}¥${num.toFixed(2)}`;
 }
+
+let _costFreshTimer = null;
 
 function renderUsageStrip() {
   const data = state.usageSummary;
+  const latest = data?.latest || null;
+  const total = data?.total || null;
   const scope = state.costScope === "total" ? "total" : "latest";
-  const bucket = data ? data[scope] : null;
+  const bucket = scope === "total" ? total : latest;
   const prov = data?.active_providers || {};
 
-  const reasoningLabel = prov.reasoning === "openai_compat" ? "推理模型" : "Gemini";
+  const reasoningLabel = prov.reasoning === "openai_compat" ? "推理模型" : "Gemini 推理";
   const cleaningLabel =
     prov.cleaning === "gemini"
-      ? "Gemini 清理"
-      : (prov.cleaning === "openai_compat" ? "数据清理" : "DeepSeek");
+      ? "Gemini 轻量"
+      : (prov.cleaning === "openai_compat" ? "轻量清理" : "DeepSeek");
   const searchNameMap = { gemini_search: "Gemini Search", bocha: "博查", tavily: "Tavily", serper: "Serper" };
   const activeSearchKey = bucket?.search?.provider || prov.search || "gemini_search";
   const searchLabel = searchNameMap[activeSearchKey] || "Gemini Search";
 
   const mainLabelEl = document.getElementById("cost-main-label");
-  const gMoneyEl = document.getElementById("cost-gemini-money");
-  const gTokEl = document.getElementById("cost-gemini-tokens");
+  const deltaMoneyEl = document.getElementById("cost-delta-money");
+  const totalMoneyEl = document.getElementById("cost-total-money");
   const triggerEl = document.getElementById("cost-trigger");
   const innerEl = document.getElementById("cost-expand-inner");
   const scopeBtn = document.getElementById("btn-cost-scope");
 
-  const g = bucket?.gemini || { total_tokens: 0, prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0, cost_cny: 0, calls: 0 };
-  const d = bucket?.deepseek || { total_tokens: 0, prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0, cost_cny: 0, calls: 0 };
-  const s = bucket?.search || { calls: 0, cost_cny: 0 };
-  const runCount = data?.run_count || 0;
+  const runCount = Number(data?.run_count || 0);
+  const opCounts = data?.op_counts || {};
+  const latestOpLabel = latest?.op_label || "推演";
+  const latestStock = latest?.stock_name || latest?.symbol || "";
 
-  if (mainLabelEl) mainLabelEl.textContent = reasoningLabel;
-  if (gMoneyEl) gMoneyEl.textContent = fmtCostCny(g.cost_cny);
-  if (gTokEl) gTokEl.textContent = fmtTokensShort(g.total_tokens);
+  // Top-left trigger card ALWAYS displays:
+  // 1) Which operation just finished (e.g. "推演 · 招商南油" / "快检 · 高德红外" / "复盘 · 招商南油")
+  // 2) Incremental cost of that latest operation (+¥X.XX)
+  // 3) Cumulative total cost across all operations (累计 ¥Y.YY)
+  if (mainLabelEl) {
+    mainLabelEl.textContent =
+      runCount > 0
+        ? (latestStock ? `${latestOpLabel}·${latestStock}` : `本次${latestOpLabel}`)
+        : "Token 费用";
+  }
+  if (deltaMoneyEl) {
+    deltaMoneyEl.textContent =
+      runCount > 0
+        ? fmtCostCny(latest?.total_cost_cny || 0, { signedPlus: true })
+        : "¥0.00";
+  }
+  if (totalMoneyEl) {
+    totalMoneyEl.textContent = `累计 ${fmtCostCny(total?.total_cost_cny || 0)}`;
+  }
+
+  const g = bucket?.gemini || { total_tokens: 0, prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0, thoughts_tokens: 0, cost_cny: 0, calls: 0 };
+  const d = bucket?.deepseek || { total_tokens: 0, prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0, thoughts_tokens: 0, cost_cny: 0, calls: 0 };
+  const s = bucket?.search || { calls: 0, cost_cny: 0 };
+
   if (triggerEl) {
-    const scopeTxt = scope === "total"
-      ? `累计 ${runCount} 次推演`
-      : (bucket?.stock_name ? `最近一次：${bucket.stock_name} (${bucket.symbol})` : "暂无推演记录");
-    const cacheTxt = g.cached_tokens > 0 ? `（含缓存命中 ${g.cached_tokens.toLocaleString()} tokens）` : "";
-    triggerEl.title = `${reasoningLabel}（${scopeTxt}）\n输入 ${g.prompt_tokens.toLocaleString()}${cacheTxt} / 输出 ${g.completion_tokens.toLocaleString()} tokens\n点击展开查看 ${cleaningLabel} 与 ${searchLabel} 费用`;
+    const lg = latest?.gemini || { prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0, thoughts_tokens: 0 };
+    const ld = latest?.deepseek || { prompt_tokens: 0, completion_tokens: 0 };
+    const ls = latest?.search || { calls: 0 };
+    const recentLines = (data?.recent_events || [])
+      .slice(0, 5)
+      .map((ev) => {
+        const t = String(ev.created_at || "").replace("T", " ").slice(5, 16);
+        const nm = ev.stock_name || ev.symbol || "";
+        return `· ${t ? t + " " : ""}${ev.op_label}${nm ? "·" + nm : ""}：${fmtCostCny(ev.total_cost_cny, { signedPlus: true })} (${fmtTokensShort(ev.total_tokens)})`;
+      })
+      .join("\n");
+
+    if (runCount > 0) {
+      const thinkNote = (latest?.thoughts_tokens || 0) > 0 ? `，含思考 ${Number(latest.thoughts_tokens).toLocaleString()}` : "";
+      const cacheNote = (latest?.cached_tokens || 0) > 0 ? `，缓存命中 ${Number(latest.cached_tokens).toLocaleString()}` : "";
+      triggerEl.title =
+        `最近操作：${latestOpLabel}${latestStock ? " · " + latestStock : ""} ${fmtCostCny(latest?.total_cost_cny || 0, { signedPlus: true })}\n` +
+        `本次用量：共 ${Number(latest?.total_tokens || 0).toLocaleString()} tokens（推理 ${(lg.prompt_tokens + lg.completion_tokens).toLocaleString()} / 轻量 ${(ld.prompt_tokens + ld.completion_tokens).toLocaleString()}${thinkNote}${cacheNote}）· 联网 ${ls.calls || 0} 次\n` +
+        `历史累计：${fmtCostCny(total?.total_cost_cny || 0)}（共 ${runCount} 次：推演 ${opCounts.DEBATE || 0} / 快检 ${opCounts.CHECK || 0} / 复盘 ${opCounts.REVIEW || 0}${opCounts.REVISE ? " / 修正 " + opCounts.REVISE : ""}）` +
+        (recentLines ? `\n\n最近记录：\n${recentLines}` : "") +
+        `\n\n点击展开分项明细`;
+    } else {
+      triggerEl.title = "基于 Gemini usageMetadata 与联网检索精确计量每次操作新增费用与历史累计费用";
+    }
   }
 
   if (scopeBtn) {
@@ -458,32 +504,65 @@ function renderUsageStrip() {
   }
 
   if (innerEl) {
-    const totalSub = scope === "total" ? `累计 ${runCount} 次` : (bucket?.stock_name ? bucket.stock_name : "本次合计");
+    const gThink = g.thoughts_tokens > 0 ? `（含思考 ${g.thoughts_tokens.toLocaleString()}）` : "";
+    const gCache = g.cached_tokens > 0 ? `，缓存命中 ${g.cached_tokens.toLocaleString()}` : "";
+    const summaryTitle = scope === "total" ? "操作统计" : "本次合计";
+    const summaryBig =
+      scope === "total"
+        ? `${runCount} 次`
+        : fmtTokensShort(bucket?.total_tokens || 0);
+    const summarySub =
+      scope === "total"
+        ? `推${opCounts.DEBATE || 0}·检${opCounts.CHECK || 0}·复${opCounts.REVIEW || 0}${opCounts.REVISE ? "·修" + opCounts.REVISE : ""}`
+        : ((bucket?.cached_tokens || 0) > 0
+            ? `缓存 ${fmtTokensShort(bucket.cached_tokens).replace(" tok", "")}`
+            : (latestStock ? `${latestOpLabel}·${latestStock}` : "精确计量"));
+
     innerEl.innerHTML = `
-      <div class="idx-vstack-card" title="${cleaningLabel}：输入 ${d.prompt_tokens.toLocaleString()} / 输出 ${d.completion_tokens.toLocaleString()} tokens">
+      <div class="idx-vstack-card" title="${esc(reasoningLabel)}：输入 ${g.prompt_tokens.toLocaleString()}${gCache} / 输出 ${g.completion_tokens.toLocaleString()}${gThink} tokens">
+        <div class="idx-top-row"><span class="idx-name">${esc(reasoningLabel)}</span></div>
+        <div class="idx-price-big">${fmtCostCny(g.cost_cny)}</div>
+        <div class="idx-chg-row cost-sub">${fmtTokensShort(g.total_tokens)}</div>
+      </div>
+      <div class="idx-vstack-card" title="${esc(cleaningLabel)}：输入 ${d.prompt_tokens.toLocaleString()} / 输出 ${d.completion_tokens.toLocaleString()} tokens">
         <div class="idx-top-row"><span class="idx-name">${esc(cleaningLabel)}</span></div>
         <div class="idx-price-big">${fmtCostCny(d.cost_cny)}</div>
         <div class="idx-chg-row cost-sub">${fmtTokensShort(d.total_tokens)}</div>
       </div>
-      <div class="idx-vstack-card" title="${searchLabel} 搜索调用 ${s.calls} 次">
+      <div class="idx-vstack-card" title="${esc(searchLabel)} 联网触发 ${s.calls} 次">
         <div class="idx-top-row"><span class="idx-name">${esc(searchLabel)}</span></div>
         <div class="idx-price-big">${fmtCostCny(s.cost_cny)}</div>
-        <div class="idx-chg-row cost-sub">${s.calls} 次搜索</div>
+        <div class="idx-chg-row cost-sub">${s.calls} 次检索</div>
       </div>
-      <div class="idx-vstack-card" title="三项预估总开销">
-        <div class="idx-top-row"><span class="idx-name">总计</span></div>
-        <div class="idx-price-big">${fmtCostCny(bucket?.total_cost_cny || 0)}</div>
-        <div class="idx-chg-row cost-sub">${esc(totalSub)}</div>
+      <div class="idx-vstack-card" title="基于 Gemini usageMetadata 实时计算">
+        <div class="idx-top-row"><span class="idx-name">${esc(summaryTitle)}</span></div>
+        <div class="idx-price-big">${esc(summaryBig)}</div>
+        <div class="idx-chg-row cost-sub">${esc(summarySub)}</div>
       </div>
     `;
   }
 }
 
-async function loadUsageSummary() {
+async function loadUsageSummary({ flashOnNew = false } = {}) {
   if (!document.getElementById("cost-trigger")) return;
   try {
-    state.usageSummary = await api("/api/usage/summary");
+    const prevId = state.lastSeenUsageEventId;
+    const summary = await api("/api/usage/summary");
+    state.usageSummary = summary;
+    const nextId = Number(summary?.latest?.event_id || 0);
+    state.lastSeenUsageEventId = nextId;
     renderUsageStrip();
+
+    if (flashOnNew && nextId > 0 && prevId !== null && nextId !== prevId) {
+      const triggerEl = document.getElementById("cost-trigger");
+      if (triggerEl) {
+        triggerEl.classList.add("cost-delta-fresh");
+        clearTimeout(_costFreshTimer);
+        _costFreshTimer = setTimeout(() => {
+          triggerEl.classList.remove("cost-delta-fresh");
+        }, 2200);
+      }
+    }
   } catch (_) {
     renderUsageStrip();
   }
@@ -6628,7 +6707,7 @@ async function _completeDebateUIFromPrediction(run, finishedPred) {
   for (const k of Object.keys(state.activeWeekStackId || {})) {
     if (k.startsWith(`${run.symbol}::`)) delete state.activeWeekStackId[k];
   }
-  await Promise.all([loadWatchlist(true), loadUsageSummary()]);
+  await Promise.all([loadWatchlist(true), loadUsageSummary({ flashOnNew: true })]);
   if (state.selectedSymbol === run.symbol) {
     await selectStock(run.symbol, true);
   }
@@ -6915,7 +6994,7 @@ async function startDebateForSelected() {
 
           await new Promise((r) => setTimeout(r, 750));
           state.activeDebate = null;
-          await Promise.all([loadWatchlist(true), loadUsageSummary()]);
+          await Promise.all([loadWatchlist(true), loadUsageSummary({ flashOnNew: true })]);
           if (wasViewingLive && finishedPred?.id) {
             openPredictionReport(finishedPred.id, "verdict_only");
           }
@@ -7500,7 +7579,7 @@ window.triggerMidweekCheck = async function (predId) {
         state.stockPredictions = items;
       }
     }
-    loadUsageSummary().catch(() => {});
+    await loadUsageSummary({ flashOnNew: true }).catch(() => {});
     state.midweekChecks[predId] = {
       status: "done",
       symbol: targetSymbol,
@@ -7542,7 +7621,7 @@ window.triggerMidweekRevision = async function (predId) {
     const res = await api(`/api/tracking/revise/${predId}`, { method: "POST", body: JSON.stringify({ user_note: note }) });
     invalidatePredictionDetailCache();
     showToast(`已生成深度修正版 v${res.prediction.version}`);
-    await Promise.all([loadWatchlist(true), loadUsageSummary()]);
+    await Promise.all([loadWatchlist(true), loadUsageSummary({ flashOnNew: true })]);
     if (res.prediction?.id) {
       await openPredictionReport(res.prediction.id, "verdict_only");
     }
@@ -7611,7 +7690,7 @@ window.triggerWeeklyReview = async function (predId) {
         renderStockScoreboard(sb);
       }
     }
-    loadUsageSummary().catch(() => {});
+    await loadUsageSummary({ flashOnNew: true }).catch(() => {});
 
     const reportView = document.getElementById("prediction-report-view");
     const isViewingThisDossier =

@@ -5885,16 +5885,38 @@ html:not(.is-desktop-client) .window-root {
 }
 
 .cost-trigger {
-  min-width: 108px;
+  min-width: 118px;
+  max-width: 158px;
+  transition: background 0.2s ease, box-shadow 0.25s ease;
+}
+
+.cost-op-name {
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cost-delta-val {
+  transition: color 0.25s ease;
+}
+
+.cost-trigger.cost-delta-fresh {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.cost-trigger.cost-delta-fresh .cost-delta-val {
+  color: #fde68a;
 }
 
 .cost-sub {
   color: var(--text-secondary);
   font-weight: 500 !important;
+  white-space: nowrap;
 }
 
 .cost-expand-strip.open {
-  max-width: 560px;
+  max-width: 640px;
 }
 
 .cost-scope-btn {

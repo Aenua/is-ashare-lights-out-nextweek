@@ -301,6 +301,9 @@ class TokenTracker:
         self.search_provider: str = "bocha"
 
     def add(self, stage: str, resp: LLMResponse) -> None:
+        thoughts_t = int(getattr(resp, "thoughts_tokens", 0) or 0)
+        tool_pt = int(getattr(resp, "tool_prompt_tokens", 0) or 0)
+        ws_reqs = int(getattr(resp, "web_search_requests", 0) or 0)
         self.calls.append(
             {
                 "stage": stage,
@@ -310,8 +313,18 @@ class TokenTracker:
                 "completion_tokens": resp.completion_tokens,
                 "total_tokens": resp.total_tokens,
                 "cached_tokens": int(getattr(resp, "cached_tokens", 0) or 0),
+                "thoughts_tokens": thoughts_t,
+                "tool_prompt_tokens": tool_pt,
             }
         )
+        # Auto-attribute Google Search Grounding fees on direct Gemini calls (e.g. fallback R1 or midweek_revision)
+        if ws_reqs > 0 and stage not in {
+            "gemini_search_r1",
+            "gemini_search_r2",
+            "midweek_web_search",
+            "review_web_search",
+        }:
+            self.add_search(ws_reqs, provider="gemini_search")
 
     def add_search(self, calls: int = 1, provider: str = "bocha") -> None:
         self.search_calls += max(0, int(calls))
@@ -323,16 +336,26 @@ class TokenTracker:
         for c in self.calls:
             p = c["provider"]
             bucket = by_provider.setdefault(
-                p, {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cached_tokens": 0, "calls": 0}
+                p,
+                {
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "total_tokens": 0,
+                    "cached_tokens": 0,
+                    "thoughts_tokens": 0,
+                    "calls": 0,
+                },
             )
             bucket["prompt_tokens"] += c["prompt_tokens"]
             bucket["completion_tokens"] += c["completion_tokens"]
             bucket["total_tokens"] += c["total_tokens"]
             bucket["cached_tokens"] += c.get("cached_tokens", 0)
+            bucket["thoughts_tokens"] += c.get("thoughts_tokens", 0)
             bucket["calls"] += 1
         return {
             "total_tokens": sum(c["total_tokens"] for c in self.calls),
             "cached_tokens": sum(c.get("cached_tokens", 0) for c in self.calls),
+            "thoughts_tokens": sum(c.get("thoughts_tokens", 0) for c in self.calls),
             "by_provider": by_provider,
             "search": {"calls": self.search_calls, "provider": self.search_provider},
             "calls": self.calls,
@@ -1448,6 +1471,16 @@ async def run_weekly_debate(
             ),
         )
         prediction_id = int(cur.lastrowid)
+
+    db.record_usage_event(
+        op_type="DEBATE",
+        op_label="推演",
+        symbol=code,
+        stock_name=packet["name"],
+        ref_id=prediction_id,
+        token_usage=token_usage,
+        created_at=ts,
+    )
 
     record = get_prediction_detail(db, prediction_id)
     await emit("done", "本周推演已全部完成并存档！", {"prediction_id": prediction_id, "prediction": record})

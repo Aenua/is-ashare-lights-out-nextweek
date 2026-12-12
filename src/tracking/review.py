@@ -662,6 +662,10 @@ async def run_weekly_review(
 
     all_settings = db.get_all_settings()
     prompt_overrides = parse_prompt_overrides(all_settings)
+    search_provider_name = (all_settings.get("search_provider") or "gemini_search").strip().lower()
+    from src.debate.engine import TokenTracker
+
+    tracker = TokenTracker()
     if gemini_client is None:
         gemini_client, _, built_search = build_clients_from_settings(all_settings)
         if search_client is None:
@@ -720,6 +724,19 @@ async def run_weekly_review(
 
         if len(gathered) > 2 and isinstance(gathered[2], list):
             intraweek_facts = gathered[2]
+        if not skip_fact_fetch and search_client is not None and getattr(search_client, "enabled", False):
+            if hasattr(search_client, "drain_responses"):
+                for sr in search_client.drain_responses():
+                    tracker.add("review_web_search", sr)
+                    billed = (
+                        int(getattr(sr, "web_search_requests", 0) or 0)
+                        if (sr.prompt_tokens > 0 or getattr(sr, "web_search_requests", 0))
+                        else 1
+                    )
+                    if billed > 0:
+                        tracker.add_search(billed, provider="gemini_search")
+            elif len(gathered) > 2 and isinstance(gathered[2], list):
+                tracker.add_search(1, provider=search_provider_name)
 
         actual = compute_window_performance_from_bars(
             all_bars,
@@ -962,6 +979,7 @@ async def run_weekly_review(
         use_google_search=False,
         json_mode=True,
     )
+    tracker.add("weekly_review", resp)
     parsed = extract_json_object(resp.text)
 
     bull_score = float(parsed.get("bull_score") or 50)
@@ -1046,6 +1064,7 @@ async def run_weekly_review(
         "memory_audits": applied_memory_audits,
         "daily_tape": daily_tape,
         "intraweek_facts": intraweek_facts,
+        "token_usage": tracker.summary(),
     }
 
     with db.connect() as conn:
@@ -1210,6 +1229,16 @@ async def run_weekly_review(
                 f"UPDATE stock_memories SET active = 0, status_note = '超出单股6条激活上限，自动滚动归档' WHERE id IN ({st_ph})",
                 stale_ids,
             )
+
+    db.record_usage_event(
+        op_type="REVIEW",
+        op_label="复盘",
+        symbol=code,
+        stock_name=name,
+        ref_id=review_id,
+        token_usage=analytics_payload["token_usage"],
+        created_at=ts,
+    )
 
     return {
         "id": review_id,

@@ -463,6 +463,166 @@ def test_watchlist_reorder_persistence(tmp_path: Path) -> None:
     assert wl2 == ["688522", "601975", "002414", "600519"]
 
 
+def test_usage_ledger_tracks_debate_check_review_and_preserves_sunk_cost(tmp_path: Path) -> None:
+    import asyncio
+    import json
+
+    from src.llm.clients import LLMResponse
+    from src.llm.pricing import estimate_llm_cost_cny
+    from src.tracking.midweek import run_midweek_light_check
+    from src.tracking.review import run_weekly_review
+
+    client = _make_client(tmp_path)
+    db = client.app.state.db
+    client.post("/api/watchlist", json={"symbol": "601975", "name": "招商南油"})
+
+    # 1. Verify Gemini 10% prefix-cache discount & >200k long-context tier pricing
+    c_uncached = estimate_llm_cost_cny(100_000, 10_000, model="gemini-4-carbon", provider="gemini", cached_tokens=0)
+    c_cached = estimate_llm_cost_cny(100_000, 10_000, model="gemini-4-carbon", provider="gemini", cached_tokens=80_000)
+    c_long_ctx = estimate_llm_cost_cny(250_000, 10_000, model="gemini-4-carbon", provider="gemini", cached_tokens=0)
+    assert c_cached < c_uncached
+    assert c_long_ctx > c_uncached * 2.5
+
+    # 2. Seed a Debate prediction (推演)
+    debate_usage = {
+        "total_tokens": 52000,
+        "cached_tokens": 20000,
+        "thoughts_tokens": 6000,
+        "search": {"calls": 3, "provider": "gemini_search"},
+        "calls": [
+            {
+                "stage": "judge_r2",
+                "provider": "gemini",
+                "model": "gemini-4-carbon",
+                "prompt_tokens": 40000,
+                "completion_tokens": 12000,
+                "total_tokens": 52000,
+                "cached_tokens": 20000,
+                "thoughts_tokens": 6000,
+            }
+        ],
+    }
+    with db.connect() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO predictions (
+                symbol, week_label, version, lights_rating, expected_direction,
+                expected_low_pct, expected_high_pct, support_price, resistance_price,
+                data_packet_json, judge_r2_json, token_usage_json, created_at
+            ) VALUES (
+                '601975', '2026-W50 (12/07-12/11)', 1, '小吃一口', 'UP',
+                -1.0, 4.0, 3.35, 3.62, ?, ?, ?, '2026-12-06T20:00:00'
+            )
+            """,
+            (
+                json.dumps({"quote": {"price": 3.45}, "technicals": {"last_close": 3.45, "atr14_pct": 2.4}}),
+                json.dumps({"verdict_summary": "运价支撑"}),
+                json.dumps(debate_usage),
+            ),
+        )
+        pred_id = int(cur.lastrowid)
+
+    s1 = client.get("/api/usage/summary").json()
+    assert s1["run_count"] == 1
+    assert s1["latest"]["op_type"] == "DEBATE"
+    assert s1["latest"]["op_label"] == "推演"
+    assert s1["latest"]["stock_name"] == "招商南油"
+    debate_cost = s1["latest"]["total_cost_cny"]
+    assert debate_cost > 0.75
+    assert s1["total"]["total_cost_cny"] == debate_cost
+
+    # 3. Run Midweek Light Check (快检) -> must update `latest` to 快检 delta & increment `total`
+    class _FakeLightCheckLLM:
+        model = "gemini-4-neon"
+
+        async def chat(self, **kwargs):
+            return LLMResponse(
+                text=json.dumps({"severity": "NORMAL", "trigger_hit": False, "recommend_revision": False, "summary": "运行平稳"}),
+                provider="gemini",
+                model=self.model,
+                prompt_tokens=8000,
+                completion_tokens=1200,
+                total_tokens=9200,
+                thoughts_tokens=400,
+            )
+
+    asyncio.run(
+        run_midweek_light_check(
+            db,
+            pred_id,
+            deepseek_client=_FakeLightCheckLLM(),
+            live_quote_override={"price": 3.48, "change_pct": 0.87},
+            skip_external_fetch=True,
+        )
+    )
+    s2 = client.get("/api/usage/summary").json()
+    assert s2["run_count"] == 2
+    assert s2["latest"]["op_type"] == "CHECK"
+    assert s2["latest"]["op_label"] == "快检"
+    check_cost = s2["latest"]["total_cost_cny"]
+    assert 0 < check_cost < debate_cost
+    assert round(s2["total"]["total_cost_cny"], 5) == round(debate_cost + check_cost, 5)
+
+    # 4. Run Weekly Review (复盘) -> must update `latest` to 复盘 delta & increment `total`
+    class _FakeReviewGemini:
+        model = "gemini-4-carbon"
+
+        async def generate(self, **kwargs):
+            return LLMResponse(
+                text=json.dumps(
+                    {
+                        "bull_score": 78,
+                        "bear_score": 62,
+                        "judge_score": 80,
+                        "review_markdown": "### 归因小结\n符合预期。",
+                        "lessons": [],
+                        "memory_audits": [],
+                    }
+                ),
+                provider="gemini",
+                model=self.model,
+                prompt_tokens=14000,
+                completion_tokens=3000,
+                total_tokens=17000,
+                thoughts_tokens=1000,
+            )
+
+    asyncio.run(
+        run_weekly_review(
+            db,
+            pred_id,
+            actual_override={
+                "actual_open": 3.45,
+                "actual_close": 3.55,
+                "actual_high": 3.60,
+                "actual_low": 3.42,
+                "actual_pct": 2.90,
+                "benchmark_pct": 0.80,
+            },
+            gemini_client=_FakeReviewGemini(),
+            skip_fact_fetch=True,
+        )
+    )
+    s3 = client.get("/api/usage/summary").json()
+    assert s3["run_count"] == 3
+    assert s3["op_counts"]["DEBATE"] == 1
+    assert s3["op_counts"]["CHECK"] == 1
+    assert s3["op_counts"]["REVIEW"] == 1
+    assert s3["latest"]["op_type"] == "REVIEW"
+    assert s3["latest"]["op_label"] == "复盘"
+    review_cost = s3["latest"]["total_cost_cny"]
+    assert review_cost > check_cost
+    expected_cum = round(debate_cost + check_cost + review_cost, 5)
+    assert round(s3["total"]["total_cost_cny"], 5) == expected_cum
+
+    # 5. Deleting the prediction record must NOT erase historical sunk API spend from cumulative ledger!
+    assert client.delete(f"/api/predictions/{pred_id}").status_code == 200
+    s4 = client.get("/api/usage/summary").json()
+    assert s4["run_count"] == 3
+    assert round(s4["total"]["total_cost_cny"], 5) == expected_cum
+
+
+
 
 
 
