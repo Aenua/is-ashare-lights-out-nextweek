@@ -7438,6 +7438,7 @@ html:not(.is-desktop-client) .window-root {
 
 #prediction-report-view .ed-front-standfirst {
   margin-top: 16px;
+  max-width: 660px;
 }
 
 #prediction-report-view .ed-front-standfirst .ed-prose-p {
@@ -7445,6 +7446,9 @@ html:not(.is-desktop-client) .window-root {
   font-weight: 400;
   line-height: 1.75;
   color: #e6e6ec;
+  text-align: justify;
+  text-justify: inter-ideograph;
+  line-break: loose;
 }
 
 #prediction-report-view .ed-front-figures {
@@ -7515,6 +7519,7 @@ html:not(.is-desktop-client) .window-root {
   margin: 18px 0 0;
   padding: 2px 0 2px 16px;
   border-left: 2.5px solid #f5f5f7;
+  max-width: 680px;
   font-size: 18px;
   font-weight: 650;
   line-height: 1.6;
@@ -7523,9 +7528,13 @@ html:not(.is-desktop-client) .window-root {
 
 #prediction-report-view .ed-front-note {
   margin: 10px 0 6px 18.5px;
+  max-width: 680px;
   font-size: 13.5px;
   line-height: 1.7;
   color: #9a9aa5;
+  text-align: justify;
+  text-justify: inter-ideograph;
+  line-break: loose;
 }
 
 #prediction-report-view .ed-front .ed-mag-section {
@@ -7575,12 +7584,16 @@ html:not(.is-desktop-client) .window-root {
 
 #prediction-report-view .ed-check-detail {
   margin: 12px 0 0 18.5px;
+  max-width: 680px;
 }
 
 #prediction-report-view .ed-check-detail .ed-prose-p {
   font-size: 14.5px;
   line-height: 1.75;
   color: #c8c8d2;
+  text-align: justify;
+  text-justify: inter-ideograph;
+  line-break: loose;
 }
 
 #prediction-report-view .ed-check-cta {
