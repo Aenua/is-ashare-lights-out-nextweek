@@ -5193,7 +5193,6 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
         const gKey = `checks_${v.id}`;
         const hasWarn = vChecks.some((c) => c.recommend_revision || String(c.severity || "").toUpperCase() !== "NORMAL");
         const lastCheckDate = mdShort(vChecks[vChecks.length - 1]?.check_time);
-        const checkDateHint = vChecks.length > 1 ? `${lastCheckDate} · ${vChecks.length}次` : lastCheckDate;
         macroPieces.push(`
           <button
             type="button"
@@ -5205,7 +5204,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
               <span class="ed-node-dot" aria-hidden="true"></span>
               <span class="ed-step-txt">快检</span>
             </span>
-            <span class="ed-step-date">${esc(checkDateHint || "--")}</span>
+            <span class="ed-step-date">${esc(lastCheckDate || "--")}</span>
           </button>
         `);
       }
