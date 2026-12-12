@@ -26,6 +26,7 @@ const state = {
   viewingLiveDebate: null,
   detailScrollTop: 0,
   stockScoreboard: null,
+  memoriesOpenForSymbol: null,
   debateRunning: false,
   midweekChecks: {},
   weeklyReviews: {},
@@ -959,6 +960,9 @@ window.selectStock = async function (symbol) {
   document.getElementById("stock-detail-content").style.display = "block";
   state.viewingLiveDebate = null;
   state.detailScrollTop = 0;
+  if (state.memoriesOpenForSymbol && state.memoriesOpenForSymbol !== symbol) {
+    state.memoriesOpenForSymbol = null;
+  }
 
   const cachedOv = state.overviewCache[symbol] || null;
   const cachedLocal = state.localStockCache[symbol] || null;
@@ -1158,8 +1162,10 @@ function renderStockScoreboard(sb) {
     memArea.style.display = "none";
     return;
   }
-  memArea.style.display = "block";
-  memArea.innerHTML = mems
+  const activeCount = mems.filter((m) => m.active).length;
+  const metaTxt = activeCount === mems.length ? `${mems.length} 条` : `${activeCount}/${mems.length} 条生效`;
+  const isOpen = Boolean(state.selectedSymbol && state.memoriesOpenForSymbol === state.selectedSymbol);
+  const rowsHtml = mems
     .map((m) => {
       const isObs = String(m.confidence_tier || "").toUpperCase() === "OBSERVATION";
       const valCnt = Number(m.validated_count || 0);
@@ -1198,6 +1204,26 @@ function renderStockScoreboard(sb) {
       </div>`;
     })
     .join("");
+
+  memArea.style.display = "block";
+  memArea.innerHTML = `
+    <details class="stock-memories-fold" id="stock-memories-fold" ${isOpen ? "open" : ""}>
+      <summary class="stock-memories-summary">
+        <span class="stock-memories-title">记忆</span>
+        <span class="stock-memories-meta">
+          <span>${esc(metaTxt)}</span>
+          <svg class="stock-memories-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+        </span>
+      </summary>
+      <div class="stock-memories-list">${rowsHtml}</div>
+    </details>
+  `;
+  const foldEl = document.getElementById("stock-memories-fold");
+  if (foldEl) {
+    foldEl.addEventListener("toggle", () => {
+      state.memoriesOpenForSymbol = foldEl.open ? state.selectedSymbol : null;
+    });
+  }
 }
 
 window.toggleMemory = async function (id, active) {
