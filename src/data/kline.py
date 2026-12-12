@@ -123,12 +123,15 @@ def enrich_bars_turnover(
     return bars
 
 
-def parse_tx_kline_rows(raw_rows: list[list[Any]]) -> list[dict[str, Any]]:
+def parse_tx_kline_rows(raw_rows: list[list[Any]], tx_code: str = "") -> list[dict[str, Any]]:
     bars: list[dict[str, Any]] = []
+    # Tencent fqkline reports STAR Market (sh688/sh689) volume in SHARES instead of LOTS (100 shares)
+    vol_div = 100.0 if str(tx_code or "").lower().startswith(("sh688", "sh689")) else 1.0
     for row in raw_rows:
         if not isinstance(row, list) or len(row) < 6:
             continue
         try:
+            vol_val = float(row[5])
             bars.append(
                 {
                     "date": str(row[0]),
@@ -136,7 +139,7 @@ def parse_tx_kline_rows(raw_rows: list[list[Any]]) -> list[dict[str, Any]]:
                     "close": float(row[2]),
                     "high": float(row[3]),
                     "low": float(row[4]),
-                    "volume": float(row[5]),
+                    "volume": round(vol_val / vol_div, 2) if vol_div > 1.0 else vol_val,
                 }
             )
         except (TypeError, ValueError):
@@ -169,7 +172,7 @@ async def _fetch_tx_kline_chunk(
         if k in node and isinstance(node[k], list):
             raw_rows = node[k]
             break
-    return parse_tx_kline_rows(raw_rows)
+    return parse_tx_kline_rows(raw_rows, tx_code=tx_code)
 
 
 async def _fetch_sina_kline_async(

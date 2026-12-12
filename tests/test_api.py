@@ -785,6 +785,7 @@ def test_weekly_review_audit_6_fixes(tmp_path, monkeypatch):
     import asyncio
     import json
     from datetime import datetime, timedelta, timezone
+    from src.data.kline import enrich_bars_turnover, parse_tx_kline_rows
     from src.llm.clients import GeminiClient, LLMResponse
     from src.tracking.review import (
         collect_intraweek_facts,
@@ -792,6 +793,12 @@ def test_weekly_review_audit_6_fixes(tmp_path, monkeypatch):
         resolve_review_after_date,
         run_weekly_review,
     )
+
+    # STAR Market (sh688xxx) Tencent fqkline reports volume in shares -> normalized to lots so turnover_pct is ~4.13%, not 413%!
+    star_bars = parse_tx_kline_rows([["2026-12-11", "15.390", "15.390", "15.400", "15.020", "7117483.000"]], tx_code="sh688522")
+    assert star_bars[0]["volume"] == 71174.83
+    enrich_bars_turnover(star_bars, circ_mv_yi=26.5, ref_price=15.39)
+    assert 3.5 < star_bars[0]["turnover_pct"] < 4.8
 
     # Fix 2: Minor <0.8% intraday support pierce that closes back above support must NOT claim "全程处于 [sup, res] 内"
     pierce_audit = evaluate_path_execution(
