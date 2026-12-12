@@ -3122,7 +3122,6 @@ function _buildSingleHistoryCardHtml(p, g, { isStacked = false, depth = 0 } = {}
           <button type="button" class="pred-icon-btn" data-tip="周中快检" aria-label="周中快检" onclick="event.stopPropagation(); triggerMidweekCheck(${p.id})">${iconCheck}</button>
           <button type="button" class="pred-icon-btn warn" data-tip="更新推演" aria-label="更新本周推演" onclick="event.stopPropagation(); triggerUpdateWeekDebate()">${iconRevise}</button>
           <button type="button" class="pred-icon-btn" data-tip="周末复盘" aria-label="本周全轨迹复盘" onclick="event.stopPropagation(); triggerWeeklyReview(${p.id})">${iconReview}</button>
-          <button type="button" class="pred-icon-btn warn" data-tip="删除此版" aria-label="删除推演记录" onclick="event.stopPropagation(); deletePrediction(${p.id}, false)">${iconTrash}</button>
         </div>`;
 
   if (isChecking) {
