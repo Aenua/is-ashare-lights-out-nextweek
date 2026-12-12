@@ -3625,12 +3625,12 @@ button.report-mw-pill.tone-danger {
   border-bottom: 1px solid rgba(255, 255, 255, 0.075);
 }
 
-/* Row 1: Concentric Glowing Dual-Circle Nodes (推演 — 快检 — 推演 — 快检 — 复盘) */
+/* Row 1: Delicate Concentric Glowing Nodes (推演 — 快检 — 推演 — 快检 — 复盘) */
 .ed-macro-rail {
   display: flex;
   align-items: flex-start;
   gap: 2px;
-  padding: 4px 2px 6px;
+  padding: 2px 2px 5px;
   overflow-x: auto;
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
@@ -3641,10 +3641,10 @@ button.report-mw-pill.tone-danger {
 }
 
 .ed-macro-conn {
-  width: 26px;
+  width: 22px;
   height: 1px;
   background: rgba(255, 255, 255, 0.1);
-  margin-top: 15px;
+  margin-top: 10px;
   flex-shrink: 0;
 }
 
@@ -3652,9 +3652,9 @@ button.report-mw-pill.tone-danger {
   display: inline-flex;
   flex-direction: column;
   align-items: center;
-  gap: 7px;
-  min-width: 44px;
-  padding: 2px 4px;
+  gap: 5px;
+  min-width: 34px;
+  padding: 2px 3px;
   border: none;
   background: transparent;
   cursor: pointer;
@@ -3664,48 +3664,47 @@ button.report-mw-pill.tone-danger {
 
 .ed-dual-orb {
   position: relative;
-  width: 26px;
-  height: 26px;
+  width: 16px;
+  height: 16px;
   display: inline-block;
   flex-shrink: 0;
 }
 
-/* Outer Concentric Glowing Ring */
+/* Outer Concentric Delicate Ring (16x16) */
 .ed-dual-orb::before {
   content: "";
   position: absolute;
-  inset: 1px;
+  inset: 0;
   border-radius: 50%;
   border: 1px solid rgba(255, 255, 255, 0.24);
   background: radial-gradient(
     circle,
-    rgba(255, 255, 255, 0.08) 0%,
-    rgba(255, 255, 255, 0.02) 72%,
-    transparent 100%
+    rgba(255, 255, 255, 0.06) 0%,
+    transparent 75%
   );
   transition:
-    transform 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.15s cubic-bezier(0.22, 1, 0.36, 1),
     border-color 0.14s ease,
     background 0.14s ease,
     box-shadow 0.14s ease;
 }
 
-/* Inner Concentric Glowing Core Circle */
+/* Inner Concentric Glowing Core (6x6) */
 .ed-dual-orb::after {
   content: "";
   position: absolute;
-  inset: 8px;
+  inset: 5px;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.5);
-  box-shadow: 0 0 6px rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.48);
+  box-shadow: 0 0 4px rgba(255, 255, 255, 0.15);
   transition:
-    transform 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.15s cubic-bezier(0.22, 1, 0.36, 1),
     background-color 0.14s ease,
     box-shadow 0.14s ease;
 }
 
 .ed-macro-node.is-pending:not(.active) {
-  opacity: 0.45;
+  opacity: 0.42;
 }
 
 .ed-macro-node.is-pending:hover:not(.active) {
@@ -3713,41 +3712,40 @@ button.report-mw-pill.tone-danger {
 }
 
 .ed-macro-node:hover:not(.active) .ed-dual-orb::before {
-  transform: scale(1.07);
-  border-color: rgba(255, 255, 255, 0.46);
+  transform: scale(1.1);
+  border-color: rgba(255, 255, 255, 0.5);
   background: radial-gradient(
     circle,
-    rgba(255, 255, 255, 0.16) 0%,
-    rgba(255, 255, 255, 0.04) 72%,
-    transparent 100%
+    rgba(255, 255, 255, 0.14) 0%,
+    transparent 75%
   );
 }
 
 .ed-macro-node:hover:not(.active) .ed-dual-orb::after {
-  background: rgba(255, 255, 255, 0.86);
-  box-shadow: 0 0 10px rgba(255, 255, 255, 0.38);
+  background: rgba(255, 255, 255, 0.88);
+  box-shadow: 0 0 7px rgba(255, 255, 255, 0.38);
 }
 
 .ed-macro-node.active .ed-dual-orb::before {
-  border: 1.25px solid rgba(255, 255, 255, 0.74);
+  border-color: rgba(255, 255, 255, 0.8);
   background: radial-gradient(
     circle,
-    rgba(255, 255, 255, 0.25) 0%,
-    rgba(255, 255, 255, 0.06) 68%,
+    rgba(255, 255, 255, 0.24) 0%,
+    rgba(255, 255, 255, 0.05) 70%,
     transparent 100%
   );
-  box-shadow: 0 0 14px rgba(255, 255, 255, 0.22);
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.2);
 }
 
 .ed-macro-node.active .ed-dual-orb::after {
   background: #ffffff;
   box-shadow:
-    0 0 8px rgba(255, 255, 255, 0.92),
-    0 0 16px rgba(255, 255, 255, 0.46);
+    0 0 5px rgba(255, 255, 255, 0.95),
+    0 0 11px rgba(255, 255, 255, 0.45);
 }
 
 .ed-step-txt {
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 500;
   color: #8b8b96;
   line-height: 1.15;
@@ -3768,12 +3766,12 @@ button.report-mw-pill.tone-danger {
 .ed-subnode-bar {
   display: flex;
   align-items: center;
-  gap: 12px;
-  margin-top: 6px;
-  padding: 7px 14px;
-  border-radius: 11px;
+  gap: 10px;
+  margin-top: 5px;
+  padding: 5px 10px;
+  border-radius: 10px;
   background: #232428;
-  border: 1px solid rgba(255, 255, 255, 0.075);
+  border: 1px solid rgba(255, 255, 255, 0.07);
   overflow-x: auto;
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
@@ -3812,8 +3810,8 @@ button.report-mw-pill.tone-danger {
 .ed-subnode-btn {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  height: 30px;
+  gap: 6px;
+  height: 27px;
   padding: 0 8px 0 5px;
   border: none;
   border-radius: 999px;
@@ -3833,14 +3831,14 @@ button.report-mw-pill.tone-danger {
 }
 
 .ed-subnode-circle {
-  width: 21px;
-  height: 21px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
   border: 1px solid rgba(255, 255, 255, 0.18);
   background: #1c1d21;
   color: #9e9ea8;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 680;
   display: inline-flex;
   align-items: center;
@@ -3853,7 +3851,7 @@ button.report-mw-pill.tone-danger {
 }
 
 .ed-subnode-label {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 520;
   color: #9e9ea8;
   transition: color 0.14s ease;
@@ -6488,21 +6486,21 @@ html:not(.is-desktop-client) .window-root {
   }
 
   .ed-macro-node {
-    min-width: 38px;
+    min-width: 32px;
   }
 
   .ed-dual-orb {
-    width: 24px;
-    height: 24px;
+    width: 15px;
+    height: 15px;
   }
 
   .ed-dual-orb::after {
-    inset: 7px;
+    inset: 4.5px;
   }
 
   .ed-macro-conn {
-    width: 16px;
-    margin-top: 14px;
+    width: 14px;
+    margin-top: 9.5px;
   }
 
   .ed-subnode-conn {
