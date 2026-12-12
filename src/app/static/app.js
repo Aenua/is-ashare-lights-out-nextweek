@@ -5102,11 +5102,16 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
   const SUB_NODE_KEYS = new Set(SUB_REASONING_STEPS.map((s) => s.key));
 
   const macroPieces = [];
+  const mdShort = (s) => {
+    const m = String(s || "").match(/\d{4}-(\d{2})-(\d{2})/);
+    return m ? `${m[1]}/${m[2]}` : "";
+  };
   if (isZeroTokenPreview) {
     macroPieces.push(`
       <button type="button" class="ed-macro-node active" data-macro-current="1" title="一手数据采集预览（0 Token）">
         <span class="ed-dual-orb" aria-hidden="true"></span>
         <span class="ed-step-txt">预览</span>
+        <span class="ed-step-date">0 Token</span>
       </button>
     `);
   } else {
@@ -5117,6 +5122,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
       const isCurrentVer = Number(v.id) === Number(p.id);
       const vTone = ratingClass(v.lights_rating);
       const dtShort = String(v.created_at || "").replace("T", " ").slice(5, 16);
+      const vDate = mdShort(v.created_at);
       if (isCurrentVer) {
         macroPieces.push(`
           <button
@@ -5128,6 +5134,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
           >
             <span class="ed-dual-orb" aria-hidden="true"></span>
             <span class="ed-step-txt">推演</span>
+            <span class="ed-step-date">${esc(vDate || "--")}</span>
           </button>
         `);
       } else {
@@ -5141,6 +5148,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
           >
             <span class="ed-dual-orb" aria-hidden="true"></span>
             <span class="ed-step-txt">推演</span>
+            <span class="ed-step-date">${esc(vDate || "--")}</span>
           </button>
         `);
       }
@@ -5149,6 +5157,8 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
       if (vChecks.length > 0) {
         const gKey = `checks_${v.id}`;
         const hasWarn = vChecks.some((c) => c.recommend_revision || String(c.severity || "").toUpperCase() !== "NORMAL");
+        const lastCheckDate = mdShort(vChecks[vChecks.length - 1]?.check_time);
+        const checkDateHint = vChecks.length > 1 ? `${lastCheckDate} · ${vChecks.length}次` : lastCheckDate;
         macroPieces.push(`<span class="ed-macro-conn" aria-hidden="true"></span>`);
         macroPieces.push(`
           <button
@@ -5159,13 +5169,14 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
           >
             <span class="ed-dual-orb" aria-hidden="true"></span>
             <span class="ed-step-txt">快检</span>
+            <span class="ed-step-date">${esc(checkDateHint || "--")}</span>
           </button>
         `);
       }
     });
 
     const revDone = Boolean(rev);
-    macroPieces.push(`<span class="ed-macro-conn" aria-hidden="true"></span>`);
+    macroPieces.push(`<span class="ed-macro-conn is-future" aria-hidden="true"></span>`);
     macroPieces.push(`
       <button
         type="button"
@@ -5175,6 +5186,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
       >
         <span class="ed-dual-orb" aria-hidden="true"></span>
         <span class="ed-step-txt">复盘</span>
+        <span class="ed-step-date">${revDone ? esc(mdShort(rev.created_at) || "已完成") : "待执行"}</span>
       </button>
     `);
   }
@@ -5712,91 +5724,73 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
       `;
     }
 
-    // Sub-node 06: 结论 (First-Glance Executive Decision Sheet — Enlarged Rating + Summary + Max-3 Key Coordinates + Magazine Invalidation + Top-to-Bottom Playbook)
+    // Sub-node 06: 结论 — Front-page layout: kicker → headline → standfirst → 3 key figures → 怎么做 → 何时认错
     if (nodeKey === "verdict") {
       const parsedTriggers = triggers.map((t, idx) => parseInvalidationTriggerItem(t, idx));
+      const refPrice = Number(dp?.quote?.price);
+      const hasRef = Number.isFinite(refPrice) && refPrice > 0;
+      const distPct = (target) => {
+        const t = Number(target);
+        if (!hasRef || !Number.isFinite(t) || t <= 0) return "";
+        return fmtPct(((t - refPrice) / refPrice) * 100);
+      };
+      const lowPx = hasRef && p.expected_low_pct != null ? refPrice * (1 + Number(p.expected_low_pct) / 100) : null;
+      const highPx = hasRef && p.expected_high_pct != null ? refPrice * (1 + Number(p.expected_high_pct) / 100) : null;
+      const resDist = distPct(p.resistance_price);
+      const supDist = distPct(p.support_price);
+
       return `
-        <section class="ed-chapter ed-stage-panel" id="stage-verdict">
+        <section class="ed-chapter ed-stage-panel ed-front" id="stage-verdict">
           ${reportDataWarnHtml}
-          <div class="ed-exec-callout tone-${verdictTone}">
-            <div class="ed-verdict-hero-head">
-              <div class="ed-verdict-title-group">
-                <span class="ed-rating-hero-dot tone-${verdictTone}"></span>
-                <h2 class="ed-rating-hero-title tone-${verdictTone}">${esc(p.lights_rating || "--")}</h2>
-                <span class="ed-rating-dir-badge">${esc(dirDisplay)}</span>
-              </div>
+
+          <header class="ed-front-head">
+            <div class="ed-front-kicker">
+              <span class="ed-front-dot tone-${verdictTone}" aria-hidden="true"></span>
+              <span>${esc(dirDisplay)}</span>
               ${
                 p.confidence != null
-                  ? `<div class="ed-conf-quiet" title="裁判终审置信度">
-                      <span>置信度 ${p.confidence}%</span>
-                      <span class="ed-sig-bars is-compact" aria-hidden="true">${signalBarsHtml}</span>
-                    </div>`
+                  ? `<span class="ed-front-sep" aria-hidden="true"></span>
+                     <span>置信度 ${p.confidence}%</span>
+                     <span class="ed-sig-bars" aria-hidden="true">${signalBarsHtml}</span>`
                   : ""
               }
             </div>
+            <h2 class="ed-front-title tone-${verdictTone}">${esc(p.lights_rating || "--")}</h2>
+            <div class="ed-front-standfirst">${formatReadableProseHtml(cleanVerdictSummary, evLookup)}</div>
+          </header>
 
-            <div class="ed-verdict-summary-text">${formatReadableProseHtml(cleanVerdictSummary, evLookup)}</div>
-
-            <div class="ed-tri-metrics">
-              <div class="ed-tri-cell">
-                <span class="ed-quant-k">预测涨跌区间</span>
-                <span class="ed-quant-v is-prominent">${fmtPct(p.expected_low_pct)} ~ ${fmtPct(p.expected_high_pct)}</span>
-              </div>
-              <div class="ed-tri-cell">
-                <span class="ed-quant-k">上方压力位</span>
-                <span class="ed-quant-v is-prominent up">¥${fmtPrice(p.resistance_price)}</span>
-              </div>
-              <div class="ed-tri-cell">
-                <span class="ed-quant-k">下方支撑位</span>
-                <span class="ed-quant-v is-prominent down">¥${fmtPrice(p.support_price)}</span>
-              </div>
+          <div class="ed-front-figures">
+            <div class="ed-front-fig">
+              <span class="ed-front-fig-k">预测区间</span>
+              <span class="ed-front-fig-v">${fmtPct(p.expected_low_pct)} <i>~</i> ${fmtPct(p.expected_high_pct)}</span>
+              <span class="ed-front-fig-s">${lowPx && highPx ? `≈ ¥${fmtPrice(lowPx)} – ¥${fmtPrice(highPx)}` : "本周剩余交易日"}</span>
+            </div>
+            <div class="ed-front-fig">
+              <span class="ed-front-fig-k">压力位</span>
+              <span class="ed-front-fig-v up">¥${fmtPrice(p.resistance_price)}</span>
+              <span class="ed-front-fig-s">${resDist ? `距推演价 ${resDist}` : "上方阻力"}</span>
+            </div>
+            <div class="ed-front-fig">
+              <span class="ed-front-fig-k">支撑位</span>
+              <span class="ed-front-fig-v down">¥${fmtPrice(p.support_price)}</span>
+              <span class="ed-front-fig-s">${supDist ? `距推演价 ${supDist}` : "下方承接"}</span>
             </div>
           </div>
-
-          ${
-            parsedTriggers.length
-              ? `<section class="ed-mag-section" aria-label="证伪条件">
-                  <header class="ed-mag-head">
-                    <h4 class="ed-mag-title">证伪条件</h4>
-                    <span class="ed-mag-sub">触发任一边界即打破基准假设，需切换应对策略</span>
-                  </header>
-                  <div class="ed-mag-list">
-                    ${parsedTriggers
-                      .map(
-                        (item) => `
-                        <div class="ed-mag-row">
-                          <div class="ed-mag-side tone-${item.tone}">
-                            <span class="ed-mag-label">${esc(item.mainLabel)}</span>
-                            <span class="ed-mag-hint">${esc(item.subLabel)}</span>
-                          </div>
-                          <div class="ed-mag-body">${formatReadableProseHtml(item.body, evLookup)}</div>
-                        </div>`
-                      )
-                      .join("")}
-                  </div>
-                </section>`
-              : ""
-          }
+          ${hasRef ? `<div class="ed-front-caption">推演价 ¥${fmtPrice(refPrice)}${dp.as_of ? ` · ${esc(String(dp.as_of).replace("T", " ").slice(5, 16))}` : ""}</div>` : ""}
 
           ${
             cleanActionSummary || paScenarios.length
-              ? `<section class="ed-mag-section" id="verdict-pa-block" aria-label="执行操作预案">
+              ? `<section class="ed-mag-section" id="verdict-pa-block" aria-label="执行操作">
                   <header class="ed-mag-head">
-                    <div class="ed-mag-head-left">
-                      <h4 class="ed-mag-title">执行操作预案</h4>
-                      ${posQuickChip ? `<span class="ed-pos-chip">${esc(posQuickChip)}</span>` : ""}
-                    </div>
+                    <h4 class="ed-mag-title">怎么做</h4>
+                    ${posQuickChip ? `<span class="ed-mag-sub">${esc(posQuickChip)}</span>` : ""}
                   </header>
-
                   ${
-                    cleanActionSummary || cleanPosStatus
-                      ? `<div class="ed-mag-lead">
-                          ${cleanActionSummary ? `<div class="ed-playbook-directive">${esc(cleanActionSummary)}</div>` : ""}
-                          ${cleanPosStatus ? `<div class="ed-playbook-status">${esc(cleanPosStatus)}</div>` : ""}
-                        </div>`
+                    cleanActionSummary
+                      ? `<blockquote class="ed-front-directive">${esc(cleanActionSummary)}</blockquote>`
                       : ""
                   }
-
+                  ${cleanPosStatus ? `<p class="ed-front-note">${esc(cleanPosStatus)}</p>` : ""}
                   ${
                     paScenarios.length
                       ? `<div class="ed-mag-list">
@@ -5815,6 +5809,31 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
                         </div>`
                       : ""
                   }
+                </section>`
+              : ""
+          }
+
+          ${
+            parsedTriggers.length
+              ? `<section class="ed-mag-section" aria-label="证伪条件">
+                  <header class="ed-mag-head">
+                    <h4 class="ed-mag-title">何时认错</h4>
+                    <span class="ed-mag-sub">证伪条件 · 触发任一即改变判断</span>
+                  </header>
+                  <div class="ed-mag-list">
+                    ${parsedTriggers
+                      .map(
+                        (item) => `
+                        <div class="ed-mag-row">
+                          <div class="ed-mag-side tone-${item.tone}">
+                            <span class="ed-mag-label">${esc(item.mainLabel)}</span>
+                            <span class="ed-mag-hint">${esc(item.subLabel)}</span>
+                          </div>
+                          <div class="ed-mag-body">${formatReadableProseHtml(item.body, evLookup)}</div>
+                        </div>`
+                      )
+                      .join("")}
+                  </div>
                 </section>`
               : ""
           }
