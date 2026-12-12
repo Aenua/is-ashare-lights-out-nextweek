@@ -4138,7 +4138,7 @@ button.report-mw-pill.tone-danger {
 }
 
 .ed-display-headline {
-  font-size: 21.5px;
+  font-size: 20px;
   font-weight: 740;
   line-height: 1.44;
   letter-spacing: -0.02em;
@@ -4147,8 +4147,116 @@ button.report-mw-pill.tone-danger {
   margin: 0;
 }
 
+/* Enlarged Rating Title + Readable Summary inside Top Verdict Card */
+.ed-verdict-hero-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 20px 24px 10px;
+}
+
+.ed-verdict-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 11px;
+  flex-wrap: wrap;
+}
+
+.ed-rating-hero-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #d8a956;
+  box-shadow: 0 0 10px rgba(216, 169, 86, 0.45);
+  flex-shrink: 0;
+}
+
+.ed-rating-hero-dot.tone-bullish {
+  background: #e05a58;
+  box-shadow: 0 0 10px rgba(224, 90, 88, 0.5);
+}
+
+.ed-rating-hero-dot.tone-bearish {
+  background: #34b378;
+  box-shadow: 0 0 10px rgba(52, 179, 120, 0.5);
+}
+
+.ed-rating-hero-title {
+  margin: 0;
+  font-size: 27px;
+  font-weight: 820;
+  line-height: 1.16;
+  letter-spacing: -0.02em;
+  color: #f6e1b2;
+}
+
+.ed-rating-hero-title.tone-bullish {
+  color: #ffd0cf;
+}
+
+.ed-rating-hero-title.tone-bearish {
+  color: #c2f4dd;
+}
+
+.ed-rating-dir-badge {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 640;
+  letter-spacing: 0.04em;
+  color: rgba(226, 232, 240, 0.74);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  padding: 3px 9px;
+  border-radius: 6px;
+}
+
+.ed-verdict-summary-text {
+  margin: 0;
+  padding: 0 24px 20px;
+  font-size: 14px;
+  font-weight: 450;
+  line-height: 1.74;
+  color: rgba(236, 238, 244, 0.86);
+  letter-spacing: 0.01em;
+}
+
+.ed-verdict-summary-text.in-box {
+  padding: 0;
+  margin: 6px 0 4px;
+}
+
+.ed-judge-r2-verdict-line {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 4px 0 6px;
+}
+
+.ed-judge-r2-rating {
+  font-size: 21px;
+  font-weight: 800;
+  color: #f4dca8;
+  letter-spacing: -0.01em;
+}
+
+.ed-judge-r2-rating.tone-bullish {
+  color: #fbc7c6;
+}
+
+.ed-judge-r2-rating.tone-bearish {
+  color: #bcefd7;
+}
+
+.ed-judge-r2-dir {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: #94a3b8;
+}
+
 .ed-prior-delta {
-  margin: 0 22px 16px;
+  margin: 0 24px 18px;
   padding: 8px 12px;
   border-radius: 8px;
   background: rgba(214, 175, 102, 0.07);
@@ -4157,8 +4265,12 @@ button.report-mw-pill.tone-danger {
   align-items: baseline;
   gap: 10px;
   font-size: 12.5px;
-  line-height: 1.55;
+  line-height: 1.58;
   color: rgba(242, 240, 234, 0.86);
+}
+
+.ed-prior-delta.in-box {
+  margin: 12px 0 4px;
 }
 
 .ed-quant-matrix {
@@ -4168,13 +4280,27 @@ button.report-mw-pill.tone-danger {
   background: #17181c;
 }
 
+.ed-quant-matrix.is-verdict-grid {
+  grid-template-columns: 1.38fr 1fr 1fr 0.78fr;
+}
+
 .ed-quant-cell {
   padding: 13px 18px;
   border-right: 1px solid rgba(255, 255, 255, 0.065);
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
   min-width: 0;
+}
+
+.ed-quant-cell.is-primary {
+  padding: 15px 22px;
+}
+
+.ed-quant-cell.is-secondary {
+  padding: 15px 16px;
+  background: rgba(0, 0, 0, 0.18);
+  justify-content: center;
 }
 
 .ed-quant-cell:last-child {
@@ -4182,7 +4308,7 @@ button.report-mw-pill.tone-danger {
 }
 
 .ed-quant-k {
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 560;
   color: #94a3b8;
   white-space: nowrap;
@@ -4200,10 +4326,22 @@ button.report-mw-pill.tone-danger {
   white-space: nowrap;
 }
 
+.ed-quant-v.is-prominent {
+  font-size: 21px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+}
+
+.ed-quant-v.is-compact {
+  font-size: 14.5px;
+  font-weight: 660;
+  color: rgba(226, 232, 240, 0.78);
+}
+
 .ed-quant-conf-wrap {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 
 .ed-sig-bars {
@@ -4211,6 +4349,55 @@ button.report-mw-pill.tone-danger {
   align-items: flex-end;
   gap: 2.5px;
   height: 12px;
+}
+
+.ed-sig-bars.is-compact {
+  height: 10px;
+  gap: 2px;
+}
+
+.ed-sig-bars.is-compact .ed-sig-bar {
+  width: 2.5px;
+}
+
+.ed-sig-bars.is-compact .ed-sig-bar:nth-child(1) { height: 3.5px; }
+.ed-sig-bars.is-compact .ed-sig-bar:nth-child(2) { height: 5px; }
+.ed-sig-bars.is-compact .ed-sig-bar:nth-child(3) { height: 6.5px; }
+.ed-sig-bars.is-compact .ed-sig-bar:nth-child(4) { height: 8px; }
+.ed-sig-bars.is-compact .ed-sig-bar:nth-child(5) { height: 10px; }
+
+/* Standalone Dedicated Row/Block for Invalidation Conditions (证伪条件) */
+.ed-invalidation-block {
+  margin-top: 12px;
+  padding: 13px 18px 14px 20px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: #1d1e23;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ed-invalidation-head {
+  font-size: 11.5px;
+  font-weight: 680;
+  letter-spacing: 0.04em;
+  color: #dfc082;
+}
+
+.ed-invalidation-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ed-invalidation-line {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  font-size: 13px;
+  line-height: 1.62;
+  color: rgba(238, 240, 245, 0.86);
 }
 
 .ed-sig-bar {
@@ -6235,8 +6422,30 @@ html:not(.is-desktop-client) .window-root {
     padding: 14px 16px 10px;
   }
 
-  .ed-quant-matrix {
+  .ed-verdict-hero-head {
+    padding: 16px 16px 8px;
+  }
+
+  .ed-rating-hero-title {
+    font-size: 22.5px;
+  }
+
+  .ed-verdict-summary-text {
+    font-size: 13.5px;
+    padding: 0 16px 16px;
+  }
+
+  .ed-quant-matrix,
+  .ed-quant-matrix.is-verdict-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ed-quant-cell.is-primary {
+    padding: 13px 16px;
+  }
+
+  .ed-quant-v.is-prominent {
+    font-size: 18px;
   }
 
   .ed-quant-cell:nth-child(2) {

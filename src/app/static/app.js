@@ -4816,13 +4816,14 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
   });
 
   const SUB_REASONING_STEPS = isZeroTokenPreview
-    ? [{ key: "gather", idx: "1", label: "采集", fullLabel: "一手信息采集" }]
+    ? [{ key: "gather", idx: "1", label: "采集", fullLabel: "信息采集" }]
     : [
         { key: "gather", idx: "1", label: "采集", fullLabel: "信息采集" },
         { key: "r1_thesis", idx: "2", label: "立论", fullLabel: "多空立论" },
         { key: "judge_r1", idx: "3", label: "一审", fullLabel: "裁判一审" },
         { key: "r2_rebuttal", idx: "4", label: "辩论", fullLabel: "多空辩论" },
-        { key: "verdict", idx: "5", label: "终审", fullLabel: "二审结论" },
+        { key: "judge_r2", idx: "5", label: "终审", fullLabel: "裁判终审" },
+        { key: "verdict", idx: "6", label: "结论", fullLabel: "核心结论与执行" },
       ];
   const SUB_NODE_KEYS = new Set(SUB_REASONING_STEPS.map((s) => s.key));
 
@@ -4932,6 +4933,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
     if (tab === "rounds" || tab === "r1_thesis") return "r1_thesis";
     if (tab === "judge_r1") return "judge_r1";
     if (tab === "r2_rebuttal") return "r2_rebuttal";
+    if (tab === "judge_r2") return "judge_r2";
     if (tab === "logs" || tab === "__logs__") {
       return runLogs.length ? "__logs__" : (rev ? "review" : "verdict");
     }
@@ -5258,20 +5260,102 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
       `;
     }
 
-    // Sub-node 05: 二审结论
+    const dirCnMap = {
+      UP: "看多上行",
+      DOWN: "看空防守",
+      SIDEWAYS: "区间震荡",
+    };
+    const dirUpper = String(p.expected_direction || "").toUpperCase();
+    const dirDisplay = dirCnMap[dirUpper] ? `${dirCnMap[dirUpper]} · ${dirUpper}` : (p.expected_direction || "--");
+    const cleanVerdictSummary = stripDisclaimerNoise(j2.verdict_summary || j2.revision_reason || "--");
+
+    // Sub-node 05: 裁判终审 (Judge R2 Adjudication, Scoring, Core Arguments & Revision Search Provenance)
+    if (nodeKey === "judge_r2") {
+      return `
+        <section class="ed-chapter ed-stage-panel" id="stage-judge-r2">
+          <header class="ed-chapter-head">
+            <div>
+              <div class="ed-chapter-eyebrow">05 // SECOND-INSTANCE ADJUDICATION</div>
+              <h3 class="ed-chapter-title">裁判终审 · 核心论据与采信裁定</h3>
+            </div>
+            ${
+              rationaleClaims.length
+                ? `<button type="button" class="toggle-all-btn" data-toggle-scope="#stage-judge-r2">展开全部</button>`
+                : ""
+            }
+          </header>
+
+          <div class="ed-callout-box" style="margin-top:0;">
+            <div class="ed-callout-head">
+              <div class="ed-side-title">
+                <span class="ed-dot judge"></span>
+                <span>终审采信综述</span>
+                <span class="ed-round-badge">JUDGE R2</span>
+              </div>
+              <div class="ed-exec-telemetry">
+                ${
+                  j2.bull_score_r2 != null && j2.bear_score_r2 != null
+                    ? `<span class="ed-tech-chip">多空评分 ${j2.bull_score_r2} : ${j2.bear_score_r2}</span>`
+                    : ""
+                }
+                <span class="ed-tech-chip">v${p.version || 1} · ${esc(p.lights_rating || "--")}</span>
+              </div>
+            </div>
+
+            <div class="ed-judge-r2-verdict-line">
+              <span class="ed-judge-r2-rating tone-${verdictTone}">${esc(p.lights_rating || "--")}</span>
+              <span class="ed-judge-r2-dir">${esc(dirDisplay)}</span>
+            </div>
+            <p class="ed-verdict-summary-text in-box">${esc(cleanVerdictSummary)}</p>
+
+            ${
+              j2.prior_version_audit
+                ? `<div class="ed-prior-delta in-box"><span class="ed-mono-k">版本演进</span><span>${esc(j2.prior_version_audit)}</span></div>`
+                : ""
+            }
+
+            ${
+              rationaleClaims.length
+                ? `<div class="ed-sub-eyebrow" style="margin-top:16px;">终审采信核心论据 (${rationaleClaims.length})</div>
+                  <div class="ed-hairline-claims" id="verdict-rationale-block">
+                    ${rationaleClaims
+                      .map((c, idx) =>
+                        renderClaimCard({
+                          index: idx + 1,
+                          claim: c.claim,
+                          evidence: c.evidence,
+                          refs: c.refs || [],
+                          tone: "neutral",
+                        })
+                      )
+                      .join("")}
+                  </div>`
+                : `<div class="muted small" style="margin-top:10px;">暂无拆分论据条目</div>`
+            }
+          </div>
+
+          ${
+            verdictWebSources.length
+              ? `<div class="ed-sub-eyebrow" style="margin-top:20px;">终审修正联网检索溯源 (${verdictWebSources.length})</div>
+                ${renderWebSourcesLedgerHtml(verdictWebSources, "R", "修正检索")}`
+              : ""
+          }
+          ${renderSubStageStepperHtml(nodeKey)}
+        </section>
+      `;
+    }
+
+    // Sub-node 06: 核心结论与执行操作 (Top Rating + Readable Summary + Prominent Range/Levels + Standalone Invalidation Row + Execution Playbook)
     if (nodeKey === "verdict") {
       return `
         <section class="ed-chapter ed-stage-panel" id="stage-verdict">
           ${reportDataWarnHtml}
           <div class="ed-exec-callout tone-${verdictTone}">
-            <div class="ed-exec-top">
-              <div class="ed-exec-eyebrow">
-                <span class="ed-mono-idx">05 // FINAL VERDICT · v${p.version || 1}</span>
-                <span class="ed-verdict-pill tone-${verdictTone}">
-                  <i class="ed-tel-dot"></i>
-                  <span>${esc(p.lights_rating || "--")}</span>
-                  <span class="ed-verdict-dir">${esc(p.expected_direction || "--")}</span>
-                </span>
+            <div class="ed-verdict-hero-head">
+              <div class="ed-verdict-title-group">
+                <span class="ed-rating-hero-dot tone-${verdictTone}"></span>
+                <h2 class="ed-rating-hero-title tone-${verdictTone}">${esc(p.lights_rating || "--")}</h2>
+                <span class="ed-rating-dir-badge">${esc(dirDisplay)}</span>
               </div>
               <div class="ed-exec-telemetry">
                 ${
@@ -5279,11 +5363,11 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
                     ? `<span class="ed-tech-chip">R2 ${j2.bull_score_r2}:${j2.bear_score_r2}</span>`
                     : ""
                 }
-                <span class="ed-tech-chip">BLIND v${p.version || 1}</span>
+                <span class="ed-tech-chip">v${p.version || 1}</span>
               </div>
             </div>
 
-            <h2 class="ed-display-headline">${esc(stripDisclaimerNoise(j2.verdict_summary || j2.revision_reason || "--"))}</h2>
+            <p class="ed-verdict-summary-text">${esc(cleanVerdictSummary)}</p>
 
             ${
               j2.prior_version_audit
@@ -5291,113 +5375,77 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
                 : ""
             }
 
-            <div class="ed-quant-matrix">
-              <div class="ed-quant-cell">
-                <span class="ed-quant-k">预期区间</span>
-                <span class="ed-quant-v">${fmtPct(p.expected_low_pct)} ~ ${fmtPct(p.expected_high_pct)}</span>
+            <div class="ed-quant-matrix is-verdict-grid">
+              <div class="ed-quant-cell is-primary">
+                <span class="ed-quant-k">预测区间</span>
+                <span class="ed-quant-v is-prominent">${fmtPct(p.expected_low_pct)} ~ ${fmtPct(p.expected_high_pct)}</span>
               </div>
-              <div class="ed-quant-cell">
+              <div class="ed-quant-cell is-primary">
                 <span class="ed-quant-k">压力位</span>
-                <span class="ed-quant-v up">¥${fmtPrice(p.resistance_price)}</span>
+                <span class="ed-quant-v is-prominent up">¥${fmtPrice(p.resistance_price)}</span>
               </div>
-              <div class="ed-quant-cell">
+              <div class="ed-quant-cell is-primary">
                 <span class="ed-quant-k">支撑位</span>
-                <span class="ed-quant-v down">¥${fmtPrice(p.support_price)}</span>
+                <span class="ed-quant-v is-prominent down">¥${fmtPrice(p.support_price)}</span>
               </div>
-              <div class="ed-quant-cell">
+              <div class="ed-quant-cell is-secondary">
                 <span class="ed-quant-k">置信度</span>
                 <div class="ed-quant-conf-wrap">
-                  <span class="ed-quant-v">${p.confidence ?? "--"}%</span>
-                  <span class="ed-sig-bars" aria-hidden="true">${signalBarsHtml}</span>
+                  <span class="ed-quant-v is-compact">${p.confidence ?? "--"}%</span>
+                  <span class="ed-sig-bars is-compact" aria-hidden="true">${signalBarsHtml}</span>
                 </div>
               </div>
             </div>
-
-            ${
-              triggers.length
-                ? `<div class="ed-redline-strip">
-                    <span class="ed-redline-tag">证伪条件</span>
-                    <div class="ed-redline-items">
-                      ${triggers
-                        .map(
-                          (t, idx) =>
-                            `<div class="ed-redline-item"><span class="ed-redline-idx">${String(idx + 1).padStart(2, "0")}</span><span>${esc(stripDisclaimerNoise(t))}</span></div>`
-                        )
-                        .join("")}
-                    </div>
-                  </div>`
-                : ""
-            }
           </div>
 
           ${
-            rationaleClaims.length || cleanActionSummary || verdictWebSources.length
-              ? `<div class="ed-verdict-lower" id="verdict-lower-scope">
-                  <header class="ed-chapter-head" style="margin-top:24px;">
-                    <div>
-                      <div class="ed-chapter-eyebrow">RATIONALE &amp; PLAYBOOK</div>
-                      <h3 class="ed-chapter-title">终审核心论据与持仓预案</h3>
+            triggers.length
+              ? `<div class="ed-invalidation-block">
+                  <div class="ed-invalidation-head">证伪条件</div>
+                  <div class="ed-invalidation-list">
+                    ${triggers
+                      .map(
+                        (t, idx) =>
+                          `<div class="ed-invalidation-line"><span class="ed-redline-idx">${String(idx + 1).padStart(2, "0")}</span><span>${esc(stripDisclaimerNoise(t))}</span></div>`
+                      )
+                      .join("")}
+                  </div>
+                </div>`
+              : ""
+          }
+
+          ${
+            cleanActionSummary
+              ? `<div class="ed-callout-box" id="verdict-pa-block">
+                  <div class="ed-callout-head">
+                    <div class="ed-exec-eyebrow" style="gap:8px;">
+                      <span class="ed-callout-tag">执行操作预案</span>
+                      ${posQuickChip ? `<span class="ed-pos-chip">${esc(posQuickChip)}</span>` : ""}
                     </div>
                     ${
-                      rationaleClaims.length || paScenarios.length
-                        ? `<button type="button" class="toggle-all-btn" data-toggle-scope="#verdict-lower-scope">展开全部</button>`
+                      paScenarios.length
+                        ? `<button type="button" class="toggle-all-btn" data-toggle-scope="#verdict-pa-block">展开全部</button>`
                         : ""
                     }
-                  </header>
+                  </div>
+                  <div class="ed-callout-headline">${esc(cleanActionSummary)}</div>
+                  ${cleanPosStatus && cleanPosStatus.length <= 72 ? `<div class="ed-callout-sub">${esc(cleanPosStatus)}</div>` : ""}
 
                   ${
-                    rationaleClaims.length
-                      ? `<div class="ed-hairline-claims" id="verdict-rationale-block">
-                          ${rationaleClaims
-                            .map((c, idx) =>
+                    paScenarios.length
+                      ? `<div class="ed-scenario-grid">
+                          ${paScenarios
+                            .map((sc, idx) =>
                               renderClaimCard({
                                 index: idx + 1,
-                                claim: c.claim,
-                                evidence: c.evidence,
-                                refs: c.refs || [],
+                                kindTag: sc.kindTag,
+                                claim: sc.claim,
+                                evidence: sc.evidence,
                                 tone: "neutral",
                               })
                             )
                             .join("")}
                         </div>`
-                      : ""
-                  }
-
-                  ${
-                    cleanActionSummary
-                      ? `<div class="ed-callout-box" id="verdict-pa-block">
-                          <div class="ed-callout-head">
-                            <span class="ed-callout-tag">持仓执行预案</span>
-                            ${posQuickChip ? `<span class="ed-pos-chip">${esc(posQuickChip)}</span>` : ""}
-                          </div>
-                          <div class="ed-callout-headline">${esc(cleanActionSummary)}</div>
-                          ${cleanPosStatus && cleanPosStatus.length <= 72 ? `<div class="ed-callout-sub">${esc(cleanPosStatus)}</div>` : ""}
-
-                          ${
-                            paScenarios.length
-                              ? `<div class="ed-scenario-grid">
-                                  ${paScenarios
-                                    .map((sc, idx) =>
-                                      renderClaimCard({
-                                        index: idx + 1,
-                                        kindTag: sc.kindTag,
-                                        claim: sc.claim,
-                                        evidence: sc.evidence,
-                                        tone: "neutral",
-                                      })
-                                    )
-                                    .join("")}
-                                </div>`
-                              : ""
-                          }
-                        </div>`
-                      : ""
-                  }
-
-                  ${
-                    verdictWebSources.length
-                      ? `<div class="ed-sub-eyebrow" style="margin-top:20px;">终审修正联网检索溯源 (${verdictWebSources.length})</div>
-                        ${renderWebSourcesLedgerHtml(verdictWebSources, "R", "修正检索")}`
                       : ""
                   }
                 </div>`
@@ -5450,7 +5498,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
                   </div>
                 </div>
 
-                <h2 class="ed-display-headline" style="font-size:18.5px;">${esc(c.summary || "周中盘中巡检已完成")}</h2>
+                <p class="ed-verdict-summary-text">${esc(c.summary || "周中盘中巡检已完成")}</p>
 
                 ${
                   c.user_note
