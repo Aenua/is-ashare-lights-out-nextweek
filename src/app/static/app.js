@@ -5459,14 +5459,14 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
       `;
     }
 
-    // Consolidated Midweek Check Macro Node (`checks_<verId>`)
+    // Consolidated Midweek Check Macro Node (`checks_<verId>`) — Front-page editorial layout matching 结论
     if (checkGroupByKey.has(nodeKey)) {
       const { anchorVer, checks: groupChecks } = checkGroupByKey.get(nodeKey);
       const orderedChecks = groupChecks
         .map((c, idx) => ({ c, seq: idx + 1 }))
         .reverse();
 
-      const cardsHtml = orderedChecks
+      const recordsHtml = orderedChecks
         .map(({ c, seq }) => {
           const ag = c.action_guide && typeof c.action_guide === "object" ? c.action_guide : null;
           const pb = ag?.position_basis || {};
@@ -5481,75 +5481,85 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
           const mats = Array.isArray(c.materials) ? c.materials : [];
           const sev = String(c.severity || "NORMAL").toUpperCase();
           const sevText = sev === "BLACK_SWAN" ? "重大异动" : sev === "WARNING" ? "偏离预警" : "走势正常";
+          const sevTone = sev === "BLACK_SWAN" ? "bullish" : sev === "WARNING" ? "neutral" : "calm";
           const pctNum = Number(c.pct_since_pred || 0);
           const pctCls = pctNum > 0 ? "up" : pctNum < 0 ? "down" : "";
           const refSup = anchorVer?.support_price ?? p.support_price;
           const refRes = anchorVer?.resistance_price ?? p.resistance_price;
+          const checkTimeStr = String(c.check_time || "").replace("T", " ").slice(5, 16);
+          const curPx = Number(c.current_price);
+          const distStr = (target, label) => {
+            const t = Number(target);
+            if (!Number.isFinite(curPx) || curPx <= 0 || !Number.isFinite(t) || t <= 0) return "";
+            return `${label} ${fmtPct(((t - curPx) / curPx) * 100)}`;
+          };
+          const corridorSub = [distStr(refSup, "距支撑"), distStr(refRes, "距压力")].filter(Boolean).join(" · ") || "参考支撑 / 压力";
 
           return `
             <article class="ed-check-record">
-              <div class="ed-exec-callout tone-${sev === "BLACK_SWAN" ? "bullish" : sev === "WARNING" ? "neutral" : "calm"}">
-                <div class="ed-exec-top">
-                  <div class="ed-exec-eyebrow">
-                    <span class="ed-check-seq">${groupChecks.length > 1 ? `第 ${seq} 次快检` : "盘中快检"}</span>
-                    <span class="ed-mono-pill ${sev !== "NORMAL" ? "is-emphasis" : ""}">${esc(sevText)}</span>
-                    <span class="ed-mono-pill ${c.recommend_revision ? "is-emphasis" : ""}">${c.recommend_revision ? "建议更新推演" : "维持原预案"}</span>
-                  </div>
-                  <div class="ed-exec-telemetry">
-                    <span class="ed-tech-chip">${esc(String(c.check_time || "").replace("T", " ").slice(0, 16))}</span>
-                  </div>
+              <header class="ed-front-head">
+                <div class="ed-front-kicker">
+                  <span class="ed-front-dot tone-${sevTone}" aria-hidden="true"></span>
+                  <span>${groupChecks.length > 1 ? `第 ${seq} 次快检` : "周中快检"}</span>
+                  ${
+                    checkTimeStr
+                      ? `<span class="ed-front-sep" aria-hidden="true"></span><span>${esc(checkTimeStr)}</span>`
+                      : ""
+                  }
+                  <span class="ed-front-sep" aria-hidden="true"></span>
+                  <span>${c.recommend_revision ? "建议更新推演" : "维持原预案"}</span>
                 </div>
-
-                <div class="ed-verdict-summary-text">${formatReadableProseHtml(c.summary || "周中盘中巡检已完成")}</div>
-
+                <h2 class="ed-front-title tone-${sevTone}">${esc(sevText)}</h2>
+                <div class="ed-front-standfirst">${formatReadableProseHtml(c.summary || "周中盘中巡检已完成")}</div>
                 ${
                   c.user_note
-                    ? `<div class="ed-prior-delta"><span class="ed-micro-k">巡检备注</span><span>${esc(c.user_note)}</span></div>`
+                    ? `<p class="ed-front-note">巡检备注：${esc(c.user_note)}</p>`
                     : ""
                 }
+              </header>
 
-                <div class="ed-tri-metrics">
-                  <div class="ed-tri-cell">
-                    <span class="ed-quant-k">快检现价</span>
-                    <span class="ed-quant-v">¥${fmtPrice(c.current_price)}</span>
-                  </div>
-                  <div class="ed-tri-cell">
-                    <span class="ed-quant-k">较推演涨跌</span>
-                    <span class="ed-quant-v ${pctCls}">${fmtPct(c.pct_since_pred)}</span>
-                  </div>
-                  <div class="ed-tri-cell">
-                    <span class="ed-quant-k">参考支撑 / 压力</span>
-                    <span class="ed-quant-v"><span class="down">¥${fmtPrice(refSup)}</span> <small class="ed-slash">/</small> <span class="up">¥${fmtPrice(refRes)}</span></span>
-                  </div>
+              <div class="ed-front-figures">
+                <div class="ed-front-fig">
+                  <span class="ed-front-fig-k">快检现价</span>
+                  <span class="ed-front-fig-v">¥${fmtPrice(c.current_price)}</span>
+                  <span class="ed-front-fig-s">对照 v${anchorVer.version} 推演</span>
+                </div>
+                <div class="ed-front-fig">
+                  <span class="ed-front-fig-k">较推演涨跌</span>
+                  <span class="ed-front-fig-v ${pctCls}">${fmtPct(c.pct_since_pred)}</span>
+                  <span class="ed-front-fig-s">盘中实时偏离</span>
+                </div>
+                <div class="ed-front-fig">
+                  <span class="ed-front-fig-k">支撑 / 压力</span>
+                  <span class="ed-front-fig-v"><span class="down">¥${fmtPrice(refSup)}</span> <i>/</i> <span class="up">¥${fmtPrice(refRes)}</span></span>
+                  <span class="ed-front-fig-s">${esc(corridorSub)}</span>
                 </div>
               </div>
 
               ${
                 evTags.length
-                  ? `<div class="ed-inline-signals">
-                      <span class="ed-micro-k">命中信号</span>
-                      <div class="arg-evidence-refs">${evTags.map((ev) => `<span class="ev-tag">${esc(ev)}</span>`).join("")}</div>
+                  ? `<div class="ed-check-signals">
+                      <span class="ed-check-signals-k">命中信号</span>
+                      <div class="ed-check-signals-list">${evTags.map((ev) => `<span class="ev-tag">${esc(ev)}</span>`).join("")}</div>
                     </div>`
                   : ""
               }
 
               ${
                 ag?.label
-                  ? `<div class="ed-panel" style="margin-top:12px;">
-                      <div class="ed-side-head" style="margin-bottom:8px;">
-                        <div class="ed-side-title">
-                          <span>盘中应对建议 · ${esc(ag.label)}</span>
-                          ${ag.matched_playbook ? `<span class="ed-rating-dir-badge">${esc(ag.matched_playbook)}</span>` : ""}
-                        </div>
-                        <span class="ed-pos-chip">${esc(posMetaStr)}</span>
-                      </div>
-                      <div class="ed-observation-prose">${formatReadableProseHtml(ag.detail || "")}</div>
+                  ? `<section class="ed-mag-section" aria-label="盘中应对建议">
+                      <header class="ed-mag-head">
+                        <h4 class="ed-mag-title">盘中怎么做</h4>
+                        <span class="ed-mag-sub">${esc(posMetaStr)}</span>
+                      </header>
+                      <blockquote class="ed-front-directive">${esc(ag.label)}${ag.matched_playbook ? `<span class="ed-directive-tag">${esc(ag.matched_playbook)}</span>` : ""}</blockquote>
+                      ${ag.detail ? `<div class="ed-check-detail">${formatReadableProseHtml(ag.detail)}</div>` : ""}
                       ${
                         c.recommend_revision && p.id > 0
-                          ? `<div style="margin-top:12px;"><button type="button" class="pill-btn primary sm" onclick="triggerUpdateWeekDebate()">立即更新本周推演（生成新版）</button></div>`
+                          ? `<div class="ed-check-cta"><button type="button" class="pill-btn primary sm" onclick="triggerUpdateWeekDebate()">立即更新本周推演（生成新版）</button></div>`
                           : ""
                       }
-                    </div>`
+                    </section>`
                   : ""
               }
 
@@ -5564,16 +5574,8 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
         .join("");
 
       return `
-        <section class="ed-chapter ed-stage-panel" id="stage-${esc(nodeKey)}">
-          <header class="ed-chapter-head">
-            <div>
-              <h3 class="ed-chapter-title">周中快检 <span class="ed-chapter-count">${groupChecks.length}</span></h3>
-              <div class="ed-chapter-sub">对照 v${anchorVer.version} 推演区间与关键价位进行的盘中实时核验</div>
-            </div>
-          </header>
-          <div class="ed-check-stack">
-            ${cardsHtml}
-          </div>
+        <section class="ed-chapter ed-stage-panel ed-front" id="stage-${esc(nodeKey)}">
+          ${recordsHtml}
         </section>
       `;
     }
