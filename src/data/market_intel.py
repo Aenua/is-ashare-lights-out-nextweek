@@ -1320,6 +1320,8 @@ async def fetch_stock_announcements(code: str, limit: int = 12) -> dict[str, Any
 _ETF_ROBO_MARKERS = (
     "前十大权重股",
     "前十大重仓股",
+    "前十大成份股",
+    "前十大成分股",
     "以上所列股票仅为指数成份股",
     "以上所列股票仅为指数成分股",
     "跟踪指数",

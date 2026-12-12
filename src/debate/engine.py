@@ -295,10 +295,10 @@ def infer_target_week_label(
 
 
 class TokenTracker:
-    def __init__(self) -> None:
+    def __init__(self, search_provider: str = "gemini_search") -> None:
         self.calls: list[dict[str, Any]] = []
         self.search_calls: int = 0
-        self.search_provider: str = "bocha"
+        self.search_provider: str = (search_provider or "gemini_search").strip().lower()
 
     def add(self, stage: str, resp: LLMResponse) -> None:
         thoughts_t = int(getattr(resp, "thoughts_tokens", 0) or 0)

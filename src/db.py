@@ -122,6 +122,8 @@ CREATE TABLE IF NOT EXISTS stock_memories (
     regime_tag TEXT NOT NULL DEFAULT '通用',
     validated_count INTEGER NOT NULL DEFAULT 0,
     contradicted_count INTEGER NOT NULL DEFAULT 0,
+    origin_week TEXT NOT NULL DEFAULT '',
+    validated_weeks_json TEXT NOT NULL DEFAULT '[]',
     expires_at TEXT NOT NULL DEFAULT '',
     status_note TEXT NOT NULL DEFAULT '',
     active INTEGER NOT NULL DEFAULT 1,
@@ -276,12 +278,74 @@ class Database:
                 ("regime_tag", "TEXT NOT NULL DEFAULT '通用'"),
                 ("validated_count", "INTEGER NOT NULL DEFAULT 0"),
                 ("contradicted_count", "INTEGER NOT NULL DEFAULT 0"),
+                ("origin_week", "TEXT NOT NULL DEFAULT ''"),
+                ("validated_weeks_json", "TEXT NOT NULL DEFAULT '[]'"),
                 ("expires_at", "TEXT NOT NULL DEFAULT ''"),
                 ("status_note", "TEXT NOT NULL DEFAULT ''"),
             ]
             for col_name, col_def in mem_additions:
                 if col_name not in mem_cols:
                     conn.execute(f"ALTER TABLE stock_memories ADD COLUMN {col_name} {col_def}")
+
+            # Backfill missing `expires_at` / `origin_week` and repair same-week cross-stock validation inflation
+            from datetime import timedelta
+            import re
+
+            mem_rows = conn.execute(
+                """
+                SELECT m.id, m.source_review_id, m.regime_tag, m.validated_count,
+                       m.origin_week, m.validated_weeks_json, m.expires_at, m.created_at,
+                       wr.week_label AS src_week_label
+                FROM stock_memories m
+                LEFT JOIN weekly_reviews wr ON wr.id = m.source_review_id
+                """
+            ).fetchall()
+            distinct_rv_weeks = {
+                m_wk.group(1)
+                for r_wk in conn.execute("SELECT week_label FROM weekly_reviews").fetchall()
+                for m_wk in [re.search(r"(\d{4}-W\d{2})", str(r_wk["week_label"] or ""))]
+                if m_wk
+            }
+            for mr in mem_rows:
+                new_exp = str(mr["expires_at"] or "").strip()
+                if not new_exp:
+                    created_d_str = str(mr["created_at"] or "")[:10]
+                    ttl_d = 30 if str(mr["regime_tag"] or "") in {"财报窗口期", "事件催化期"} else 60
+                    try:
+                        base_d = datetime.strptime(created_d_str, "%Y-%m-%d").date()
+                    except ValueError:
+                        base_d = datetime.now().date()
+                    new_exp = (base_d + timedelta(days=ttl_d)).isoformat()
+
+                orig_wk = str(mr["origin_week"] or "").strip()
+                if not orig_wk and mr["src_week_label"]:
+                    m_iso = re.search(r"(\d{4}-W\d{2})", str(mr["src_week_label"]))
+                    if m_iso:
+                        orig_wk = m_iso.group(1)
+
+                val_cnt = int(mr["validated_count"] or 0)
+                val_wks_raw = str(mr["validated_weeks_json"] or "[]").strip()
+                # If a memory was born in week W and no reviews from any week != W exist yet,
+                # any non-zero validated_count was purely same-week cross-stock echo -> reset to 0!
+                if orig_wk and val_cnt > 0 and val_wks_raw in {"", "[]"}:
+                    other_weeks = sorted(w for w in distinct_rv_weeks if w != orig_wk)
+                    if not other_weeks:
+                        val_cnt = 0
+                        val_wks_raw = "[]"
+
+                if (
+                    new_exp != str(mr["expires_at"] or "")
+                    or orig_wk != str(mr["origin_week"] or "")
+                    or val_cnt != int(mr["validated_count"] or 0)
+                ):
+                    conn.execute(
+                        """
+                        UPDATE stock_memories
+                        SET expires_at = ?, origin_week = ?, validated_count = ?, validated_weeks_json = ?
+                        WHERE id = ?
+                        """,
+                        (new_exp, orig_wk, val_cnt, val_wks_raw or "[]", int(mr["id"])),
+                    )
 
     def _migrate_watchlist_sort_order(self) -> None:
         """Add persistent sort_order column to existing watchlist tables, preserving current display order."""

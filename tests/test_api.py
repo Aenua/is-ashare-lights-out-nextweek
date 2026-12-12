@@ -776,7 +776,308 @@ def test_direct_main_model_google_search_in_midweek_and_weekly_review(tmp_path: 
     usage_sum = client.get("/api/usage/summary").json()
     assert usage_sum["latest"]["op_type"] == "REVIEW"
     assert usage_sum["latest"]["search"]["calls"] == 1
+    assert usage_sum["latest"]["search"]["provider"] == "gemini_search"
     assert usage_sum["total"]["search"]["calls"] == 2
+
+
+def test_weekly_review_audit_6_fixes(tmp_path, monkeypatch):
+    """Regression suite covering all 6 audit fixes on real review edge cases."""
+    import asyncio
+    import json
+    from datetime import datetime, timedelta, timezone
+    from src.llm.clients import GeminiClient, LLMResponse
+    from src.tracking.review import (
+        collect_intraweek_facts,
+        evaluate_path_execution,
+        resolve_review_after_date,
+        run_weekly_review,
+    )
+
+    # Fix 2: Minor <0.8% intraday support pierce that closes back above support must NOT claim "全程处于 [sup, res] 内"
+    pierce_audit = evaluate_path_execution(
+        {"expected_direction": "SIDEWAYS", "support_price": 7.68, "resistance_price": 8.05},
+        [{"date": "2026-12-10", "open": 7.72, "high": 7.82, "low": 7.64, "close": 7.72}],
+        base_close=7.75,
+    )
+    assert pierce_audit["code"] == "SUPPORT_HELD"
+    assert "微幅刺穿支撑" in pierce_audit["label"]
+    assert "全程处于" not in pierce_audit["summary"]
+
+    # Fix 4: `collect_intraweek_facts` filters stale Oct/Nov items, post-close weekend items, and ETF weight fluff
+    async def _fake_ann_empty(code: str, limit: int = 12):
+        return {"status": "ok", "items": []}
+
+    async def _fake_news_mixed(code: str, name: str = "", limit: int = 12):
+        return {
+            "status": "ok",
+            "items": [
+                {"date": "2026-12-10", "title": "国证军工指数ETF前十大权重股含002414高德红外", "content": "权重股列表汇总"},
+                {"date": "2026-12-10", "title": "高德红外签订重大某型号红外装备采购合同", "content": "合同金额2.6亿元"},
+            ],
+        }
+
+    class _DummyWebSearch:
+        enabled = True
+
+        async def search(self, query: str, count: int = 5, **kwargs):
+            return [
+                {"date": "2026-10-16", "title": "10月旧闻：高德红外三季报前瞻", "snippet": "旧闻不应混入W50", "site": "证券时报"},
+                {"date": "2026-12-12", "title": "周六盘后复盘：本周红外板块回顾", "snippet": "超过周五收盘不应计入周内催化", "site": "东方财富"},
+                {"date": "2026-12-11", "title": "12月11日午后商业航天红外载荷订单催化拉升", "snippet": "周五午后异动真因", "site": "财联社"},
+            ]
+
+    monkeypatch.setattr("src.tracking.review.fetch_stock_announcements", _fake_ann_empty)
+    monkeypatch.setattr("src.tracking.review.fetch_stock_news", _fake_news_mixed)
+    filtered_facts = asyncio.run(
+        collect_intraweek_facts(
+            code="002414",
+            name="高德红外",
+            after_date="2026-12-08",
+            until_date="2026-12-11",
+            search_client=_DummyWebSearch(),
+            run_web_search=True,
+        )
+    )
+    fact_titles = [f["title"] for f in filtered_facts]
+    assert "高德红外签订重大某型号红外装备采购合同" in fact_titles
+    assert "12月11日午后商业航天红外载荷订单催化拉升" in fact_titles
+    assert not any("前十大权重股" in t or "10月旧闻" in t or "周六盘后" in t for t in fact_titles)
+
+    # Fix 1, 3, 5, 6: Friday midday v3 window/path isolation, daily_tape change_pct/turnover_pct enrichment,
+    # and cross-stock same-week vs next-week memory `validated_count` deduplication!
+    client = _make_client(tmp_path)
+    client.post("/api/watchlist", json={"symbol": "002414", "name": "高德红外"})
+    db = client.app.state.db
+    cn_tz = timezone(timedelta(hours=8))
+
+    with db.connect() as conn:
+        # Insert v1 (Tuesday post-close 2026-12-08 21:00, base close 10.75, UP)
+        v1_dp = {
+            "quote": {"name": "高德红外", "price": 10.75, "pre_close": 10.60, "circ_mv_yi": 380.0},
+            "technicals": {"atr14": 0.36, "last_close": 10.75, "as_of_date": "2026-12-08"},
+            "time_ctx": {
+                "iso_week": "2026-W50",
+                "week_label": "2026-W50（周内剩余3日）",
+                "start_date": "2026-12-09",
+                "end_date": "2026-12-11",
+                "latest_close_date": "2026-12-08",
+                "remaining_trading_days": 3,
+                "generated_at": "2026-12-08T21:00:00+08:00",
+            },
+        }
+        cur1 = conn.execute(
+            """
+            INSERT INTO predictions (
+                symbol, week_label, version, parent_id,
+                lights_rating, expected_direction, expected_low_pct, expected_high_pct,
+                confidence, support_price, resistance_price, invalidation_triggers_json,
+                data_packet_json, judge_r2_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "002414", "2026-W50（周内剩余3日）", 1, None,
+                "GREEN", "UP", -1.5, 4.5, 68, 10.45, 11.20, "[]",
+                json.dumps(v1_dp, ensure_ascii=False),
+                json.dumps({"verdict_summary": "周二盘后看多"}, ensure_ascii=False),
+                "2026-12-08T21:00:00+08:00",
+            ),
+        )
+        v1_id = int(cur1.lastrowid)
+
+        # Insert v3 (Friday midday 2026-12-11 12:41:48, live price=10.21, latest_close_date=="2026-12-11" partial bar, DOWN)
+        v3_dp = {
+            "quote": {"name": "高德红外", "price": 10.21, "pre_close": 10.42, "circ_mv_yi": 361.0},
+            "technicals": {"atr14": 0.36, "last_close": 10.21, "as_of_date": "2026-12-11"},
+            "time_ctx": {
+                "iso_week": "2026-W50",
+                "week_label": "2026-W50（周内剩余1日）",
+                "start_date": "2026-12-11",
+                "end_date": "2026-12-11",
+                "latest_close_date": "2026-12-11",
+                "remaining_trading_days": 1,
+                "generated_at": "2026-12-11T12:41:48+08:00",
+            },
+        }
+        cur3 = conn.execute(
+            """
+            INSERT INTO predictions (
+                symbol, week_label, version, parent_id,
+                lights_rating, expected_direction, expected_low_pct, expected_high_pct,
+                confidence, support_price, resistance_price, invalidation_triggers_json,
+                data_packet_json, judge_r2_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "002414", "2026-W50（周内剩余1日）", 3, v1_id,
+                "RED", "DOWN", -3.0, -0.5, 65, 9.95, 10.39, "[]",
+                json.dumps(v3_dp, ensure_ascii=False),
+                json.dumps({"verdict_summary": "周五午间追空"}, ensure_ascii=False),
+                "2026-12-11T12:41:48+08:00",
+            ),
+        )
+        v3_id = int(cur3.lastrowid)
+
+        # Also insert a GLOBAL memory born in THIS SAME week `2026-W50` from another stock's review
+        cur_g = conn.execute(
+            """
+            INSERT INTO stock_memories (
+                symbol, source_review_id, lesson, category, confidence_tier,
+                regime_tag, origin_week, validated_weeks_json, expires_at, status_note, active, created_at
+            ) VALUES (NULL, NULL, '核查项：盘中跌破均线须核对午后买盘承接与换手衰减，止损留足1.2倍ATR缓冲', '风险控制',
+                      'STRUCTURAL', '缩量震荡期', '2026-W50', '[]', '2027-02-09', '', 1, '2026-12-11T16:00:00+08:00')
+            """
+        )
+        global_mem_id = int(cur_g.lastrowid)
+
+    assert resolve_review_after_date({"data_packet": v3_dp, "created_at": "2026-12-11T12:41:48+08:00"}) == "2026-12-10"
+
+    # Raw Tencent-style bars WITHOUT `change_pct` or `turnover_pct`; Friday morning high was 10.45 (>= v3 resistance 10.39)
+    # BEFORE v3 was generated at 12:41 @ 10.21, and Friday afternoon rebounded to close at 10.32 (+1.08% vs 10.21)!
+    async def _fake_tx_kline(sym: str, period: str = "day", count: int = 60, adjust: str = "qfq"):
+        if sym.startswith("sz399"):
+            return {
+                "status": "ok",
+                "bars": [
+                    {"date": "2026-12-08", "open": 10400.0, "high": 10450.0, "low": 10350.0, "close": 10400.0, "volume": 1e7},
+                    {"date": "2026-12-09", "open": 10400.0, "high": 10420.0, "low": 10280.0, "close": 10320.0, "volume": 1e7},
+                    {"date": "2026-12-10", "open": 10320.0, "high": 10350.0, "low": 10250.0, "close": 10280.0, "volume": 1e7},
+                    {"date": "2026-12-11", "open": 10280.0, "high": 10360.0, "low": 10220.0, "close": 10330.0, "volume": 1e7},
+                ],
+            }
+        return {
+            "status": "ok",
+            "bars": [
+                {"date": "2026-12-08", "open": 10.60, "high": 10.80, "low": 10.55, "close": 10.75, "volume": 420000},
+                {"date": "2026-12-09", "open": 10.74, "high": 10.76, "low": 10.40, "close": 10.48, "volume": 510000},
+                {"date": "2026-12-10", "open": 10.46, "high": 10.52, "low": 10.35, "close": 10.42, "volume": 380000},
+                {"date": "2026-12-11", "open": 10.42, "high": 10.45, "low": 10.18, "close": 10.32, "volume": 460000},
+            ],
+        }
+
+    monkeypatch.setattr("src.tracking.review.fetch_tx_kline_async", _fake_tx_kline)
+
+    class _AuditStub(GeminiClient):
+        def __init__(self):
+            super().__init__(api_key="test-key", model="gemini-4-carbon", enable_search=True)
+
+        async def generate(self, **kwargs):
+            body = {
+                "bull_score": 52,
+                "bear_score": 60,
+                "judge_score": 45,
+                "review_markdown": "### 一、实盘与超额 Alpha 对照\n周五午间追空被午后反抽证伪。",
+                "web_verifications": [
+                    {"date": "2026-11-24", "title": "11月旧研报不应写入", "snippet": "跨月旧闻", "site": "研报"},
+                    {"date": "2026-12-11", "title": "12月11日午后军工板块回流带动反抽", "snippet": "午后反弹+1.08%", "site": "财联社"},
+                ],
+                "memory_audits": [
+                    {"id": global_mem_id, "verdict": "VALIDATED", "reason": "午后缩量企稳反抽印证"}
+                ],
+                "lessons": [],
+            }
+            return LLMResponse(
+                text=json.dumps(body, ensure_ascii=False),
+                provider="gemini",
+                model=self.model,
+                prompt_tokens=15000,
+                completion_tokens=2000,
+                total_tokens=17000,
+            )
+
+    rv = asyncio.run(
+        run_weekly_review(
+            db,
+            v3_id,
+            gemini_client=_AuditStub(),
+            now_dt=datetime(2026, 12, 12, 11, 0, tzinfo=cn_tz),
+            skip_fact_fetch=True,
+        )
+    )
+    an = rv["analytics"]
+
+    # 1. Friday midday v3 evaluated against 10.21 -> 10.32 (+1.08%, direction_hit=False!), NOT v1's -4.0%!
+    assert rv["v1_direction_hit"] is False
+    assert rv["direction_hit"] is False
+    per_v = {item["version"]: item for item in an["per_version_eval"]}
+    assert per_v[1]["base_price"] == 10.75
+    assert per_v[1]["window_actual_pct"] == -4.0
+    assert per_v[3]["base_price"] == 10.21
+    assert per_v[3]["window_actual_pct"] == 1.08
+    assert per_v[3]["direction_hit"] is False
+    # Morning pre-prediction 10.45 high & Wednesday 10.76 high must NOT contaminate v3's post-12:41 path audit!
+    assert per_v[3]["path_audit"]["first_touch_resistance_date"] == ""
+
+    # 2. daily_tape has non-null change_pct and turnover_pct on every bar!
+    assert len(an["daily_tape"]) == 3
+    for bar in an["daily_tape"]:
+        assert bar["change_pct"] is not None
+        assert bar["turnover_pct"] is not None and bar["turnover_pct"] > 0
+
+    # 3. Main-model `web_verifications` out-of-window item (`2026-11-24`) was filtered out!
+    wv_titles = [f["title"] for f in an["intraweek_facts"]]
+    assert "12月11日午后军工板块回流带动反抽" in wv_titles
+    assert "11月旧研报不应写入" not in wv_titles
+
+    # 4. Same-week (`2026-W50`) cross-stock VALIDATED audit must NOT inflate `validated_count`!
+    with db.connect() as conn:
+        mem_row = conn.execute("SELECT validated_count, status_note FROM stock_memories WHERE id = ?", (global_mem_id,)).fetchone()
+        assert int(mem_row["validated_count"]) == 0
+        assert "同周跨标的印证" in str(mem_row["status_note"])
+
+    # 5. Next-week (`2026-W51`) validation increments `validated_count` to 1, and re-running `2026-W51` stays at 1!
+    with db.connect() as conn:
+        w51_dp = {
+            **v1_dp,
+            "time_ctx": {
+                "iso_week": "2026-W51",
+                "week_label": "2026-W51",
+                "start_date": "2026-12-14",
+                "end_date": "2026-12-18",
+                "latest_close_date": "2026-12-11",
+                "remaining_trading_days": 5,
+            },
+        }
+        cur_w51 = conn.execute(
+            """
+            INSERT INTO predictions (
+                symbol, week_label, version, parent_id,
+                lights_rating, expected_direction, expected_low_pct, expected_high_pct,
+                confidence, support_price, resistance_price, invalidation_triggers_json,
+                data_packet_json, created_at
+            ) VALUES ('002414', '2026-W51', 1, NULL,
+                      'YELLOW', 'SIDEWAYS', -2.0, 2.0, 60, 10.0, 10.6, '[]', ?, '2026-12-13T20:00:00+08:00')
+            """,
+            (json.dumps(w51_dp, ensure_ascii=False),),
+        )
+        w51_id = int(cur_w51.lastrowid)
+
+    for _ in range(2):
+        asyncio.run(
+            run_weekly_review(
+                db,
+                w51_id,
+                actual_override={
+                    "actual_open": 10.30,
+                    "actual_close": 10.28,
+                    "actual_high": 10.48,
+                    "actual_low": 10.12,
+                    "actual_pct": -0.39,
+                    "trading_days": 5,
+                    "base_close": 10.32,
+                },
+                gemini_client=_AuditStub(),
+                now_dt=datetime(2026, 12, 19, 10, 0, tzinfo=cn_tz),
+                skip_fact_fetch=True,
+            )
+        )
+    with db.connect() as conn:
+        mem_row_w51 = conn.execute(
+            "SELECT validated_count, validated_weeks_json FROM stock_memories WHERE id = ?",
+            (global_mem_id,),
+        ).fetchone()
+        assert int(mem_row_w51["validated_count"]) == 1
+        assert json.loads(mem_row_w51["validated_weeks_json"]) == ["2026-W51"]
+
 
 
 

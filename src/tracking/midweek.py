@@ -324,7 +324,7 @@ async def run_midweek_light_check(
 
     prompt_overrides = parse_prompt_overrides(all_settings)
     search_provider_name = (all_settings.get("search_provider") or "gemini_search").strip().lower()
-    tracker = TokenTracker()
+    tracker = TokenTracker(search_provider=search_provider_name)
     search_client: Any = None
     if deepseek_client is None:
         _, deepseek_client, search_client = build_clients_from_settings(all_settings)
@@ -721,7 +721,8 @@ async def run_midweek_revision(
         else await build_stock_evidence_packet(code, stock_name=name, db=db, use_cache=False)
     )
 
-    tracker = TokenTracker()
+    search_prov_rev = (settings.get("search_provider") or "gemini_search").strip().lower()
+    tracker = TokenTracker(search_provider=search_prov_rev)
     rev_user = (
         f"标的：{name}({code})，周期：{orig['week_label']}\n"
         f"用户触发修正备注：{user_note or '周中动态复评'}\n\n"
