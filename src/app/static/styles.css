@@ -6892,3 +6892,437 @@ html:not(.is-desktop-client) .window-root {
     padding: 5px 6px;
   }
 }
+
+
+/* =====================================================================
+   Report Editorial System v2
+   Principle: one hero card per page (结论 / 快检 / 复盘); every other
+   section sits directly on the canvas, separated by type + hairlines.
+   ===================================================================== */
+
+/* Chapter header: title only, no repeated description */
+#prediction-report-view .ed-chapter-head {
+  align-items: center;
+  border-bottom: none;
+  padding-bottom: 0;
+  margin-bottom: 4px;
+}
+
+#prediction-report-view .ed-chapter-title {
+  font-size: 20px;
+  font-weight: 720;
+  letter-spacing: -0.015em;
+}
+
+#prediction-report-view .ed-chapter-sub {
+  display: none;
+}
+
+#prediction-report-view .toggle-all-btn {
+  border: none;
+  background: none;
+  padding: 4px 0;
+  color: #7f7f8a;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+#prediction-report-view .toggle-all-btn:hover {
+  background: none;
+  color: #f5f5f7;
+}
+
+/* Panels become open editorial sections */
+#prediction-report-view .ed-panel,
+#prediction-report-view .inner-block.ed-panel {
+  background: none;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 0;
+  margin: 32px 0 0;
+}
+
+#prediction-report-view .ed-mag-section {
+  margin-top: 32px;
+}
+
+#prediction-report-view .ed-ledger-card,
+#prediction-report-view .ed-adjudication-strip {
+  padding: 0;
+}
+
+/* Unified section head: title left, meta right, strong hairline below */
+#prediction-report-view .ed-section-label,
+#prediction-report-view .ed-panel > .ed-side-head,
+#prediction-report-view .side-box > .ed-side-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 0 0 2px !important;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 15.5px;
+  font-weight: 700;
+  color: #f5f5f7;
+  letter-spacing: -0.005em;
+}
+
+#prediction-report-view .ed-side-title {
+  font-size: 15.5px;
+  font-weight: 700;
+}
+
+#prediction-report-view .ed-meta-stat {
+  font-size: 12px;
+  font-weight: 500;
+  color: #7f7f8a;
+}
+
+/* Bull / Bear: stacked top-to-bottom, full reading width */
+#prediction-report-view .ed-versus-panel {
+  margin-top: 20px;
+}
+
+#prediction-report-view .versus-grid {
+  grid-template-columns: 1fr;
+  gap: 44px;
+  margin: 0;
+}
+
+#prediction-report-view .side-box {
+  background: none;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+}
+
+#prediction-report-view .side-box.bull .ed-side-title {
+  color: #ff9e9c;
+}
+
+#prediction-report-view .side-box.bear .ed-side-title {
+  color: #82e3af;
+}
+
+/* Thesis = lead paragraph with a single colour rule */
+#prediction-report-view .ed-thesis-banner {
+  margin: 18px 0 8px;
+  padding: 2px 0 2px 16px;
+  background: none;
+  border: none;
+  border-left: 2.5px solid rgba(255, 255, 255, 0.24);
+  border-radius: 0;
+}
+
+#prediction-report-view .ed-thesis-banner.bull {
+  border-left-color: #e55e5c;
+  background: none;
+}
+
+#prediction-report-view .ed-thesis-banner.bear {
+  border-left-color: #36be74;
+  background: none;
+}
+
+#prediction-report-view .ed-thesis-banner .ed-prose-p {
+  font-size: 15.5px;
+  font-weight: 500;
+  line-height: 1.75;
+  color: #f2f2f6;
+  max-width: 72ch;
+}
+
+/* Arguments: numbered editorial entries, no boxes */
+#prediction-report-view .ed-hairline-claims {
+  gap: 0;
+}
+
+#prediction-report-view .arg-card,
+#prediction-report-view .arg-static-row {
+  background: none;
+  border: none;
+  border-radius: 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+#prediction-report-view .arg-card:hover {
+  border-color: rgba(255, 255, 255, 0.07);
+}
+
+#prediction-report-view .arg-static-row {
+  padding: 16px 0;
+}
+
+#prediction-report-view .arg-summary,
+#prediction-report-view .arg-card[open] > .arg-summary {
+  align-items: baseline;
+  gap: 14px;
+  padding: 16px 0 8px;
+}
+
+#prediction-report-view .arg-num,
+#prediction-report-view .arg-num.bull,
+#prediction-report-view .arg-num.bear,
+#prediction-report-view .arg-num.judge {
+  min-width: 22px;
+  height: auto;
+  padding: 0;
+  background: none;
+  justify-content: flex-start;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+#prediction-report-view .arg-num {
+  color: #6e6e79;
+}
+
+#prediction-report-view .arg-num.bull {
+  color: #e8807e;
+}
+
+#prediction-report-view .arg-num.bear {
+  color: #5fcf95;
+}
+
+#prediction-report-view .arg-num.judge {
+  color: #e5b866;
+}
+
+#prediction-report-view .arg-claim {
+  font-size: 15px;
+  font-weight: 680;
+  line-height: 1.5;
+  color: #f5f5f7;
+}
+
+#prediction-report-view .arg-kind-tag {
+  background: none;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 4px;
+  padding: 0 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #8a8a95;
+}
+
+#prediction-report-view .arg-conf {
+  font-size: 12px;
+  color: #6e6e79;
+}
+
+#prediction-report-view .arg-chevron-svg {
+  opacity: 0;
+  transition: opacity 0.14s ease, transform 0.18s ease;
+}
+
+#prediction-report-view .arg-summary:hover .arg-chevron-svg {
+  opacity: 1;
+}
+
+#prediction-report-view .arg-evidence {
+  border-top: none;
+  padding: 0 0 18px 36px;
+  gap: 10px;
+}
+
+#prediction-report-view .arg-evidence-text,
+#prediction-report-view .ed-dispute-grid {
+  max-width: 76ch;
+}
+
+#prediction-report-view .arg-evidence-text .ed-prose-p {
+  font-size: 14.2px;
+  line-height: 1.8;
+  color: #d9d9e1;
+}
+
+#prediction-report-view .arg-evidence-refs .ev-tag {
+  background: none;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  padding: 1px 7px;
+  font-size: 11px;
+}
+
+/* Footnotes: weak link, search highlights, concessions */
+#prediction-report-view .arg-sub-details {
+  margin-top: 16px;
+  padding: 0;
+  background: none;
+  border: none;
+  border-radius: 0;
+}
+
+#prediction-report-view .arg-sub-details > summary {
+  justify-content: flex-start;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #8a8a95;
+}
+
+#prediction-report-view .ed-sub-drawer {
+  margin-top: 0;
+  padding: 10px 0 0;
+  border-top: none;
+}
+
+#prediction-report-view .ed-footnote-row {
+  font-size: 13.2px;
+  line-height: 1.7;
+  color: #b9b9c3;
+  max-width: 80ch;
+}
+
+/* Judge R1: observation, audit, disputes, questions */
+#prediction-report-view .ed-observation-prose {
+  margin-top: 14px;
+  max-width: 76ch;
+}
+
+#prediction-report-view .ed-audit-strip {
+  margin-top: 16px;
+  padding: 2px 0 2px 12px;
+  background: none;
+  border: none;
+  border-left: 2px solid rgba(255, 255, 255, 0.16);
+  border-radius: 0;
+  color: #b9b9c3;
+}
+
+#prediction-report-view .ed-dispute-grid {
+  gap: 10px;
+}
+
+#prediction-report-view .ed-dispute-row {
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 14px;
+}
+
+#prediction-report-view .ed-dispute-k {
+  padding-top: 3px;
+  font-size: 12px;
+}
+
+#prediction-report-view .two-col {
+  grid-template-columns: 1fr;
+  gap: 24px;
+  margin-top: 16px;
+}
+
+#prediction-report-view .ed-q-box {
+  background: none;
+  border: none;
+  border-left: 2.5px solid rgba(255, 255, 255, 0.2);
+  border-radius: 0;
+  padding: 0 0 0 16px;
+}
+
+#prediction-report-view .ed-q-box.bull {
+  border-left-color: #e55e5c;
+}
+
+#prediction-report-view .ed-q-box.bear {
+  border-left-color: #36be74;
+}
+
+#prediction-report-view .ed-q-head .ed-dot {
+  display: none;
+}
+
+#prediction-report-view .ed-q-item {
+  font-size: 14px;
+  line-height: 1.75;
+  color: #d9d9e1;
+  max-width: 76ch;
+}
+
+/* Evidence ledger: open table rhythm */
+#prediction-report-view .ed-ledger-box {
+  border-top: none;
+}
+
+#prediction-report-view .ed-ledger-row {
+  grid-template-columns: 52px 128px minmax(0, 1fr);
+  padding: 12px 0;
+  border-radius: 0;
+}
+
+#prediction-report-view .ed-ledger-row:hover {
+  background: rgba(255, 255, 255, 0.02);
+}
+
+#prediction-report-view .ed-ledger-id {
+  background: none;
+  padding: 0;
+  font-size: 11.5px;
+  color: #9a9aa6;
+}
+
+#prediction-report-view .ed-ledger-txt {
+  font-size: 13.8px;
+  color: #d9d9e1;
+  max-width: 80ch;
+}
+
+#prediction-report-view .ed-filter-bar {
+  margin: 18px 0 4px;
+}
+
+#prediction-report-view .ed-filter-pill {
+  background: none;
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+#prediction-report-view .ed-filter-pill.active {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: transparent;
+  color: #ffffff;
+}
+
+#prediction-report-view .ed-feed-health-bar {
+  margin-top: 24px;
+  padding: 0;
+  background: none;
+  border: none;
+}
+
+/* Stage footer: quiet text navigation */
+#prediction-report-view .ed-stage-nav {
+  margin-top: 40px;
+}
+
+#prediction-report-view .ed-stage-step-btn {
+  background: none;
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+@media (max-width: 820px) {
+  #prediction-report-view .ed-chapter-title {
+    font-size: 18px;
+  }
+
+  #prediction-report-view .ed-ledger-row {
+    grid-template-columns: 48px minmax(0, 1fr);
+  }
+
+  #prediction-report-view .ed-dispute-row {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+
+  #prediction-report-view .arg-evidence {
+    padding-left: 0;
+  }
+}
+
+#prediction-report-view .ed-chapter-count {
+  margin-left: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #6e6e79;
+  font-variant-numeric: tabular-nums;
+}

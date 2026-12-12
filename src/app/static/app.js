@@ -5280,7 +5280,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
         <section class="ed-chapter ed-stage-panel" id="stage-run-logs">
           <header class="ed-chapter-head">
             <div>
-              <h3 class="ed-chapter-title">推演运行日志 (${runLogs.length})</h3>
+              <h3 class="ed-chapter-title">运行日志 <span class="ed-chapter-count">${runLogs.length}</span></h3>
               <div class="ed-chapter-sub">记录本次多智能体推演各阶段耗时与接口进度</div>
             </div>
             <button type="button" class="toggle-all-btn" onclick="toggleReportRunLogsView()">← 返回报告</button>
@@ -5330,7 +5330,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
           ${reportDataWarnHtml}
           <header class="ed-chapter-head">
             <div>
-              <h3 class="ed-chapter-title">一手信息采集与前置检索 (${totalGatherCount})</h3>
+              <h3 class="ed-chapter-title">信息采集 <span class="ed-chapter-count">${totalGatherCount}</span></h3>
               <div class="ed-chapter-sub">所有量化行情、财报筹码、公告资讯及前置联网材料原件，支持按维度筛选核查</div>
             </div>
             ${
@@ -5423,7 +5423,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
         <section class="ed-chapter ed-stage-panel" id="stage-r1-thesis">
           <header class="ed-chapter-head">
             <div>
-              <h3 class="ed-chapter-title">多空首轮独立立论</h3>
+              <h3 class="ed-chapter-title">多空立论</h3>
               <div class="ed-chapter-sub">多空双方基于同一份一手证据卷宗独立构建核心逻辑，悬停或点击文内标号可溯源原件</div>
             </div>
             <button type="button" class="toggle-all-btn" data-toggle-scope="#stage-r1-thesis">收起全部</button>
@@ -5448,7 +5448,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
         <section class="ed-chapter ed-stage-panel" id="stage-judge-r1">
           <header class="ed-chapter-head">
             <div>
-              <h3 class="ed-chapter-title">裁判一审 · 争议核验与定向追证</h3>
+              <h3 class="ed-chapter-title">裁判一审</h3>
               <div class="ed-chapter-sub">审计首轮多空证据真实性，针对核心分歧发起联网追证，并向双方下达二轮必答题</div>
             </div>
             ${
@@ -5554,7 +5554,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
         <section class="ed-chapter ed-stage-panel" id="stage-r2-rebuttal">
           <header class="ed-chapter-head">
             <div>
-              <h3 class="ed-chapter-title">多空二轮交叉辩论与答质证</h3>
+              <h3 class="ed-chapter-title">多空辩论</h3>
               <div class="ed-chapter-sub">双方结合一审追证新事实正面反驳对方漏洞，并逐条回答裁判质证</div>
             </div>
             ${
@@ -5608,7 +5608,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
         <section class="ed-chapter ed-stage-panel" id="stage-judge-r2">
           <header class="ed-chapter-head">
             <div>
-              <h3 class="ed-chapter-title">裁判终审 · 采信逻辑与裁定依据</h3>
+              <h3 class="ed-chapter-title">裁判终审</h3>
               <div class="ed-chapter-sub">二轮交锋后的证据采信权重、分项推理过程与本周关键验证窗口</div>
             </div>
             ${
@@ -5934,7 +5934,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
         <section class="ed-chapter ed-stage-panel" id="stage-${esc(nodeKey)}">
           <header class="ed-chapter-head">
             <div>
-              <h3 class="ed-chapter-title">周中快检记录 (${groupChecks.length} 次)</h3>
+              <h3 class="ed-chapter-title">周中快检 <span class="ed-chapter-count">${groupChecks.length}</span></h3>
               <div class="ed-chapter-sub">对照 v${anchorVer.version} 推演区间与关键价位进行的盘中实时核验</div>
             </div>
           </header>
