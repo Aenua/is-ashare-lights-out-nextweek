@@ -5054,17 +5054,11 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
       ];
   const SUB_NODE_KEYS = new Set(SUB_REASONING_STEPS.map((s) => s.key));
 
-  const ICON_DEDUCE_NODE = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5L14.3 9.7L20.5 12L14.3 14.3L12 20.5L9.7 14.3L3.5 12L9.7 9.7Z"/></svg>`;
-  const ICON_CHECK_NODE = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M12 12L16.8 7.2"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/></svg>`;
-  const ICON_REVIEW_DONE = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="4.5" width="15" height="15" rx="4.2"/><path d="M8.8 12.2L11.1 14.5L15.5 9.8"/></svg>`;
-  const ICON_REVIEW_PEND = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="4.5" width="15" height="15" rx="4.2"/><line x1="8.8" y1="10.2" x2="15.2" y2="10.2"/><line x1="8.8" y1="13.8" x2="12.8" y2="13.8"/></svg>`;
-
-  const hasMultipleVersions = versionsAsc.length > 1;
   const macroPieces = [];
   if (isZeroTokenPreview) {
     macroPieces.push(`
       <button type="button" class="ed-macro-node active" data-macro-current="1" title="一手数据采集预览（0 Token）">
-        <span class="ed-step-circle">${ICON_DEDUCE_NODE}</span>
+        <span class="ed-dual-orb" aria-hidden="true"></span>
         <span class="ed-step-txt">预览</span>
       </button>
     `);
@@ -5076,7 +5070,6 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
       const isCurrentVer = Number(v.id) === Number(p.id);
       const vTone = ratingClass(v.lights_rating);
       const dtShort = String(v.created_at || "").replace("T", " ").slice(5, 16);
-      const verLabelHtml = hasMultipleVersions ? `推演<em>v${v.version}</em>` : "推演";
       if (isCurrentVer) {
         macroPieces.push(`
           <button
@@ -5084,10 +5077,10 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
             class="ed-macro-node kind-deduce tone-${vTone}"
             data-macro-current="1"
             data-ver-id="${v.id}"
-            title="v${v.version} 推演 · ${esc(v.lights_rating || "--")} (${esc(dtShort)})"
+            title="推演 · ${esc(v.lights_rating || "--")} (${esc(dtShort)})"
           >
-            <span class="ed-step-circle">${ICON_DEDUCE_NODE}</span>
-            <span class="ed-step-txt">${verLabelHtml}</span>
+            <span class="ed-dual-orb" aria-hidden="true"></span>
+            <span class="ed-step-txt">推演</span>
           </button>
         `);
       } else {
@@ -5097,10 +5090,10 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
             class="ed-macro-node kind-deduce tone-${vTone}"
             data-ver-id="${v.id}"
             onclick="openPredictionReport(${v.id}, 'verdict_only')"
-            title="切换至 v${v.version} 推演 · ${esc(v.lights_rating || "--")} (${esc(dtShort)})"
+            title="切换至此版推演 · ${esc(v.lights_rating || "--")} (${esc(dtShort)})"
           >
-            <span class="ed-step-circle">${ICON_DEDUCE_NODE}</span>
-            <span class="ed-step-txt">${verLabelHtml}</span>
+            <span class="ed-dual-orb" aria-hidden="true"></span>
+            <span class="ed-step-txt">推演</span>
           </button>
         `);
       }
@@ -5109,17 +5102,16 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
       if (vChecks.length > 0) {
         const gKey = `checks_${v.id}`;
         const hasWarn = vChecks.some((c) => c.recommend_revision || String(c.severity || "").toUpperCase() !== "NORMAL");
-        const checkLabelHtml = vChecks.length > 1 ? `快检<em>·${vChecks.length}</em>` : "快检";
         macroPieces.push(`<span class="ed-macro-conn" aria-hidden="true"></span>`);
         macroPieces.push(`
           <button
             type="button"
             class="ed-macro-node kind-check ${hasWarn ? "has-alert" : ""}"
             data-macro-node="${gKey}"
-            title="v${v.version} 推演后的周中快检（共 ${vChecks.length} 次）"
+            title="周中快检（共 ${vChecks.length} 次）"
           >
-            <span class="ed-step-circle">${ICON_CHECK_NODE}</span>
-            <span class="ed-step-txt">${checkLabelHtml}</span>
+            <span class="ed-dual-orb" aria-hidden="true"></span>
+            <span class="ed-step-txt">快检</span>
           </button>
         `);
       }
@@ -5134,7 +5126,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
         data-macro-node="review"
         title="${revDone ? `周末复盘 · 实盘 ${fmtPct(rev.actual_pct)}` : "待执行周末复盘"}"
       >
-        <span class="ed-step-circle">${revDone ? ICON_REVIEW_DONE : ICON_REVIEW_PEND}</span>
+        <span class="ed-dual-orb" aria-hidden="true"></span>
         <span class="ed-step-txt">复盘</span>
       </button>
     `);
@@ -5995,7 +5987,6 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
         ${macroPieces.join("")}
       </div>
       <div class="ed-subnode-bar" id="ed-subnode-bar">
-        <span class="ed-subbar-prefix">v${p.version || 1} 推演</span>
         <div class="ed-subnode-track">
           ${subBarHtml}
         </div>
