@@ -5141,16 +5141,15 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
   if (isZeroTokenPreview) {
     macroPieces.push(`
       <button type="button" class="ed-macro-node active" data-macro-current="1" title="一手数据采集预览（0 Token）">
-        <span class="ed-dual-orb" aria-hidden="true"></span>
-        <span class="ed-step-txt">预览</span>
+        <span class="ed-macro-top">
+          <span class="ed-node-dot" aria-hidden="true"></span>
+          <span class="ed-step-txt">预览</span>
+        </span>
         <span class="ed-step-date">0 Token</span>
       </button>
     `);
   } else {
-    versionsAsc.forEach((v, idx) => {
-      if (idx > 0) {
-        macroPieces.push(`<span class="ed-macro-conn" aria-hidden="true"></span>`);
-      }
+    versionsAsc.forEach((v) => {
       const isCurrentVer = Number(v.id) === Number(p.id);
       const vTone = ratingClass(v.lights_rating);
       const dtShort = String(v.created_at || "").replace("T", " ").slice(5, 16);
@@ -5164,8 +5163,10 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
             data-ver-id="${v.id}"
             title="推演 · ${esc(v.lights_rating || "--")} (${esc(dtShort)})"
           >
-            <span class="ed-dual-orb" aria-hidden="true"></span>
-            <span class="ed-step-txt">推演</span>
+            <span class="ed-macro-top">
+              <span class="ed-node-dot" aria-hidden="true"></span>
+              <span class="ed-step-txt">推演</span>
+            </span>
             <span class="ed-step-date">${esc(vDate || "--")}</span>
           </button>
         `);
@@ -5178,8 +5179,10 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
             onclick="openPredictionReport(${v.id}, 'verdict_only')"
             title="切换至此版推演 · ${esc(v.lights_rating || "--")} (${esc(dtShort)})"
           >
-            <span class="ed-dual-orb" aria-hidden="true"></span>
-            <span class="ed-step-txt">推演</span>
+            <span class="ed-macro-top">
+              <span class="ed-node-dot" aria-hidden="true"></span>
+              <span class="ed-step-txt">推演</span>
+            </span>
             <span class="ed-step-date">${esc(vDate || "--")}</span>
           </button>
         `);
@@ -5191,7 +5194,6 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
         const hasWarn = vChecks.some((c) => c.recommend_revision || String(c.severity || "").toUpperCase() !== "NORMAL");
         const lastCheckDate = mdShort(vChecks[vChecks.length - 1]?.check_time);
         const checkDateHint = vChecks.length > 1 ? `${lastCheckDate} · ${vChecks.length}次` : lastCheckDate;
-        macroPieces.push(`<span class="ed-macro-conn" aria-hidden="true"></span>`);
         macroPieces.push(`
           <button
             type="button"
@@ -5199,8 +5201,10 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
             data-macro-node="${gKey}"
             title="周中快检（共 ${vChecks.length} 次）"
           >
-            <span class="ed-dual-orb" aria-hidden="true"></span>
-            <span class="ed-step-txt">快检</span>
+            <span class="ed-macro-top">
+              <span class="ed-node-dot" aria-hidden="true"></span>
+              <span class="ed-step-txt">快检</span>
+            </span>
             <span class="ed-step-date">${esc(checkDateHint || "--")}</span>
           </button>
         `);
@@ -5208,7 +5212,6 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
     });
 
     const revDone = Boolean(rev);
-    macroPieces.push(`<span class="ed-macro-conn is-future" aria-hidden="true"></span>`);
     macroPieces.push(`
       <button
         type="button"
@@ -5216,16 +5219,18 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
         data-macro-node="review"
         title="${revDone ? `周末复盘 · 实盘 ${fmtPct(rev.actual_pct)}` : "待执行周末复盘"}"
       >
-        <span class="ed-dual-orb" aria-hidden="true"></span>
-        <span class="ed-step-txt">复盘</span>
+        <span class="ed-macro-top">
+          <span class="ed-node-dot" aria-hidden="true"></span>
+          <span class="ed-step-txt">复盘</span>
+        </span>
         <span class="ed-step-date">${revDone ? esc(mdShort(rev.created_at) || "已完成") : "待执行"}</span>
       </button>
     `);
   }
 
   const subBarHtml = SUB_REASONING_STEPS.map(
-    (st, idx) => `
-      <button type="button" class="ed-subnode-btn" style="--sub-i:${idx}" data-subnode="${st.key}" title="${esc(st.fullLabel)}">
+    (st) => `
+      <button type="button" class="ed-subnode-btn" data-subnode="${st.key}" title="${esc(st.fullLabel)}">
         <span class="ed-subnode-label">${esc(st.label)}</span>
       </button>`
   ).join("");
@@ -6107,22 +6112,10 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
 
   bodyEl.innerHTML = `
     <div class="ed-nav-hierarchy" id="ed-nav-hierarchy" role="navigation" aria-label="推演全周期与环节导航">
-      <div class="ed-macro-rail" id="ed-macro-rail">
-        <span class="ed-rail-lens" id="ed-rail-lens" aria-hidden="true"></span>
-        ${macroPieces.join("")}
-      </div>
+      <div class="ed-macro-rail" id="ed-macro-rail">${macroPieces.join("")}</div>
       ${
         !isZeroTokenPreview
-          ? `<div class="ed-subbranch-shell is-collapsed" id="ed-subbranch-shell">
-              <div class="ed-subbranch-clip">
-                <div class="ed-subbranch-tray no-anim" id="ed-subnode-bar">
-                  <div class="ed-subnode-track" id="ed-subnode-track">
-                    ${subBarHtml}
-                    <span class="ed-sub-ink" id="ed-sub-ink" aria-hidden="true"></span>
-                  </div>
-                </div>
-              </div>
-            </div>`
+          ? `<div class="ed-subnode-row" id="ed-subnode-bar" hidden>${subBarHtml}</div>`
           : ""
       }
     </div>
@@ -6135,128 +6128,28 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
     canvas._edScrollSpy = null;
   }
 
-  const navHierarchyEl = bodyEl.querySelector("#ed-nav-hierarchy");
   const macroRailEl = bodyEl.querySelector("#ed-macro-rail");
-  const subShellEl = bodyEl.querySelector("#ed-subbranch-shell");
   const subBarEl = bodyEl.querySelector("#ed-subnode-bar");
   const stageEl = bodyEl.querySelector("#ed-node-stage");
-  const lensEl = bodyEl.querySelector("#ed-rail-lens");
-  const subTrackEl = bodyEl.querySelector("#ed-subnode-track");
-  const subInkEl = bodyEl.querySelector("#ed-sub-ink");
 
-  const sameWeekTransition = Boolean(
-    prevBranchCtx && prevBranchCtx.isoWeek && prevBranchCtx.isoWeek === (p.iso_week || p.week_label || "")
-  );
-  if (sameWeekTransition && macroRailEl && typeof prevBranchCtx.macroScrollLeft === "number") {
+  if (
+    prevBranchCtx &&
+    prevBranchCtx.isoWeek &&
+    prevBranchCtx.isoWeek === (p.iso_week || p.week_label || "") &&
+    macroRailEl &&
+    typeof prevBranchCtx.macroScrollLeft === "number"
+  ) {
     macroRailEl.scrollLeft = prevBranchCtx.macroScrollLeft;
   }
 
-  // Apply style changes without transition (for initial placement), then re-enable motion
-  const withNoAnim = (el, instant, fn) => {
-    if (!el) return;
-    if (instant) el.classList.add("no-anim");
-    fn();
-    if (instant) {
-      void el.offsetWidth;
-      requestAnimationFrame(() => el.classList.remove("no-anim"));
-    }
-  };
-
-  // Level-1 lens: a single halo ring that glides to whichever node is active
-  const placeLens = (x, y, instant) => {
-    withNoAnim(lensEl, instant, () => {
-      lensEl.style.transform = `translate3d(${x}px, ${y}px, 0)`;
-      lensEl.classList.add("is-on");
-    });
-    state._lastLensGeometry = { x, y };
-  };
-  const moveLens = (instant = false) => {
-    if (!lensEl || !macroRailEl) return;
-    const target = macroRailEl.querySelector(".ed-macro-node.active");
-    if (!target) {
-      lensEl.classList.remove("is-on");
-      return;
-    }
-    const orb = target.querySelector(".ed-dual-orb");
-    const x = target.offsetLeft + (orb ? orb.offsetLeft + orb.offsetWidth / 2 : target.offsetWidth / 2);
-    const y = target.offsetTop + (orb ? orb.offsetTop + orb.offsetHeight / 2 : 10);
-    placeLens(x, y, instant);
-  };
-
-  // Level-2 ink: one underline that slides between sub-steps
-  const moveInk = (instant = false) => {
-    if (!subInkEl || !subTrackEl) return;
-    const btn = subTrackEl.querySelector(".ed-subnode-btn.active");
-    if (!btn) {
-      subInkEl.classList.remove("is-on");
-      return;
-    }
-    withNoAnim(subInkEl, instant, () => {
-      subInkEl.style.width = `${btn.offsetWidth}px`;
-      subInkEl.style.transform = `translate3d(${btn.offsetLeft}px, 0, 0)`;
-      subInkEl.classList.add("is-on");
-    });
-  };
-
-  // Branch geometry: stem drops from the active 推演 node, child row starts right beneath it
-  const applyBranchVars = (geo) => {
-    subBarEl.style.setProperty("--caret-x", `${geo.caretX}px`);
-    subBarEl.style.setProperty("--track-shift", `${geo.trackShift}px`);
-    subBarEl.style.setProperty("--track-w", `${geo.trackW}px`);
-  };
-  const syncSubBranchAnchor = (instant = false) => {
-    if (!navHierarchyEl || !macroRailEl || !subBarEl || !subTrackEl) return;
-    const target = macroRailEl.querySelector("[data-macro-current]");
-    if (!target) return;
-    const orb = target.querySelector(".ed-dual-orb") || target;
-    const trayRect = subBarEl.getBoundingClientRect();
-    const orbRect = orb.getBoundingClientRect();
-    const trayW = subBarEl.clientWidth;
-    if (!trayW) return;
-    const caretX = Math.round(orbRect.left + orbRect.width / 2 - trayRect.left);
-    const trackW = subTrackEl.scrollWidth;
-    const isNarrow = window.matchMedia("(max-width: 820px)").matches;
-    const trackShift = isNarrow ? 0 : Math.max(0, Math.min(trayW - trackW, caretX - 14));
-    const geo = { caretX, trackShift, trackW: Math.min(trackW, trayW) };
-    withNoAnim(subBarEl, instant, () => applyBranchVars(geo));
-    state._lastSubBranchGeometry = geo;
-  };
-
-  let cascadeTimer = null;
-  const playSubBranchCascade = () => {
-    if (!subBarEl) return;
-    subBarEl.classList.remove("is-cascading");
-    void subBarEl.offsetWidth;
-    subBarEl.classList.add("is-cascading");
-    if (cascadeTimer) clearTimeout(cascadeTimer);
-    cascadeTimer = setTimeout(() => {
-      subBarEl.classList.remove("is-cascading");
-    }, 520);
-  };
-
-  if (macroRailEl) {
-    macroRailEl.addEventListener("scroll", () => syncSubBranchAnchor(true), { passive: true });
-  }
-  window._reportNavResync = () => {
-    syncSubBranchAnchor(true);
-    moveInk(true);
-    moveLens(true);
-  };
-  if (!window._reportNavResizeBound) {
-    window._reportNavResizeBound = true;
-    window.addEventListener("resize", () => {
-      if (window._reportNavResync) window._reportNavResync();
-    });
-  }
-
   let lastCenteredMacroEl = null;
-  const centerActiveMacroInRail = (forceInstant = false) => {
+  const centerActiveMacroInRail = () => {
     if (!macroRailEl || macroRailEl.scrollWidth <= macroRailEl.clientWidth + 4) return;
     const activeBtn = macroRailEl.querySelector(".ed-macro-node.active");
     if (!activeBtn || activeBtn === lastCenteredMacroEl) return;
     lastCenteredMacroEl = activeBtn;
     const targetLeft = activeBtn.offsetLeft - (macroRailEl.clientWidth - activeBtn.offsetWidth) / 2;
-    macroRailEl.scrollTo({ left: Math.max(0, targetLeft), behavior: forceInstant ? "auto" : "smooth" });
+    macroRailEl.scrollLeft = Math.max(0, targetLeft);
   };
 
   const bindGatherFiltersIn = (scopeRoot) => {
@@ -6316,11 +6209,8 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
     logsBtn.setAttribute("data-tip", isLogs ? "返回报告节点" : "运行日志");
   };
 
-  let subBranchOpen = false;
-
-  const activateNode = (nextKey, resetScrollTop = false, isInitialMount = false) => {
+  const activateNode = (nextKey, resetScrollTop = false) => {
     const didChange = state.reportActiveNode !== nextKey || !activeStageSlotEl;
-    const prevWasSubNode = subBranchOpen;
     state.reportActiveNode = nextKey;
     if (nextKey !== "__logs__") {
       state.reportPrevNode = nextKey;
@@ -6340,73 +6230,17 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
       });
     }
 
-    if (subBarEl && subShellEl && !isZeroTokenPreview) {
+    if (subBarEl && !isZeroTokenPreview) {
+      subBarEl.hidden = !isSubNode;
       subBarEl.querySelectorAll(".ed-subnode-btn").forEach((btn) => {
         btn.classList.toggle("active", btn.dataset.subnode === nextKey);
       });
-
-      const openShell = () => {
-        subShellEl.classList.remove("is-collapsed");
-        if (navHierarchyEl) navHierarchyEl.classList.add("sub-open");
-      };
-
-      if (isInitialMount) {
-        if (isSubNode) {
-          const prevGeo = sameWeekTransition && prevBranchCtx.wasOpen ? prevBranchCtx.geometry : null;
-          if (prevGeo && prevGeo.trackW != null) {
-            // Same week, another 推演 version: keep the shelf open and glide the branch across
-            openShell();
-            withNoAnim(subBarEl, true, () => applyBranchVars(prevGeo));
-            requestAnimationFrame(() => {
-              syncSubBranchAnchor(false);
-              moveInk(true);
-              playSubBranchCascade();
-            });
-          } else {
-            requestAnimationFrame(() => {
-              syncSubBranchAnchor(true);
-              moveInk(true);
-              requestAnimationFrame(() => {
-                openShell();
-                playSubBranchCascade();
-              });
-            });
-          }
-          subBranchOpen = true;
-        } else {
-          subShellEl.classList.add("is-collapsed");
-          if (navHierarchyEl) navHierarchyEl.classList.remove("sub-open");
-          subBranchOpen = false;
-        }
-      } else if (isSubNode && !prevWasSubNode) {
-        syncSubBranchAnchor(true);
-        moveInk(true);
-        requestAnimationFrame(() => {
-          openShell();
-          playSubBranchCascade();
-        });
-        subBranchOpen = true;
-      } else if (!isSubNode && prevWasSubNode) {
-        subShellEl.classList.add("is-collapsed");
-        if (navHierarchyEl) navHierarchyEl.classList.remove("sub-open");
-        subBranchOpen = false;
-      } else if (isSubNode) {
-        moveInk(false);
-      }
-    }
-
-    if (isInitialMount && sameWeekTransition && prevBranchCtx.lens) {
-      placeLens(prevBranchCtx.lens.x, prevBranchCtx.lens.y, true);
-      requestAnimationFrame(() => moveLens(false));
-    } else {
-      requestAnimationFrame(() => moveLens(isInitialMount));
     }
 
     if (stageEl && didChange) {
-      const nextSlot = getOrMountStageSlot(nextKey, resetScrollTop);
+      const nextSlot = getOrMountStageSlot(nextKey, false);
       if (activeStageSlotEl && activeStageSlotEl !== nextSlot) {
         activeStageSlotEl.hidden = true;
-        activeStageSlotEl.classList.remove("is-entering");
       }
       nextSlot.hidden = false;
       activeStageSlotEl = nextSlot;
@@ -6420,7 +6254,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
     if (resetScrollTop && canvas && canvas.scrollTop > 0) {
       canvas.scrollTop = 0;
     }
-    requestAnimationFrame(() => centerActiveMacroInRail(!resetScrollTop && !sameWeekTransition));
+    centerActiveMacroInRail();
   };
 
   window._switchActiveReportNode = activateNode;
@@ -6432,9 +6266,6 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
       if (btn.hasAttribute("data-macro-current")) {
         if (!SUB_NODE_KEYS.has(state.reportActiveNode)) {
           activateNode(lastSubNodeKey || "verdict", true);
-        } else {
-          // Clicking the already-active 推演 node replays a gentle cascade pulse to affirm L1->L2 linkage
-          playSubBranchCascade();
         }
         return;
       }
@@ -6530,12 +6361,12 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
   reportView.style.display = "block";
   if (wasReportHidden) notifyMobileReportOpened();
 
-  activateNode(initialNodeKey, false, true);
+  activateNode(initialNodeKey, false);
 
   if (canvas) {
     canvas.scrollTop = 0;
   }
-  requestAnimationFrame(() => centerActiveMacroInRail(!sameWeekTransition));
+  centerActiveMacroInRail();
 
   // Background idle pre-warm: pre-build remaining stage DOM slots & prefetch sibling week versions
   // so any subsequent node/version click switches instantaneously (<1ms)
@@ -6608,17 +6439,12 @@ window.openPredictionReport = async function (predId, initialTab = "verdict") {
     state.viewingLiveDebate = null;
     const numId = Number(predId);
 
-    // Capture current Level-1 -> Level-2 branch geometry before switching versions in the same week
     let prevBranchCtx = null;
     const reportView = document.getElementById("prediction-report-view");
     if (reportView && reportView.style.display !== "none" && state.currentPrediction) {
-      const curShell = document.getElementById("ed-subbranch-shell");
       const curRail = document.getElementById("ed-macro-rail");
       prevBranchCtx = {
         isoWeek: state.currentPrediction.iso_week || state.currentPrediction.week_label || "",
-        wasOpen: Boolean(curShell && !curShell.classList.contains("is-collapsed")),
-        geometry: state._lastSubBranchGeometry || null,
-        lens: state._lastLensGeometry || null,
         macroScrollLeft: curRail ? curRail.scrollLeft : 0,
       };
     }
@@ -6637,20 +6463,12 @@ window.openPredictionReport = async function (predId, initialTab = "verdict") {
       renderPredictionReportPage(cached, initialTab, prevBranchCtx);
       return;
     }
-    // Immediate visual highlight on clicked version circle before network round-trip finishes
+    // Immediate visual highlight on clicked version before network round-trip finishes
     const rail = document.getElementById("ed-macro-rail");
     if (rail) {
       const targetBtn = rail.querySelector(`[data-ver-id="${numId}"]`);
       if (targetBtn) {
         rail.querySelectorAll(".ed-macro-node").forEach((b) => b.classList.toggle("active", b === targetBtn));
-        const oldLens = rail.querySelector(".ed-rail-lens");
-        const orb = targetBtn.querySelector(".ed-dual-orb");
-        if (oldLens && orb) {
-          const lx = targetBtn.offsetLeft + orb.offsetLeft + orb.offsetWidth / 2;
-          const ly = targetBtn.offsetTop + orb.offsetTop + orb.offsetHeight / 2;
-          oldLens.style.transform = `translate3d(${lx}px, ${ly}px, 0)`;
-          state._lastLensGeometry = { x: lx, y: ly };
-        }
       }
     }
     const detailPred = _predDetailInflight.has(numId)
