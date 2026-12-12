@@ -5816,13 +5816,16 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
       })
       .filter((item) => item && item.text);
 
+    const dirHit = rev.direction_hit != null ? Boolean(Number(rev.direction_hit)) : null;
+    const rngHit = rev.range_hit != null ? Boolean(Number(rev.range_hit)) : null;
     const fmtScoreInt = (val) => (val != null && Number.isFinite(Number(val)) ? Math.round(Number(val)) : "--");
     const revTimeStr = rev.created_at ? String(rev.created_at).replace("T", " ").slice(5, 16) : "";
     const scoreSubStr =
       atrTh && Number(atrTh.daily_atr_pct) > 0
         ? `ATR 阈值 ±${atrTh.dir_threshold_pct}% · 震荡带 ±${atrTh.sideways_band_pct}%`
         : "复盘客观打分";
-    const hasMultiVer = versionsAsc.length > 1;
+    const effectiveVersions = versionsAsc.length > 0 ? versionsAsc : [p];
+    const hasMultiVer = effectiveVersions.length > 1;
 
     // Build normalized per-version evaluation entries (works for both newly generated reviews & historical records)
     const rawPerVer = Array.isArray(an.per_version_eval) ? an.per_version_eval : [];
@@ -5838,7 +5841,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
       return { dHit, rHit };
     };
 
-    const versionEvalItems = versionsAsc.map((v, idx) => {
+    const versionEvalItems = effectiveVersions.map((v, idx) => {
       const vid = Number(v.id);
       const saved = evalById.get(vid);
       if (saved) {
@@ -5858,11 +5861,11 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
           window_benchmark_pct: saved.window_benchmark_pct ?? benchPct,
           direction_hit: Boolean(saved.direction_hit),
           range_hit: Boolean(saved.range_hit),
-          path_audit: saved.path_audit || (idx === versionsAsc.length - 1 ? pathAudit : null),
+          path_audit: saved.path_audit || (idx === effectiveVersions.length - 1 ? pathAudit : null),
         };
       }
       const isFirst = idx === 0;
-      const isLast = idx === versionsAsc.length - 1;
+      const isLast = idx === effectiveVersions.length - 1;
       const winPct = isFirst ? Number(an.v1_window_actual_pct ?? actPct) : isLast ? Number(an.final_window_actual_pct ?? actPct) : actPct;
       const fb = fallbackHitEval(v, winPct);
       const dHit = isFirst && rev.v1_direction_hit != null ? Boolean(Number(rev.v1_direction_hit)) : isLast && rev.direction_hit != null ? Boolean(Number(rev.direction_hit)) : fb.dHit;
