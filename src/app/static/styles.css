@@ -7443,9 +7443,7 @@ html:not(.is-desktop-client) .window-root {
 #prediction-report-view .ed-front-figures {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  margin-top: 30px;
-  border-top: 1px solid rgba(255, 255, 255, 0.14);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  margin-top: 28px;
 }
 
 #prediction-report-view .ed-front-fig {
@@ -7544,9 +7542,9 @@ html:not(.is-desktop-client) .window-root {
 
   #prediction-report-view .ed-front-fig,
   #prediction-report-view .ed-front-fig:first-child {
-    padding: 14px 0;
+    padding: 12px 0;
     border-left: none;
-    border-top: 1px solid rgba(255, 255, 255, 0.07);
+    border-top: none;
   }
 
   #prediction-report-view .ed-front-fig:first-child {
