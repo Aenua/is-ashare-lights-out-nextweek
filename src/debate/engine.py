@@ -1582,7 +1582,17 @@ def list_predictions(db: Database, symbol: str | None = None, limit: int = 30) -
                        p.expected_high_pct, p.confidence, p.support_price, p.resistance_price,
                        p.judge_r2_json, p.invalidation_triggers_json, p.created_at,
                        (SELECT COUNT(*) FROM midweek_checks mc WHERE mc.prediction_id = p.id) AS check_count,
-                       (SELECT COUNT(*) FROM weekly_reviews wr WHERE wr.prediction_id = p.id) AS review_count
+                       (
+                         SELECT COUNT(*)
+                         FROM weekly_reviews wr
+                         JOIN predictions p2 ON p2.id = wr.prediction_id
+                         WHERE p2.symbol = p.symbol
+                           AND (
+                             p2.id = COALESCE(p.parent_id, p.id)
+                             OR p2.parent_id = COALESCE(p.parent_id, p.id)
+                             OR SUBSTR(p2.week_label, 1, 8) = SUBSTR(p.week_label, 1, 8)
+                           )
+                       ) AS review_count
                 FROM predictions p
                 LEFT JOIN watchlist w ON w.symbol = p.symbol
                 WHERE p.symbol = ?
@@ -1598,7 +1608,17 @@ def list_predictions(db: Database, symbol: str | None = None, limit: int = 30) -
                        p.expected_high_pct, p.confidence, p.support_price, p.resistance_price,
                        p.judge_r2_json, p.invalidation_triggers_json, p.created_at,
                        (SELECT COUNT(*) FROM midweek_checks mc WHERE mc.prediction_id = p.id) AS check_count,
-                       (SELECT COUNT(*) FROM weekly_reviews wr WHERE wr.prediction_id = p.id) AS review_count
+                       (
+                         SELECT COUNT(*)
+                         FROM weekly_reviews wr
+                         JOIN predictions p2 ON p2.id = wr.prediction_id
+                         WHERE p2.symbol = p.symbol
+                           AND (
+                             p2.id = COALESCE(p.parent_id, p.id)
+                             OR p2.parent_id = COALESCE(p.parent_id, p.id)
+                             OR SUBSTR(p2.week_label, 1, 8) = SUBSTR(p.week_label, 1, 8)
+                           )
+                       ) AS review_count
                 FROM predictions p
                 LEFT JOIN watchlist w ON w.symbol = p.symbol
                 ORDER BY p.id DESC LIMIT ?

@@ -1153,26 +1153,47 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
 
     @app.delete("/api/predictions/{prediction_id}")
     def api_delete_prediction(prediction_id: int) -> dict[str, Any]:
+        from src.debate.engine import extract_iso_week_key
+
         with db.connect() as conn:
             row = conn.execute(
-                "SELECT id, parent_id FROM predictions WHERE id = ?",
+                "SELECT id, symbol, parent_id, week_label FROM predictions WHERE id = ?",
                 (prediction_id,),
             ).fetchone()
             if not row:
                 raise HTTPException(status_code=404, detail="推演记录不存在")
 
-            # 1. Cascade delete derived memories & weekly reviews attached to this prediction
-            rv_ids = [
-                int(r["id"])
-                for r in conn.execute(
-                    "SELECT id FROM weekly_reviews WHERE prediction_id = ?",
-                    (prediction_id,),
-                ).fetchall()
-            ]
-            if rv_ids:
-                ph = ",".join("?" for _ in rv_ids)
-                conn.execute(f"DELETE FROM stock_memories WHERE source_review_id IN ({ph})", rv_ids)
-                conn.execute(f"DELETE FROM weekly_reviews WHERE id IN ({ph})", rv_ids)
+            root_id = int(row["parent_id"] or row["id"])
+            iso_wk = extract_iso_week_key(row["week_label"] or "")
+            survivors = conn.execute(
+                """
+                SELECT id FROM predictions
+                WHERE symbol = ? AND id != ?
+                  AND (id = ? OR parent_id = ? OR week_label LIKE ?)
+                ORDER BY version ASC, id ASC
+                """,
+                (row["symbol"], prediction_id, root_id, root_id, f"{iso_wk}%"),
+            ).fetchall()
+
+            # 1. Preserve shared natural-week review & lessons if sibling versions remain; cascade delete only on last version
+            if survivors:
+                new_anchor_id = int(survivors[-1]["id"])
+                conn.execute(
+                    "UPDATE weekly_reviews SET prediction_id = ? WHERE prediction_id = ?",
+                    (new_anchor_id, prediction_id),
+                )
+            else:
+                rv_ids = [
+                    int(r["id"])
+                    for r in conn.execute(
+                        "SELECT id FROM weekly_reviews WHERE prediction_id = ?",
+                        (prediction_id,),
+                    ).fetchall()
+                ]
+                if rv_ids:
+                    ph = ",".join("?" for _ in rv_ids)
+                    conn.execute(f"DELETE FROM stock_memories WHERE source_review_id IN ({ph})", rv_ids)
+                    conn.execute(f"DELETE FROM weekly_reviews WHERE id IN ({ph})", rv_ids)
 
             # 2. Cascade delete midweek checks & unlink revised_prediction_id / debate_runs references
             conn.execute("DELETE FROM midweek_checks WHERE prediction_id = ?", (prediction_id,))

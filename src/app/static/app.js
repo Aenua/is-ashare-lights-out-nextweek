@@ -1071,7 +1071,7 @@ function renderStockScoreboard(sb) {
         <div>
           <span class="tag-pill tag-neutral">${m.symbol ? "本股记忆" : "全局记忆"}</span>
           <span class="tag-pill tag-neutral">${esc(m.category)}</span>
-          <span style="margin-left:6px; font-size:13px;">${esc(m.lesson)}</span>
+          <span style="margin-left:6px; font-size:13px;">${renderInlineMarkdown(m.lesson)}</span>
         </div>
         <div style="display:flex; gap:6px; flex-shrink:0;">
           <button class="pill-btn ghost sm" onclick="toggleMemory(${m.id}, ${!m.active})">${m.active ? "停用" : "启用"}</button>
@@ -5665,108 +5665,139 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
       `;
     }
 
-    // Terminal Macro Node: 周末复盘 ("review")
+    // Terminal Macro Node: 周末复盘 ("review") — Front-page editorial layout matching 结论 & 快检
     if (!rev) {
       return `
-        <section class="ed-chapter ed-stage-panel" id="stage-review">
-          <header class="ed-chapter-head">
-            <div>
-              <h3 class="ed-chapter-title">周末终局复盘</h3>
-              <div class="ed-chapter-sub">${esc(p.week_label || "")} 实盘结果核验与经验提炼</div>
+        <section class="ed-chapter ed-stage-panel ed-front" id="stage-review">
+          <header class="ed-front-head">
+            <div class="ed-front-kicker">
+              <span class="ed-front-dot tone-calm" aria-hidden="true"></span>
+              <span>周末复盘</span>
+              <span class="ed-front-sep" aria-hidden="true"></span>
+              <span>待执行</span>
             </div>
-          </header>
-          <div class="ed-panel">
-            <div class="ed-side-head" style="margin-bottom:8px;">
-              <span class="ed-side-title">待执行周末复盘</span>
-              <span class="ed-meta-stat">${esc(p.week_label || "")}</span>
-            </div>
-            <div class="ed-observation-prose" style="margin-bottom:14px;">
-              <p class="ed-prose-p">本周尚未生成终局复盘。周五收盘后可执行复盘，系统将自动拉取真实周 K 线核验方向与区间命中率，对多、空、裁判三方打分，并提炼长期反思记忆。</p>
+            <h2 class="ed-front-title tone-calm">待收盘复盘</h2>
+            <div class="ed-front-standfirst">
+              <p class="ed-prose-p">本周尚未生成终局复盘。周五 15:00 收盘后可执行复盘，系统将自动拉取真实周 K 线核验方向与区间命中率，对多、空、裁判三方打分，并提炼长期反思记忆。</p>
             </div>
             ${
               p.id > 0
-                ? `<button type="button" class="pill-btn primary sm" onclick="triggerWeeklyReview(${p.id})">立即执行周末复盘</button>`
+                ? `<div style="margin-top:20px;"><button type="button" class="pill-btn primary sm" onclick="triggerWeeklyReview(${p.id})">立即执行周末复盘</button></div>`
                 : ""
             }
-          </div>
+          </header>
         </section>
       `;
     }
 
     const actPct = Number(rev.actual_pct || 0);
     const actCls = actPct > 0 ? "up" : actPct < 0 ? "down" : "";
-    const lessons = Array.isArray(rev.lessons) ? rev.lessons.filter(Boolean) : [];
+    const rawLessons = Array.isArray(rev.lessons) ? rev.lessons : [];
+    const normalizedLessons = rawLessons
+      .map((ls) => {
+        if (typeof ls === "string") {
+          return { text: ls.trim(), category: "反思记忆", scope: "STOCK" };
+        }
+        if (ls && typeof ls === "object") {
+          return {
+            text: String(ls.lesson || ls.text || "").trim(),
+            category: String(ls.category || "反思记忆").trim(),
+            scope: String(ls.scope || "STOCK").trim().toUpperCase(),
+          };
+        }
+        return null;
+      })
+      .filter((item) => item && item.text);
+
     const dirHit = rev.direction_hit != null ? Boolean(Number(rev.direction_hit)) : null;
     const rngHit = rev.range_hit != null ? Boolean(Number(rev.range_hit)) : null;
-    const revTone = actPct > 0.3 ? "bullish" : actPct < -0.3 ? "bearish" : "neutral";
+    const revHeadline =
+      dirHit && rngHit
+        ? "方向与区间命中"
+        : dirHit && !rngHit
+        ? "方向命中 · 区间越界"
+        : !dirHit && rngHit
+        ? "区间命中"
+        : dirHit === false && rngHit === false
+        ? "推演偏差"
+        : "终局复盘";
+    const revHeadTone = dirHit && rngHit ? "calm" : "neutral";
+    const revAnchorVer =
+      versionsAsc.find((v) => Number(v.id) === Number(rev.prediction_id)) ||
+      versionsAsc[versionsAsc.length - 1] ||
+      p;
+    const revTimeStr = rev.created_at ? String(rev.created_at).replace("T", " ").slice(5, 16) : "";
+    const fmtScoreInt = (val) => (val != null && Number.isFinite(Number(val)) ? Math.round(Number(val)) : "--");
+    const openCloseSub =
+      rev.actual_open != null && rev.actual_close != null
+        ? `开 ¥${fmtPrice(rev.actual_open)} · 收 ¥${fmtPrice(rev.actual_close)}`
+        : "全周高低极值";
 
     return `
-      <section class="ed-chapter ed-stage-panel" id="stage-review">
-        <div class="ed-exec-callout tone-${revTone}">
-          <div class="ed-exec-top">
-            <div class="ed-exec-eyebrow">
-              <span class="ed-check-seq">周末终局复盘</span>
-              ${
-                dirHit !== null
-                  ? `<span class="ed-mono-pill ${dirHit ? "is-hit" : ""}">${dirHit ? "方向命中" : "方向偏差"}</span>`
-                  : ""
-              }
-              ${
-                rngHit !== null
-                  ? `<span class="ed-mono-pill ${rngHit ? "is-hit" : ""}">${rngHit ? "区间命中" : "区间越界"}</span>`
-                  : ""
-              }
-            </div>
-            <div class="ed-exec-telemetry">
-              <span class="ed-tech-chip">预期 ${fmtPct(p.expected_low_pct)} ~ ${fmtPct(p.expected_high_pct)}</span>
-              ${rev.created_at ? `<span class="ed-tech-chip">${esc(String(rev.created_at).replace("T", " ").slice(0, 16))}</span>` : ""}
-            </div>
+      <section class="ed-chapter ed-stage-panel ed-front" id="stage-review">
+        <header class="ed-front-head">
+          <div class="ed-front-kicker">
+            <span class="ed-front-dot tone-${revHeadTone}" aria-hidden="true"></span>
+            <span>周末复盘</span>
+            ${revTimeStr ? `<span class="ed-front-sep" aria-hidden="true"></span><span>${esc(revTimeStr)}</span>` : ""}
+            <span class="ed-front-sep" aria-hidden="true"></span>
+            <span>对照 v${revAnchorVer.version || p.version || 1} 终审（${esc(revAnchorVer.lights_rating || p.lights_rating || "--")}）</span>
           </div>
+          <h2 class="ed-front-title tone-${revHeadTone}">${esc(revHeadline)}</h2>
+        </header>
 
-          <div class="ed-tri-metrics" style="border-top:none;">
-            <div class="ed-tri-cell">
-              <span class="ed-quant-k">实盘周涨跌</span>
-              <span class="ed-quant-v ${actCls}">${fmtPct(rev.actual_pct)}</span>
-            </div>
-            <div class="ed-tri-cell">
-              <span class="ed-quant-k">实盘高低区间</span>
-              <span class="ed-quant-v">${
-                rev.actual_low != null && rev.actual_high != null
-                  ? `¥${fmtPrice(rev.actual_low)} ~ ¥${fmtPrice(rev.actual_high)}`
-                  : "--"
-              }</span>
-            </div>
-            <div class="ed-tri-cell">
-              <span class="ed-quant-k">多 · 空 · 裁判评分</span>
-              <span class="ed-quant-v">${rev.bull_score ?? "--"} / ${rev.bear_score ?? "--"} / ${rev.judge_score ?? "--"}</span>
-            </div>
+        <div class="ed-front-figures">
+          <div class="ed-front-fig">
+            <span class="ed-front-fig-k">实盘周涨跌</span>
+            <span class="ed-front-fig-v ${actCls}">${fmtPct(rev.actual_pct)}</span>
+            <span class="ed-front-fig-s">预期 ${fmtPct(revAnchorVer.expected_low_pct)} ~ ${fmtPct(revAnchorVer.expected_high_pct)}</span>
+          </div>
+          <div class="ed-front-fig">
+            <span class="ed-front-fig-k">实盘高低区间</span>
+            <span class="ed-front-fig-v">${
+              rev.actual_low != null && rev.actual_high != null
+                ? `¥${fmtPrice(rev.actual_low)} <i>~</i> ¥${fmtPrice(rev.actual_high)}`
+                : "--"
+            }</span>
+            <span class="ed-front-fig-s">${esc(openCloseSub)}</span>
+          </div>
+          <div class="ed-front-fig">
+            <span class="ed-front-fig-k">多 / 空 / 裁判评分</span>
+            <span class="ed-front-fig-v">${fmtScoreInt(rev.bull_score)} <i>/</i> ${fmtScoreInt(rev.bear_score)} <i>/</i> ${fmtScoreInt(rev.judge_score)}</span>
+            <span class="ed-front-fig-s">复盘客观打分</span>
           </div>
         </div>
 
-        <div class="ed-panel" style="margin-top:14px;">
-          <div class="ed-side-head" style="margin-bottom:10px;">
-            <span class="ed-side-title">实盘归因复盘</span>
-            <span class="ed-meta-stat">${esc(p.week_label || "")} · ${esc(p.lights_rating || "--")}</span>
-          </div>
-          ${clampBlock(`<div class="ed-md-body">${renderSimpleMarkdownHtml(rev.review_markdown)}</div>`, 12)}
-        </div>
+        <section class="ed-mag-section" aria-label="实盘归因复盘">
+          <header class="ed-mag-head">
+            <h4 class="ed-mag-title">实盘归因复盘</h4>
+            <span class="ed-mag-sub">${esc(p.week_label || "")}</span>
+          </header>
+          ${clampBlock(`<div class="ed-md-body">${renderSimpleMarkdownHtml(rev.review_markdown)}</div>`, 14)}
+        </section>
 
         ${
-          lessons.length
-            ? `<div class="ed-panel ed-ledger-card">
-                <div class="ed-section-label">沉淀长期反思记忆 (${lessons.length})</div>
-                <div class="ed-ledger-box">
-                  ${lessons
+          normalizedLessons.length
+            ? `<section class="ed-mag-section" aria-label="长期反思记忆">
+                <header class="ed-mag-head">
+                  <h4 class="ed-mag-title">长期反思记忆</h4>
+                  <span class="ed-mag-sub">${normalizedLessons.length} 条经验已沉淀至记忆库</span>
+                </header>
+                <div class="ed-mag-list">
+                  ${normalizedLessons
                     .map(
-                      (ls, idx) => `<div class="ed-ledger-row">
-                        <span class="ed-ledger-id">经验${idx + 1}</span>
-                        <span class="ed-ledger-cat">反思记忆</span>
-                        <div class="ed-ledger-txt">${renderInlineMarkdown(ls)}</div>
+                      (item) => `
+                      <div class="ed-mag-row">
+                        <div class="ed-mag-side">
+                          <span class="ed-mag-label">${esc(item.category)}</span>
+                          <span class="ed-mag-hint">${item.scope === "GLOBAL" ? "全局通用" : "本股专属"}</span>
+                        </div>
+                        <div class="ed-mag-body"><p class="ed-prose-p">${renderInlineMarkdown(item.text)}</p></div>
                       </div>`
                     )
                     .join("")}
                 </div>
-              </div>`
+              </section>`
             : ""
         }
       </section>
@@ -7091,10 +7122,12 @@ window.triggerMidweekRevision = async function (predId) {
 };
 
 window.triggerWeeklyReview = async function (predId) {
-  if (Number(predId) < 0) {
-    showToast("这是 W49 五卡堆叠示例（不写入数据库，确认效果后可随时移除）");
+  if (!(Number(predId) > 0)) return;
+  if (state._weeklyReviewInflight) {
+    showToast("正在生成周末复盘，请稍候...");
     return;
   }
+  state._weeklyReviewInflight = true;
   showToast("正在拉取真实周 K 并生成周末复盘...");
   try {
     const res = await api(`/api/reviews/${predId}`, { method: "POST", body: JSON.stringify({}) });
@@ -7110,9 +7143,11 @@ window.triggerWeeklyReview = async function (predId) {
       renderStockScoreboard(sb);
       renderStockPredictionsUI();
     }
-    await openPredictionReport(predId, "review");
+    await openPredictionReport(res.review?.prediction_id || predId, "review");
   } catch (err) {
     showToast("周末复盘失败：" + err.message);
+  } finally {
+    state._weeklyReviewInflight = false;
   }
 };
 

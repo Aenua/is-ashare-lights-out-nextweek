@@ -325,26 +325,30 @@ async def fetch_tx_kline_async(
     return {"status": "failed", "source": "tencent_kline", "bars": [], "error": tx_err or "K线返回为空"}
 
 
-async def fetch_actual_week_performance(
-    symbol: str,
+def compute_window_performance_from_bars(
+    bars: list[dict[str, Any]],
     after_date: str,
+    until_date: str | None = None,
     max_trading_days: int = 5,
+    anchor_price: float | None = None,
 ) -> dict[str, Any]:
-    """Compute actual OHLC & percentage return for up to 5 trading days after `after_date`."""
-    res = await fetch_tx_kline_async(symbol, period="day", count=60, adjust="qfq")
-    if res["status"] != "ok":
-        return {"status": "failed", "error": res.get("error", "无法获取 K 线")}
-
-    bars = res["bars"]
+    """Compute actual OHLC & percentage return for trading days in `(after_date, until_date]`."""
     prev_bars = [b for b in bars if b["date"] <= after_date]
-    next_bars = [b for b in bars if b["date"] > after_date][:max_trading_days]
+    next_bars = [
+        b
+        for b in bars
+        if b["date"] > after_date and (not until_date or b["date"] <= until_date)
+    ][: max(1, int(max_trading_days))]
     if not next_bars:
         return {
             "status": "failed",
             "error": f"{after_date} 之后暂无已收盘交易日 K 线数据（可能尚未开盘或未满交易日）",
         }
 
-    base_close = prev_bars[-1]["close"] if prev_bars else next_bars[0]["open"]
+    if anchor_price is not None and float(anchor_price) > 0:
+        base_close = float(anchor_price)
+    else:
+        base_close = prev_bars[-1]["close"] if prev_bars else next_bars[0]["open"]
     actual_open = next_bars[0]["open"]
     actual_close = next_bars[-1]["close"]
     actual_high = max(b["high"] for b in next_bars)
@@ -364,6 +368,27 @@ async def fetch_actual_week_performance(
         "actual_pct": actual_pct,
         "bars": next_bars,
     }
+
+
+async def fetch_actual_week_performance(
+    symbol: str,
+    after_date: str,
+    max_trading_days: int = 5,
+    until_date: str | None = None,
+    anchor_price: float | None = None,
+) -> dict[str, Any]:
+    """Fetch daily K-lines and compute actual OHLC & percentage return for a natural week window."""
+    res = await fetch_tx_kline_async(symbol, period="day", count=60, adjust="qfq")
+    if res["status"] != "ok":
+        return {"status": "failed", "error": res.get("error", "无法获取 K 线")}
+
+    return compute_window_performance_from_bars(
+        res["bars"],
+        after_date=after_date,
+        until_date=until_date,
+        max_trading_days=max_trading_days,
+        anchor_price=anchor_price,
+    )
 
 
 def parse_em_trends_rows(

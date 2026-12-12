@@ -62,10 +62,12 @@ class MockGemini(GeminiClient):
     def __init__(self) -> None:
         super().__init__(api_key="mock-gm", model="gemini-4-carbon")
         self.blind_prompts: list[tuple[str, str]] = []
+        self.all_prompts: list[tuple[str, str]] = []
         self.google_search_flags: list[bool] = []
 
     async def generate(self, system_prompt: str, user_prompt: str, **kwargs: Any) -> LLMResponse:
         self.google_search_flags.append(bool(kwargs.get("use_google_search", False)))
+        self.all_prompts.append((system_prompt, user_prompt))
         combined = f"{system_prompt}\n{user_prompt}"
         if "个人仓位风控顾问" not in combined and "复盘教练" not in combined and "深度修正裁决" not in combined:
             self.blind_prompts.append((system_prompt, user_prompt))
@@ -1654,11 +1656,20 @@ def test_zombie_run_sweep_r1_web_archive_sideways_hit_and_delete_cascade(tmp_pat
     with db.connect() as conn:
         assert conn.execute("SELECT COUNT(*) FROM midweek_checks WHERE prediction_id = ?", (v1["id"],)).fetchone()[0] == 0
         assert conn.execute("SELECT COUNT(*) FROM weekly_reviews WHERE prediction_id = ?", (v1["id"],)).fetchone()[0] == 0
-        assert conn.execute("SELECT COUNT(*) FROM stock_memories WHERE source_review_id = ?", (rv_id,)).fetchone()[0] == 0
+        # Shared natural-week review & its memory migrate onto surviving latest sibling (v3) instead of getting wiped
+        assert conn.execute("SELECT COUNT(*) FROM weekly_reviews WHERE prediction_id = ?", (v3["id"],)).fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM stock_memories WHERE source_review_id = ?", (rv_id,)).fetchone()[0] == 1
         v2_row = conn.execute("SELECT parent_id FROM predictions WHERE id = ?", (v2["id"],)).fetchone()
         v3_row = conn.execute("SELECT parent_id FROM predictions WHERE id = ?", (v3["id"],)).fetchone()
         assert v2_row["parent_id"] is None
         assert v3_row["parent_id"] == v2["id"]
+
+    # Deleting remaining siblings finally cascades and cleans up the week's review & memory
+    assert client.delete(f"/api/predictions/{v2['id']}").status_code == 200
+    assert client.delete(f"/api/predictions/{v3['id']}").status_code == 200
+    with db.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM weekly_reviews WHERE id = ?", (rv_id,)).fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM stock_memories WHERE source_review_id = ?", (rv_id,)).fetchone()[0] == 0
 
 
 def test_telegraph_macro_precision_and_structured_verdict_points_export() -> None:
@@ -1812,3 +1823,171 @@ def test_midweek_check_persists_and_hydrates_materials(tmp_path: Path, monkeypat
 
 
 
+
+def test_weekly_review_per_version_window_holiday_cap_close_guard_and_intraday_anchor(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import json as _json
+    from datetime import datetime, timedelta, timezone
+
+    import pytest
+    import src.tracking.review as review_mod
+    from src.tracking.review import resolve_intraday_anchor_price
+
+    cn_tz = timezone(timedelta(hours=8))
+    db = Database(db_path=tmp_path / "review_edge.db")
+    with db.connect() as conn:
+        conn.execute(
+            "INSERT INTO watchlist (symbol, name, market, created_at, updated_at) VALUES ('601975', '招商南油', 'sh', '2026-12-06', '2026-12-06')"
+        )
+        # v1 generated Sunday night (after 2026-12-04 close = 10.00): predicts DOWN [-4%, -1%]
+        v1_dp = {
+            "as_of": "2026-12-06T20:00:00",
+            "quote": {"price": 10.00},
+            "time_ctx": {
+                "iso_week": "2026-W50",
+                "week_label": "2026-W50 (12/07-12/11)",
+                "start_date": "2026-12-07",
+                "end_date": "2026-12-11",
+                "remaining_trading_days": 5,
+                "latest_close_date": "2026-12-04",
+                "generated_at": "2026-12-06 20:00:00",
+            },
+        }
+        cur1 = conn.execute(
+            """
+            INSERT INTO predictions (
+                symbol, week_label, version, parent_id, status,
+                lights_rating, expected_direction, expected_low_pct, expected_high_pct,
+                confidence, support_price, resistance_price,
+                data_packet_json, bull_r1_json, bear_r1_json, judge_r1_json,
+                bull_r2_json, bear_r2_json, judge_r2_json,
+                position_advice_json, invalidation_triggers_json, token_usage_json, created_at
+            ) VALUES (?, ?, 1, NULL, 'DONE', '谨慎关灯', 'DOWN', -4.0, -1.0, 68, 9.6, 10.3, ?, '{}', '{}', '{}', '{}', '{}', ?, '{}', '[]', '{}', '2026-12-06T20:05:00')
+            """,
+            ("601975", "2026-W50 (12/07-12/11)", _json.dumps(v1_dp), _json.dumps({"verdict_summary": "初判偏空"})),
+        )
+        v1_id = int(cur1.lastrowid)
+
+        # v2 generated Tuesday post-close (after 2026-12-08 close = 10.70, already +7%):
+        # timely revises to SIDEWAYS [-1.0%, +2.0%] for the remaining days of W50
+        v2_dp = {
+            "as_of": "2026-12-08T19:30:00",
+            "quote": {"price": 10.70},
+            "time_ctx": {
+                "iso_week": "2026-W50",
+                "week_label": "2026-W50 (12/09-12/11 本周剩余3日)",
+                "start_date": "2026-12-09",
+                "end_date": "2026-12-11",
+                "remaining_trading_days": 3,
+                "latest_close_date": "2026-12-08",
+                "generated_at": "2026-12-08 19:30:00",
+            },
+        }
+        cur2 = conn.execute(
+            """
+            INSERT INTO predictions (
+                symbol, week_label, version, parent_id, status,
+                lights_rating, expected_direction, expected_low_pct, expected_high_pct,
+                confidence, support_price, resistance_price,
+                data_packet_json, bull_r1_json, bear_r1_json, judge_r1_json,
+                bull_r2_json, bear_r2_json, judge_r2_json,
+                position_advice_json, invalidation_triggers_json, token_usage_json, created_at
+            ) VALUES (?, ?, 2, ?, 'DONE', '震荡磨人', 'SIDEWAYS', -1.0, 2.0, 74, 10.5, 10.95, ?, '{}', '{}', '{}', ?, ?, ?, '{}', '[]', '{}', '2026-12-08T19:35:00')
+            """,
+            (
+                "601975",
+                "2026-W50 (12/09-12/11 本周剩余3日)",
+                v1_id,
+                _json.dumps(v2_dp),
+                _json.dumps({"closing_statement": "多方二轮结辩"}),
+                _json.dumps({"closing_statement": "空方二轮结辩"}),
+                _json.dumps({"verdict_summary": "周中及时纠偏为高位震荡"}),
+            ),
+        )
+        v2_id = int(cur2.lastrowid)
+
+    # Simulate a 4-day holiday week (Friday 12/11 closed for holiday) + next week Monday/Tuesday bars already present!
+    fake_bars = [
+        {"date": "2026-12-04", "open": 9.95, "high": 10.05, "low": 9.90, "close": 10.00, "volume": 1000},
+        {"date": "2026-12-07", "open": 10.05, "high": 10.45, "low": 10.02, "close": 10.40, "volume": 1500},
+        {"date": "2026-12-08", "open": 10.42, "high": 10.75, "low": 10.38, "close": 10.70, "volume": 1800},
+        {"date": "2026-12-09", "open": 10.70, "high": 10.82, "low": 10.62, "close": 10.72, "volume": 1100},
+        {"date": "2026-12-10", "open": 10.71, "high": 10.80, "low": 10.65, "close": 10.75, "volume": 950},
+        # Next week bars (2026-W51) that MUST NOT leak into W50 even though W50 only had 4 trading days:
+        {"date": "2026-12-14", "open": 10.80, "high": 11.85, "low": 10.78, "close": 11.80, "volume": 3000},
+        {"date": "2026-12-15", "open": 11.82, "high": 12.50, "low": 11.70, "close": 12.40, "volume": 3200},
+    ]
+
+    async def _fake_fetch_kline(symbol: str, period: str = "day", count: int = 60, adjust: str = "qfq"):
+        return {"status": "ok", "bars": fake_bars}
+
+    monkeypatch.setattr(review_mod, "fetch_tx_kline_async", _fake_fetch_kline)
+
+    mock_gm = MockGemini()
+
+    # 1) Guard blocks premature review on Wednesday or Friday before 15:00 close
+    with pytest.raises(ValueError, match="尚未结束"):
+        asyncio.run(
+            run_weekly_review(
+                db=db,
+                prediction_id=v2_id,
+                gemini_client=mock_gm,
+                now_dt=datetime(2026, 12, 9, 14, 0, tzinfo=cn_tz),
+            )
+        )
+    with pytest.raises(ValueError, match="尚未收盘"):
+        asyncio.run(
+            run_weekly_review(
+                db=db,
+                prediction_id=v2_id,
+                gemini_client=mock_gm,
+                now_dt=datetime(2026, 12, 11, 14, 55, tzinfo=cn_tz),
+            )
+        )
+
+    # 2) Post-close review caps bars strictly at Friday 2026-12-11 (actual_close=10.75, full week +7.50%, NOT 11.80)
+    #    AND evaluates v2 against its own remaining window (10.70 -> 10.75 = +0.47% inside [-1.0%, +2.0%]),
+    #    even when triggered from v1_id!
+    rv = asyncio.run(
+        run_weekly_review(
+            db=db,
+            prediction_id=v1_id,
+            gemini_client=mock_gm,
+            now_dt=datetime(2026, 12, 11, 15, 10, tzinfo=cn_tz),
+        )
+    )
+    assert rv["prediction_id"] == v2_id
+    assert rv["actual_close"] == 10.75
+    assert rv["actual_pct"] == 7.5
+    assert rv["direction_hit"] is True
+    assert rv["range_hit"] is True
+
+    # Prompt fed to coach contains both versions' verdict_summary, window_actual_pct, and R2 rebuttals
+    sent_payload = _json.loads(mock_gm.all_prompts[-1][1])
+    assert sent_payload["version_trajectory"][0]["window_actual_pct"] == 7.5
+    assert sent_payload["version_trajectory"][0]["window_direction_hit"] is False
+    assert sent_payload["version_trajectory"][1]["window_actual_pct"] == 0.47
+    assert sent_payload["version_trajectory"][1]["window_range_hit"] is True
+    assert sent_payload["version_trajectory"][1]["verdict_summary"] == "周中及时纠偏为高位震荡"
+    assert sent_payload["prediction"]["bull_r2"]["closing_statement"] == "多方二轮结辩"
+
+    # 3) Mid-session initial prediction uses snapshot quote price as anchor instead of prior day's close
+    intraday_pred = {
+        "created_at": "2026-12-08T10:35:00",
+        "data_packet": {
+            "as_of": "2026-12-08T10:34:50",
+            "quote": {"price": 10.52},
+            "time_ctx": {"generated_at": "2026-12-08 10:34:50"},
+        },
+    }
+    postclose_pred = {
+        "created_at": "2026-12-08T19:35:00",
+        "data_packet": {
+            "as_of": "2026-12-08T19:34:50",
+            "quote": {"price": 10.70},
+            "time_ctx": {"generated_at": "2026-12-08 19:34:50"},
+        },
+    }
+    assert resolve_intraday_anchor_price(intraday_pred) == 10.52
+    assert resolve_intraday_anchor_price(postclose_pred) is None
