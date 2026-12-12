@@ -622,6 +622,164 @@ def test_usage_ledger_tracks_debate_check_review_and_preserves_sunk_cost(tmp_pat
     assert round(s4["total"]["total_cost_cny"], 5) == expected_cum
 
 
+def test_direct_main_model_google_search_in_midweek_and_weekly_review(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+    import json
+    from datetime import datetime, timedelta, timezone
+
+    from src.llm.clients import GeminiClient, LLMResponse
+    from src.tracking.midweek import run_midweek_light_check
+    from src.tracking.review import run_weekly_review
+
+    client = _make_client(tmp_path)
+    db = client.app.state.db
+    client.post("/api/watchlist", json={"symbol": "601975", "name": "招商南油"})
+
+    with db.connect() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO predictions (
+                symbol, week_label, version, lights_rating, expected_direction,
+                expected_low_pct, expected_high_pct, support_price, resistance_price,
+                data_packet_json, judge_r2_json, created_at
+            ) VALUES (
+                '601975', '2026-W50 (12/07-12/11)', 1, '小吃一口', 'UP',
+                -1.0, 4.0, 3.35, 3.62, ?, ?, '2026-12-06T20:00:00'
+            )
+            """,
+            (
+                json.dumps(
+                    {
+                        "quote": {"price": 3.45},
+                        "technicals": {"last_close": 3.45, "as_of_date": "2026-12-04", "atr14_pct": 2.4},
+                        "time_ctx": {"latest_close_date": "2026-12-04", "end_date": "2026-12-11", "remaining_trading_days": 5},
+                    }
+                ),
+                json.dumps({"verdict_summary": "成品油运价回升"}),
+            ),
+        )
+        pred_id = int(cur.lastrowid)
+
+    # Stub domestic Eastmoney/K-line fetchers so no live external HTTP runs during test
+    async def _empty_feed(*args, **kwargs):
+        return {"status": "ok", "items": []}
+
+    async def _fake_kline(code: str, **kwargs):
+        bars = [
+            {"date": "2026-12-04", "open": 3.42, "high": 3.47, "low": 3.40, "close": 3.45, "change_pct": 0.5, "turnover_pct": 1.4},
+            {"date": "2026-12-07", "open": 3.45, "high": 3.50, "low": 3.43, "close": 3.48, "change_pct": 0.87, "turnover_pct": 1.6},
+            {"date": "2026-12-08", "open": 3.48, "high": 3.65, "low": 3.47, "close": 3.61, "change_pct": 3.74, "turnover_pct": 3.2},
+            {"date": "2026-12-09", "open": 3.61, "high": 3.63, "low": 3.55, "close": 3.58, "change_pct": -0.83, "turnover_pct": 2.0},
+            {"date": "2026-12-10", "open": 3.58, "high": 3.62, "low": 3.56, "close": 3.60, "change_pct": 0.56, "turnover_pct": 1.8},
+            {"date": "2026-12-11", "open": 3.60, "high": 3.64, "low": 3.57, "close": 3.62, "change_pct": 0.56, "turnover_pct": 1.9},
+        ]
+        return {"status": "ok", "bars": bars}
+
+    monkeypatch.setattr("src.tracking.midweek.fetch_stock_announcements", _empty_feed)
+    monkeypatch.setattr("src.tracking.midweek.fetch_stock_news", _empty_feed)
+    monkeypatch.setattr("src.tracking.midweek.fetch_cls_telegraph", _empty_feed)
+    monkeypatch.setattr("src.tracking.review.fetch_stock_announcements", _empty_feed)
+    monkeypatch.setattr("src.tracking.review.fetch_stock_news", _empty_feed)
+    monkeypatch.setattr("src.tracking.review.fetch_tx_kline_async", _fake_kline)
+
+    class _GroundedGeminiStub(GeminiClient):
+        def __init__(self, model_id: str) -> None:
+            super().__init__(api_key="fake-key", model=model_id, enable_search=True)
+            self.calls: list[dict] = []
+
+        async def generate(self, system_prompt: str, user_prompt: str, **kwargs):
+            self.calls.append(kwargs)
+            if "周中轻量巡检" in system_prompt:
+                body = {
+                    "severity": "NORMAL",
+                    "trigger_hit": False,
+                    "recommend_revision": False,
+                    "summary": "成品油运价指数BCTI周二跳涨，走势符合原判。",
+                    "matched_events": ["BCTI指数单日上涨6%"],
+                    "web_verifications": [
+                        {"date": "2026-12-08", "title": "太平洋MR成品油运价跳涨", "snippet": "新加坡航线日租金回升至2.4万美元", "site": "财联社"}
+                    ],
+                    "action_code": "EMPTY_WAIT",
+                }
+                return LLMResponse(
+                    text=json.dumps(body, ensure_ascii=False),
+                    provider="gemini",
+                    model=self.model,
+                    prompt_tokens=9000,
+                    completion_tokens=1500,
+                    total_tokens=10500,
+                    tool_prompt_tokens=3000,
+                    web_search_requests=1,
+                    grounding_sources=[{"title": "cls.cn - 成品油运价", "url": "https://www.cls.cn/detail/12345"}],
+                )
+            body = {
+                "bull_score": 84,
+                "bear_score": 55,
+                "judge_score": 85,
+                "review_markdown": "### 一、实盘与超额 Alpha 对照\n周二MR运价跳涨驱动放量突破。",
+                "web_verifications": [
+                    {"date": "2026-12-08", "title": "12月8日BCTI运价指数大涨驱动航运板块异动", "snippet": "与12月8日放量+3.74%大阳线完全对应", "site": "证券时报"}
+                ],
+                "memory_audits": [],
+                "lessons": [],
+            }
+            return LLMResponse(
+                text=json.dumps(body, ensure_ascii=False),
+                provider="gemini",
+                model=self.model,
+                prompt_tokens=22000,
+                completion_tokens=4000,
+                total_tokens=26000,
+                tool_prompt_tokens=5000,
+                web_search_requests=1,
+                grounding_sources=[{"title": "stcn.com - 航运景气", "url": "https://www.stcn.com/article/999"}],
+            )
+
+    # A) Mid-week check uses direct Google Search on GeminiClient
+    mw_stub = _GroundedGeminiStub("gemini-4-neon")
+    mw_res = asyncio.run(
+        run_midweek_light_check(
+            db,
+            pred_id,
+            user_note="核实今天运价传闻",
+            deepseek_client=mw_stub,
+            live_quote_override={"price": 3.58, "change_pct": 3.77},
+            skip_external_fetch=False,
+        )
+    )
+    assert len(mw_stub.calls) == 1
+    assert mw_stub.calls[0]["use_google_search"] is True
+    assert any("太平洋MR成品油运价跳涨" in m["title"] and m["url"] == "https://www.cls.cn/detail/12345" for m in mw_res["materials"])
+
+    # B) Weekend review uses direct Google Search on main model (`gemini-4-carbon`) after computing daily_price_tape
+    rv_stub = _GroundedGeminiStub("gemini-4-carbon")
+    cn_tz = timezone(timedelta(hours=8))
+    rv_res = asyncio.run(
+        run_weekly_review(
+            db,
+            pred_id,
+            gemini_client=rv_stub,
+            now_dt=datetime(2026, 12, 12, 10, 0, tzinfo=cn_tz),
+            skip_fact_fetch=False,
+        )
+    )
+    assert len(rv_stub.calls) == 1
+    assert rv_stub.calls[0]["use_google_search"] is True
+    facts = rv_res["analytics"]["intraweek_facts"]
+    assert any(
+        f["kind"] == "主模型联网求证"
+        and "12月8日BCTI运价指数大涨" in f["title"]
+        and f["url"] == "https://www.stcn.com/article/999"
+        for f in facts
+    )
+    # Usage ledger recorded both grounded search fees accurately
+    usage_sum = client.get("/api/usage/summary").json()
+    assert usage_sum["latest"]["op_type"] == "REVIEW"
+    assert usage_sum["latest"]["search"]["calls"] == 1
+    assert usage_sum["total"]["search"]["calls"] == 2
+
+
+
 
 
 

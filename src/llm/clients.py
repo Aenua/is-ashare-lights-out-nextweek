@@ -680,13 +680,21 @@ class GeminiSearchClient:
         count: int = 5,
         freshness: str = "oneWeek",
         timeout: float = 180.0,
+        after_date: str = "",
+        until_date: str = "",
     ) -> list[dict[str, str]]:
         if not self.enabled:
             return []
         today_str = datetime.now().strftime("%Y-%m-%d")
+        if after_date and until_date:
+            window_clause = f"请严格聚焦检索 `{after_date}` 至 `{until_date}` 期间发生的增量事实（避开 `{after_date}` 之前的已知旧闻）"
+        elif after_date:
+            window_clause = f"请严格聚焦检索 `{after_date}` 之后最新发生的增量事实（避开此前的旧闻）"
+        else:
+            window_clause = "请优先检索近 14~30 天内的最新权威来源与官方互动平台硬事实"
         user_prompt = (
             f"当前日期：{today_str}。请使用 Google Search 检索主题：`{query}`。\n"
-            f"请优先检索近 30 天内（尤其是近 14 天）的权威来源与官方互动平台硬事实，严格过滤软文和资金流复读机，"
+            f"{window_clause}，严格过滤软文和资金流复读机，"
             f"返回最多 {count} 条硬事实 JSON。"
         )
         try:

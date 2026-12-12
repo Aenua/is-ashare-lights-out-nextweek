@@ -22,6 +22,7 @@ from src.debate.prompts import SAFETY_RULE, build_position_advice_prompts, forma
 from src.llm.clients import (
     DeepSeekClient,
     GeminiClient,
+    _match_grounding_url,
     build_clients_from_settings,
     extract_json_object,
 )
@@ -37,26 +38,32 @@ ACTION_SPECS: dict[str, dict[str, str]] = {
     "PAUSE_AND_REVISE": {"label": "逻辑生变 · 暂停操作先重推", "tone": "danger"},
 }
 
-LIGHT_CHECK_SYSTEM = f"""你是 A 股周中轻量巡检员与原预案纪律执行官。
-你的任务是：
-1. 快速核对目标股票的最新股价、新增公告、个股新闻和财联社快讯，判断本周初的推演结论是否依然有效、是否触发了证伪条件或黑天鹅事件；
-2. 结合【用户当前真实持仓与 T+1 可卖股数】及原推演已锁定的【持仓应对预案（position_advice）】，给出克制的纪律执行对照指南（不另起炉灶发明新策略，仅供研究与纪律对照，不构成投资建议）。
-纪律铁律：
-- `summary` 字段仅客观描述盘面走势与原推演的偏差，严禁在 `summary` 中写入用户的个人持仓股数或成本价（保持主摘要客观盲测属性）；个人仓位相关提示只允许写在 `action_detail` 中。
-- 当 `recommend_revision` 为 true 或 `severity` 为 `BLACK_SWAN`，或原推演评级为 `关灯预警`/`关灯吃面` 时，严禁输出 `WATCH_BUY`（买入/加仓）！
-- 当用户当前空仓（`shares == 0`）时，严禁输出卖出/减仓类代码；当今日可卖股数 `sellable_shares == 0` 且持有仓位（受 A 股 T+1 限制）时，不可建议当日卖出，应选 `T1_LOCKED_HOLD` 或 `HOLD_WAIT`。
-{SAFETY_RULE}
-严格输出 JSON 对象：
-{{
+LIGHT_CHECK_SCHEMA_BLOCK = """严格只输出一个合法 JSON 对象（不要在 JSON 外写多余解释）：
+{
   "severity": "NORMAL | WARNING | BLACK_SWAN",
   "trigger_hit": true或false,
   "recommend_revision": true或false(仅在触发证伪线或突发重大基本面/政策变化时为 true),
   "summary": "100~180字客观结论：当前走势与预期偏差、是否需要警惕或修正（勿含个人持仓成本）",
   "matched_events": ["命中的关键新事件或价位突破说明，没有则写空数组"],
+  "web_verifications": [
+    {"date": "YYYY-MM-DD", "title": "联网求证核实的关键增量事实标题(无新增联网核实可写空数组)", "snippet": "120字内纯硬事实摘要", "site": "来源媒体或官方平台"}
+  ],
   "action_code": "严格7选1：HOLD_WAIT | EMPTY_WAIT | WATCH_BUY | PARTIAL_TAKE_PROFIT | DEFENSIVE_TRIM | T1_LOCKED_HOLD | PAUSE_AND_REVISE",
   "matched_playbook": "命中的原预案分支名称（如：核心操作思路 / 突破压力位应对 / 跌破支撑风控 / 缩量震荡处理 / 证伪风控暂停）",
   "action_detail": "50~110字可执行纪律提示：结合当前现价所处支撑/压力区间、原预案对应条款以及用户持仓/T+1可卖股数给出克制应对建议"
-}}"""
+}"""
+
+LIGHT_CHECK_SYSTEM = f"""你是 A 股周中轻量巡检员与原预案纪律执行官。
+你的任务是：
+1. 快速核对目标股票的最新股价、新增公告、个股新闻和财联社快讯，判断本周初的推演结论是否依然有效、是否触发了证伪条件或黑天鹅事件；
+2. **自主联网求证（Google Search）**：当开启联网工具时，若用户填写了盘中关注备注（`user_note`）、盘面出现显著异动（`price_alerts`）或需核实原推演 `created_at` 之后的新增催化/传闻/行业政策与互动平台回复，请直接主动发起多轮 Google Search 定向查证（严格过滤软文和资金流播报），并将核实到的硬事实填入 `web_verifications`；
+3. 结合【用户当前真实持仓与 T+1 可卖股数】及原推演已锁定的【持仓应对预案（position_advice）】，给出克制的纪律执行对照指南（不另起炉灶发明新策略，仅供研究与纪律对照，不构成投资建议）。
+纪律铁律：
+- `summary` 字段仅客观描述盘面走势与原推演的偏差，严禁在 `summary` 中写入用户的个人持仓股数或成本价（保持主摘要客观盲测属性）；个人仓位相关提示只允许写在 `action_detail` 中。
+- 当 `recommend_revision` 为 true 或 `severity` 为 `BLACK_SWAN`，或原推演评级为 `关灯预警`/`关灯吃面` 时，严禁输出 `WATCH_BUY`（买入/加仓）！
+- 当用户当前空仓（`shares == 0`）时，严禁输出卖出/减仓类代码；当今日可卖股数 `sellable_shares == 0` 且持有仓位（受 A 股 T+1 限制）时，不可建议当日卖出，应选 `T1_LOCKED_HOLD` 或 `HOLD_WAIT`。
+{SAFETY_RULE}
+{LIGHT_CHECK_SCHEMA_BLOCK}"""
 
 
 def build_light_check_system_prompt(prompt_overrides: dict[str, str] | None = None) -> str:
@@ -68,17 +75,7 @@ def build_light_check_system_prompt(prompt_overrides: dict[str, str] | None = No
     return f"""【角色：A股周中轻量巡检员】
 {custom}
 {SAFETY_RULE}
-严格输出 JSON 对象：
-{{
-  "severity": "NORMAL | WARNING | BLACK_SWAN",
-  "trigger_hit": true或false,
-  "recommend_revision": true或false(仅在触发证伪线或突发重大基本面/政策变化时为 true),
-  "summary": "100~180字客观结论：当前走势与预期偏差、是否需要警惕或修正（勿含个人持仓成本）",
-  "matched_events": ["命中的关键新事件或价位突破说明，没有则写空数组"],
-  "action_code": "严格7选1：HOLD_WAIT | EMPTY_WAIT | WATCH_BUY | PARTIAL_TAKE_PROFIT | DEFENSIVE_TRIM | T1_LOCKED_HOLD | PAUSE_AND_REVISE",
-  "matched_playbook": "命中的原预案分支名称（如：核心操作思路 / 突破压力位应对 / 跌破支撑风控 / 缩量震荡处理 / 证伪风控暂停）",
-  "action_detail": "50~110字可执行纪律提示：结合当前现价所处支撑/压力区间、原预案对应条款以及用户持仓/T+1可卖股数给出克制应对建议"
-}}"""
+{LIGHT_CHECK_SCHEMA_BLOCK}"""
 
 
 def _resolve_quote_trade_date(quote: dict[str, Any] | None, as_of_date: str | None = None) -> str:
@@ -340,17 +337,38 @@ async def run_midweek_light_check(
         quotes = await asyncio.to_thread(fetch_tencent_quotes, [norm.tx_code], 6.0)
         quote = quotes.get(code)
 
+    pred_created_date = str(pred.get("created_at") or "")[:10]
+    use_direct_gemini_search = (
+        isinstance(deepseek_client, GeminiClient)
+        and bool(getattr(deepseek_client, "enable_search", False))
+        and not skip_external_fetch
+        and (
+            search_provider_name == "gemini_search"
+            or search_client is None
+            or not getattr(search_client, "enabled", False)
+        )
+    )
+
     web_items: list[dict[str, Any]] = []
     if skip_external_fetch:
         ann_items, news_items, cls_items = [], [], []
     else:
         async def _fetch_mw_web() -> list[dict[str, Any]]:
+            # When using GeminiClient directly with native Google Search enabled, skip separate blind pre-search
+            # so the patrol model searches directly with full awareness of invalidation_triggers, price_alerts & user_note!
+            if use_direct_gemini_search:
+                return []
             if search_client is None or not getattr(search_client, "enabled", False):
                 return []
             mw_q = f"{name} {code} {(user_note or '').strip() or '最新公告 异动 消息'}".strip()
             try:
                 if hasattr(search_client, "search"):
-                    rows = await search_client.search(mw_q, count=4, timeout=25.0)
+                    try:
+                        rows = await search_client.search(
+                            mw_q, count=5, timeout=90.0, after_date=pred_created_date
+                        )
+                    except TypeError:
+                        rows = await search_client.search(mw_q, count=5, timeout=90.0)
                     if hasattr(search_client, "drain_responses"):
                         for sr in search_client.drain_responses():
                             tracker.add("midweek_web_search", sr)
@@ -369,7 +387,7 @@ async def run_midweek_light_check(
                         stock_name=name,
                         code=code,
                         queries=[("周中快检", mw_q)],
-                        timeout=40.0,
+                        timeout=90.0,
                     )
                     for sr in res.get("responses") or []:
                         tracker.add("midweek_web_search", sr)
@@ -488,14 +506,41 @@ async def run_midweek_light_check(
         ensure_ascii=False,
     )
 
-    resp = await deepseek_client.chat(
-        system_prompt=build_light_check_system_prompt(prompt_overrides),
-        user_prompt=user_prompt,
-        temperature=0.15,
-        json_mode=True,
-    )
-    tracker.add("midweek_light_check", resp)
-    parsed = extract_json_object(resp.text)
+    sys_prompt = build_light_check_system_prompt(prompt_overrides)
+    if use_direct_gemini_search:
+        resp = await deepseek_client.generate(
+            system_prompt=sys_prompt,
+            user_prompt=user_prompt,
+            temperature=0.15,
+            use_google_search=True,
+            json_mode=False,
+            timeout=150.0,
+            thinking_budget=2048,
+        )
+        tracker.add("midweek_light_check", resp)
+        try:
+            parsed = extract_json_object(resp.text)
+        except ValueError:
+            fix_resp = await deepseek_client.generate(
+                system_prompt="你是严格的 JSON 格式化器。将输入内容无损整理为一个合法 JSON 对象，不加任何解释。",
+                user_prompt=resp.text,
+                temperature=0.0,
+                use_google_search=False,
+                json_mode=True,
+                timeout=60.0,
+                thinking_budget=256,
+            )
+            tracker.add("midweek_light_check", fix_resp)
+            parsed = extract_json_object(fix_resp.text)
+    else:
+        resp = await deepseek_client.chat(
+            system_prompt=sys_prompt,
+            user_prompt=user_prompt,
+            temperature=0.15,
+            json_mode=True,
+        )
+        tracker.add("midweek_light_check", resp)
+        parsed = extract_json_object(resp.text)
 
     severity = str(parsed.get("severity") or "NORMAL").upper()
     if severity not in {"NORMAL", "WARNING", "BLACK_SWAN"}:
@@ -536,6 +581,21 @@ async def run_midweek_light_check(
             }
         )
 
+    resp_gs = getattr(resp, "grounding_sources", []) or []
+    for wv in (parsed.get("web_verifications") or [])[:6]:
+        if isinstance(wv, dict):
+            w_site = str(wv.get("site") or "Google Search").strip()
+            w_url = str(wv.get("url") or "").strip()
+            if not w_url or not w_url.startswith(("http://", "https://")):
+                w_url = _match_grounding_url(w_site, resp_gs)
+            _push_material(
+                "联网检索",
+                wv.get("title") or "",
+                wv.get("snippet") or "",
+                w_url,
+                wv.get("date") or "",
+                w_site,
+            )
     for w in web_items[:5]:
         if isinstance(w, dict):
             _push_material(
@@ -546,7 +606,7 @@ async def run_midweek_light_check(
                 w.get("date") or "",
                 w.get("site") or "联网检索",
             )
-    for gs in getattr(resp, "grounding_sources", []) or []:
+    for gs in resp_gs:
         if isinstance(gs, dict):
             _push_material("联网检索", gs.get("title") or "", "", gs.get("url") or "", "", "Google检索")
     for a in ann_items[:4]:

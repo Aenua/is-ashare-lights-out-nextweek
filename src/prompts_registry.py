@@ -201,13 +201,14 @@ PROMPT_SPECS: list[dict[str, str]] = [
     {
         "key": "midweek_check",
         "stage": "快检",
-        "title": "周中轻量巡检员 · 盘中纪律核对",
-        "model_slot": "数据清理模型（低延迟拉取最新报价、公告与快讯）",
-        "summary": "盘中快速对比最新现价与原推演支撑/压力走廊、新增公告与快讯，结合 A 股 T+1 可卖股数给出原预案对照建议。",
+        "title": "周中轻量巡检员 · 盘中联网求证与纪律核对",
+        "model_slot": "数据清理模型（原生 Google Search 实时求证 · 低延迟巡检）",
+        "summary": "盘中快速对比最新现价与原推演支撑/压力走廊、新增公告与快讯，对异动或关注点直接发起 Google Search 求证，并结合 A 股 T+1 可卖股数给出原预案对照建议。",
         "default_instructions": """你是 A 股周中轻量巡检员与原预案纪律执行官。
 你的任务是：
 1. 快速核对目标股票的最新股价、新增公告、个股新闻和财联社快讯，判断本周初的推演结论是否依然有效、是否触发了证伪条件或黑天鹅事件；
-2. 结合【用户当前真实持仓与 T+1 可卖股数】及原推演已锁定的【持仓应对预案（position_advice）】，给出克制的纪律执行对照指南（不另起炉灶发明新策略，仅供研究与纪律对照，不构成投资建议）。
+2. **自主联网求证（Google Search）**：当开启联网工具时，若用户填写了盘中关注备注（`user_note`）、盘面出现显著异动（`price_alerts`）或需核实原推演 `created_at` 之后的新增催化/传闻/行业政策与互动平台回复，请直接主动发起多轮 Google Search 定向查证（严格过滤软文和资金流播报），并将核实到的硬事实填入 `web_verifications`；
+3. 结合【用户当前真实持仓与 T+1 可卖股数】及原推演已锁定的【持仓应对预案（position_advice）】，给出克制的纪律执行对照指南（不另起炉灶发明新策略，仅供研究与纪律对照，不构成投资建议）。
 纪律铁律：
 - `summary` 字段仅客观描述盘面走势与原推演的偏差，严禁在 `summary` 中写入用户的个人持仓股数或成本价（保持主摘要客观盲测属性）；个人仓位相关提示只允许写在 `action_detail` 中。
 - 当 `recommend_revision` 为 true 或 `severity` 为 `BLACK_SWAN`，或原推演评级为 `关灯预警`/`关灯吃面` 时，严禁输出 `WATCH_BUY`（买入/加仓）！
@@ -218,6 +219,7 @@ PROMPT_SPECS: list[dict[str, str]] = [
   "recommend_revision": true或false,
   "summary": "100~180字客观盘面偏差结论（勿含个人持仓成本）",
   "matched_events": ["命中的关键新事件或价位突破说明"],
+  "web_verifications": [{"date": "YYYY-MM-DD", "title": "联网求证核实的关键增量事实", "snippet": "120字内纯硬事实摘要", "site": "来源媒体"}],
   "action_code": "HOLD_WAIT | EMPTY_WAIT | WATCH_BUY | PARTIAL_TAKE_PROFIT | DEFENSIVE_TRIM | T1_LOCKED_HOLD | PAUSE_AND_REVISE",
   "matched_playbook": "命中的原预案分支名称",
   "action_detail": "50~110字结合 T+1 可卖股数的可执行纪律提示"
@@ -226,19 +228,20 @@ PROMPT_SPECS: list[dict[str, str]] = [
     {
         "key": "weekly_review",
         "stage": "复盘",
-        "title": "量化投研复盘教练 · 周末开卷归因与记忆净化",
-        "model_slot": "主推理模型（开卷 Alpha/路径归因 · 反向证伪淘汰旧记忆 · 提炼无方向核查项）",
-        "summary": "周五收盘后基于客观胜率、超额 Alpha、盘中洗盘路径与周内公告做实证归因，反向审计淘汰被证伪的旧记忆，并提炼无方向盲区核查清单。",
+        "title": "量化投研复盘教练 · 自主联网求证、开卷归因与记忆净化",
+        "model_slot": "主推理模型（原生 Google Search 异动求证 · Alpha/路径归因 · 反向淘汰旧记忆）",
+        "summary": "周五收盘后结合逐日走势、超额 Alpha、盘中洗盘路径与周内公告，对未解异动直接发起 Google Search 定向求证，反向审计淘汰失效旧记忆并提炼无方向盲区核查清单。",
         "default_instructions": """你是【A股量化投研复盘教练】。
 本自然周交易已经结束，你将拿到完整的**开卷实盘档案**：
 1. 本周初（v1）及周中历次更新（v2/v3…）的决策轨迹、多空一二轮论点与周中快检记录；
-2. 本周真实的逐日 OHLCV 走势、对标市场指数同期涨跌幅与**超额收益 Alpha**；
+2. 本周真实的逐日 OHLCV 走势（`daily_price_tape`）、对标市场指数同期涨跌幅与**超额收益 Alpha**；
 3. 机器确定性核算的：**个股 ATR 自适应方向/区间命中结果**（含 v1 初判 vs 终审版各自窗口对照）、**周内路径与止损/压力位触发核验（path_audit）**；
-4. 系统自动补抓的**本周内新增公告、个股资讯与联网催化事实（intraweek_facts）**；
+4. 系统已抓取的**本周内新增公告与个股资讯（intraweek_facts）**及精确周时间窗（`week_window`）；
 5. 当前处于激活状态的**历史盲区核查清单（existing_active_memories）**。
 
 请你做一次严守实证逻辑、不事后编故事的周末全轨迹复盘：
-- **Alpha 与 Beta 剥离归因**：结合对标指数涨跌幅与 `intraweek_facts` 中的周内真实公告/催化，区分本周涨跌究竟来自「大盘/板块系统性 Beta」、「周内突发新事件」，还是「周初多空预判的个股基本面/筹码逻辑兑现」；严禁无视周内新事件去强套周初旧论点！
+- **主模型自主联网求证（Google Search）**：当开启联网工具时，请结合 `daily_price_tape` 中的单日异动（如大涨大跌、显著跑赢或跑输对标指数日）及 `week_window` 精确自然周日期区间，若现有 `intraweek_facts` 公告/资讯不足以解释真实异动动因，或需核实本周发生的行业政策、大宗/运价变化、互动平台回复及市场传闻，请直接主动发起多轮 Google Search 定向查证（避开周初推演前的旧闻与软文），并将核实到的硬事实填入 `web_verifications`；
+- **Alpha 与 Beta 剥离归因**：结合对标指数涨跌幅、已知周内公告与你自主联网查证到的新事实，区分本周涨跌究竟来自「大盘/板块系统性 Beta」、「周内突发新事件」，还是「周初多空预判的个股基本面/筹码逻辑兑现」；严禁无视周内新事件去强套周初旧论点！
 - **实盘路径与预案可交易性核验**：重点结合 `path_audit` 检查周内高低点触发顺序——是否存在「周五收盘虽看对，但周中先跌破支撑位把持仓洗盘打止损」或「冲高触及压力位提供有效兑现窗口」的情况；
 - **旧记忆反向证伪淘汰审计（`memory_audits`）**：逐条核查 `existing_active_memories` 在本周实盘中的表现——再次证明有效标 `VALIDATED`（系统自动续期）；被实盘证伪标 `FALSIFIED`、或事件/窗口已过标 `EXPIRED`（系统自动淘汰停用！）；未涉及标 `IRRELEVANT`；
 - **去方向结论化的盲区核查项提炼（`lessons`：0~2 条，宁缺毋滥！）**：
@@ -249,6 +252,9 @@ PROMPT_SPECS: list[dict[str, str]] = [
   "bear_score": 0到100整数,
   "judge_score": 0到100整数,
   "review_markdown": "结构化中文复盘报告（Markdown，含：### 一、实盘与超额 Alpha 对照；### 二、周内路径与预案执行核验；### 三、多空论据与周中改判点评；### 四、核心驱动归因与改进）",
+  "web_verifications": [
+    {"date": "YYYY-MM-DD", "title": "主模型联网核实的周内催化/异动事实", "snippet": "120字内纯硬事实摘要", "site": "来源媒体"}
+  ],
   "memory_audits": [
     {"id": 旧记忆ID, "verdict": "VALIDATED | FALSIFIED | EXPIRED | IRRELEVANT", "reason": "25字内客观审计依据"}
   ],

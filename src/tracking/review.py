@@ -13,16 +13,29 @@ from src.data.kline import compute_window_performance_from_bars, fetch_tx_kline_
 from src.data.market_intel import fetch_stock_announcements, fetch_stock_news
 from src.db import Database, expire_stale_memories_in_conn, now_iso
 from src.debate.engine import get_prediction_detail
-from src.llm.clients import GeminiClient, build_clients_from_settings, extract_json_object
+from src.llm.clients import (
+    GeminiClient,
+    _match_grounding_url,
+    build_clients_from_settings,
+    extract_json_object,
+)
 
 CN_TZ = timezone(timedelta(hours=8))
 
-WEEKLY_REVIEW_SCHEMA_BLOCK = """严格输出 JSON 对象：
+WEEKLY_REVIEW_SCHEMA_BLOCK = """严格只输出一个合法 JSON 对象（不要在 JSON 外写多余解释）：
 {
   "bull_score": 0到100整数,
   "bear_score": 0到100整数,
   "judge_score": 0到100整数,
   "review_markdown": "结构化中文复盘报告（Markdown，含：### 一、实盘与超额 Alpha 对照；### 二、周内路径与预案执行核验；### 三、多空论据与周中改判点评；### 四、核心驱动归因与改进）",
+  "web_verifications": [
+    {
+      "date": "YYYY-MM-DD",
+      "title": "主模型联网核实的周内催化/政策/异动事实标题（未发起联网或无新增外部事实时返回空数组[]）",
+      "snippet": "120字内纯硬事实摘要（含具体日期、主体与核心因果）",
+      "site": "来源媒体或官方平台名"
+    }
+  ],
   "memory_audits": [
     {
       "id": 传入的existing_active_memories中的整数id(无旧记忆时返回空数组[]),
@@ -45,13 +58,14 @@ WEEKLY_REVIEW_SCHEMA_BLOCK = """严格输出 JSON 对象：
 WEEKLY_REVIEW_SYSTEM = f"""你是【A股量化投研复盘教练】。
 本自然周交易已经结束，你将拿到完整的**开卷实盘档案**：
 1. 本周初（v1）及周中历次更新（v2/v3…）的决策轨迹、多空一二轮论点与周中快检记录；
-2. 本周真实的逐日 OHLCV 走势、对标市场指数同期涨跌幅与**超额收益 Alpha**；
+2. 本周真实的逐日 OHLCV 走势（`daily_price_tape`）、对标市场指数同期涨跌幅与**超额收益 Alpha**；
 3. 机器确定性核算的：**个股 ATR 自适应方向/区间命中结果**（含 v1 初判 vs 终审版各自窗口对照）、**周内路径与止损/压力位触发核验（path_audit）**；
-4. 系统自动补抓的**本周内新增公告、个股资讯与联网催化事实（intraweek_facts）**；
+4. 系统已抓取的**本周内新增公告与个股资讯（intraweek_facts）**及精确周时间窗（`week_window`）；
 5. 当前处于激活状态的**历史盲区核查清单（existing_active_memories）**。
 
 请你做一次严守实证逻辑、不事后编故事的周末全轨迹复盘：
-- **Alpha 与 Beta 剥离归因**：结合对标指数涨跌幅与 `intraweek_facts` 中的周内真实公告/催化，区分本周涨跌究竟来自「大盘/板块系统性 Beta」、「周内突发新事件」，还是「周初多空预判的个股基本面/筹码逻辑兑现」；严禁无视周内新事件去强套周初旧论点！
+- **主模型自主联网求证（Google Search）**：当开启联网工具时，请结合 `daily_price_tape` 中的单日异动（如大涨大跌、显著跑赢或跑输对标指数日）及 `week_window` 精确自然周日期区间，若现有 `intraweek_facts` 公告/资讯不足以解释真实异动动因，或需核实本周发生的行业政策、大宗/运价变化、互动平台回复及市场传闻，请直接主动发起多轮 Google Search 定向查证（避开周初推演前的旧闻与软文），并将核实到的硬事实填入 `web_verifications`；
+- **Alpha 与 Beta 剥离归因**：结合对标指数涨跌幅、已知周内公告与你自主联网查证到的新事实，区分本周涨跌究竟来自「大盘/板块系统性 Beta」、「周内突发新事件」，还是「周初多空预判的个股基本面/筹码逻辑兑现」；严禁无视周内新事件去强套周初旧论点！
 - **实盘路径与预案可交易性核验**：重点结合 `path_audit` 检查周内高低点触发顺序——是否存在「周五收盘虽看对，但周中先跌破支撑位把持仓洗盘打止损」或「冲高触及压力位提供有效兑现窗口」的情况；
 - **旧记忆反向证伪淘汰审计（`memory_audits`）**：逐条核查 `existing_active_memories` 在本周实盘中的表现——若本周实盘再次证明该核查项有效则标 `VALIDATED`（系统自动续期）；若本周实盘直接证伪了该经验标 `FALSIFIED`、或该事件/财报窗口已过不再适用标 `EXPIRED`（系统将自动淘汰停用！）；若本周未涉及该场景标 `IRRELEVANT`；
 - **去方向结论化的盲区核查项提炼（`lessons`：0~2 条，宁缺毋滥！）**：
@@ -367,17 +381,27 @@ async def collect_intraweek_facts(
     after_date: str,
     until_date: str | None,
     search_client: Any = None,
+    run_web_search: bool = True,
 ) -> list[dict[str, Any]]:
-    """Fetch objective intra-week announcements, stock news, and web catalysts so review never guesses blindly."""
+    """Fetch objective intra-week announcements, stock news, and optional fallback web catalysts."""
     tasks: list[Any] = [
         fetch_stock_announcements(code, limit=12),
         fetch_stock_news(code, name=name, limit=12),
     ]
-    do_web = bool(search_client is not None and getattr(search_client, "enabled", False))
+    do_web = bool(run_web_search and search_client is not None and getattr(search_client, "enabled", False))
     if do_web:
-        ym = (until_date or after_date or "")[:7]
-        q = f"{name} {code} {ym} 公告 异动 催化 业绩 行业".strip()
-        tasks.append(search_client.search(q, count=5, freshness="oneWeek"))
+        span = f"{after_date}~{until_date}" if (after_date and until_date) else (until_date or after_date or "")[:10]
+        q = f"{name} {code} {span} 本周公告 盘中异动 行业催化".strip()
+
+        async def _call_fallback_web() -> list[dict[str, Any]]:
+            try:
+                return await search_client.search(
+                    q, count=5, freshness="oneWeek", timeout=120.0, after_date=after_date, until_date=until_date or ""
+                )
+            except TypeError:
+                return await search_client.search(q, count=5, freshness="oneWeek")
+
+        tasks.append(_call_fallback_web())
 
     results = await asyncio.gather(*tasks, return_exceptions=True)
     ann_res = results[0] if len(results) > 0 and isinstance(results[0], dict) else {}
@@ -677,6 +701,18 @@ async def run_weekly_review(
     review_after_date = resolve_review_after_date(v1_pred)
     bench_code, bench_name = resolve_benchmark_for_symbol(code)
 
+    use_main_google_search = (
+        isinstance(gemini_client, GeminiClient)
+        and bool(getattr(gemini_client, "enable_search", False))
+        and not skip_fact_fetch
+        and actual_override is None
+    )
+    use_fallback_pre_search = (
+        not skip_fact_fetch
+        and search_client is not None
+        and getattr(search_client, "enabled", False)
+        and (not use_main_google_search or search_provider_name != "gemini_search")
+    )
     all_bars: list[dict[str, Any]] | None = None
     bench_bars: list[dict[str, Any]] | None = None
     intraweek_facts: list[dict[str, Any]] = []
@@ -710,6 +746,7 @@ async def run_weekly_review(
                     after_date=review_after_date,
                     until_date=week_end_date,
                     search_client=search_client,
+                    run_web_search=use_fallback_pre_search,
                 )
             )
         gathered = await asyncio.gather(*fetch_coros, return_exceptions=True)
@@ -724,7 +761,7 @@ async def run_weekly_review(
 
         if len(gathered) > 2 and isinstance(gathered[2], list):
             intraweek_facts = gathered[2]
-        if not skip_fact_fetch and search_client is not None and getattr(search_client, "enabled", False):
+        if use_fallback_pre_search:
             if hasattr(search_client, "drain_responses"):
                 for sr in search_client.drain_responses():
                     tracker.add("review_web_search", sr)
@@ -918,6 +955,10 @@ async def run_weekly_review(
             "stock": f"{name}({code})",
             "week_label": v1_pred["week_label"],
             "iso_week": final_pred.get("iso_week") or v1_pred.get("iso_week") or "",
+            "week_window": {
+                "after_date": review_after_date,
+                "until_date": week_end_date or "",
+            },
             "benchmark": {
                 "symbol": bench_code,
                 "name": bench_name,
@@ -972,15 +1013,82 @@ async def run_weekly_review(
         ensure_ascii=False,
     )
 
+    rev_sys_prompt = build_weekly_review_system_prompt(prompt_overrides)
     resp = await gemini_client.generate(
-        system_prompt=build_weekly_review_system_prompt(prompt_overrides),
+        system_prompt=rev_sys_prompt,
         user_prompt=review_prompt,
         temperature=0.2,
-        use_google_search=False,
-        json_mode=True,
+        use_google_search=use_main_google_search,
+        json_mode=not use_main_google_search,
     )
     tracker.add("weekly_review", resp)
-    parsed = extract_json_object(resp.text)
+    try:
+        parsed = extract_json_object(resp.text)
+    except ValueError:
+        fix_resp = await gemini_client.generate(
+            system_prompt="你是严格的 JSON 格式化器。将输入内容无损整理为一个合法 JSON 对象，不加任何解释。",
+            user_prompt=resp.text,
+            temperature=0.0,
+            use_google_search=False,
+            json_mode=True,
+        )
+        tracker.add("weekly_review_json_fix", fix_resp)
+        parsed = extract_json_object(fix_resp.text)
+
+    # Merge main-model Google Search verifications & real grounding URLs into intraweek_facts for UI transparency
+    resp_gs = getattr(resp, "grounding_sources", []) or []
+    seen_fact_norms = {
+        re.sub(r"[\s\W_]+", "", str(f.get("title") or "").lower())[:26]
+        for f in intraweek_facts
+        if isinstance(f, dict) and f.get("title")
+    }
+    used_gs_urls = {str(f.get("url") or "").strip() for f in intraweek_facts if isinstance(f, dict) and f.get("url")}
+    for wv in (parsed.get("web_verifications") or [])[:6]:
+        if not isinstance(wv, dict):
+            continue
+        t = str(wv.get("title") or "").strip()
+        if not t:
+            continue
+        norm_t = re.sub(r"[\s\W_]+", "", t.lower())[:26]
+        if not norm_t or norm_t in seen_fact_norms:
+            continue
+        seen_fact_norms.add(norm_t)
+        w_site = str(wv.get("site") or "Google Search").strip()
+        w_url = str(wv.get("url") or "").strip()
+        if not w_url or not w_url.startswith(("http://", "https://")):
+            w_url = _match_grounding_url(w_site, resp_gs)
+        if w_url:
+            used_gs_urls.add(w_url)
+        intraweek_facts.append(
+            {
+                "kind": "主模型联网求证",
+                "title": t,
+                "snippet": str(wv.get("snippet") or "").strip()[:220],
+                "date": str(wv.get("date") or "").strip()[:16],
+                "url": w_url,
+                "source": w_site,
+                "is_risk_flag": False,
+            }
+        )
+    for gs in resp_gs[:6]:
+        if not isinstance(gs, dict):
+            continue
+        g_url = str(gs.get("url") or "").strip()
+        g_title = str(gs.get("title") or "").strip()
+        if not g_url or g_url in used_gs_urls:
+            continue
+        used_gs_urls.add(g_url)
+        intraweek_facts.append(
+            {
+                "kind": "主模型联网求证",
+                "title": g_title or g_url,
+                "snippet": "",
+                "date": "",
+                "url": g_url,
+                "source": "Google Search",
+                "is_risk_flag": False,
+            }
+        )
 
     bull_score = float(parsed.get("bull_score") or 50)
     bear_score = float(parsed.get("bear_score") or 50)
