@@ -26,6 +26,29 @@ Capital-market deliberation by large language models routinely fails along four 
 | **2. Physical Context Isolation & Two-Round Confrontation** | Enforce strict information walls where statistical bias arises, then compel direct cross-rebuttal under neutral audit. | • **Blind Round-1 Isolation (`Bull R1` ‖ `Bear R1`)**: Bull and Bear agents execute concurrently without seeing each other's arguments, user holdings, or historical lessons.<br>• **Non-Anchoring First Hearing (`Judge R1` → `Fact-Checker` → `Round 2`)**: `Judge R1` is forbidden from issuing an early directional verdict; following on-demand external verification (`0–3` searches) and neutral numerical/semantic auditing, `Bull R2` and `Bear R2` confront each other's Round-1 theses before `Judge R2` adjudicates.<br>• **Post-Verdict Position Mapping (`Judge R2` → `Position Advice`)**: Personal share count and cost basis remain physically withheld until the objective market verdict is locked. |
 | **3. Prefix-Cache Alignment & Self-Purifying Memory** | Maximize implicit prefix-cache hits across blind calls while preventing historical post-mortems from degenerating into directional echo chambers. | • **Byte-Identical Shared `systemInstruction`**: All 7 blind deliberation calls share an identical lossless dossier prefix, activating **Implicit Prefix Caching** (90% cached-input discount on Gemini 2.5/3/4 tiers).<br>• **Falsifiable Non-Directional Checklist**: Weekend reviews audit prior memories against realized price action (`VALIDATED` renews TTL; `FALSIFIED`/`EXPIRED` auto-retires), quarantine directional or weekday superstitions, and expose surviving rules strictly to the Judge as a non-directional blind-spot checklist. |
 
+#### 1. Epistemology of Multi-Agent Debate: Orthogonal Recall & Falsification vs. Naive Roleplay
+
+Naive "Bull vs. Bear" roleplay—merely instructing two LLM instances to argue opposing stances—frequently degenerates into pseudoscientific theater. Empirical multi-agent research and buy-side investment practice expose three inherent traps in unverified debate, each of which must be neutralized structurally:
+
+| Pathology of Naive LLM Debate | Failure Mechanism in Financial Markets | Structural Countermeasure in `lights-out` |
+| :--- | :--- | :--- |
+| **1. False Balance (Forced Symmetry)** | Real equities are rarely `50/50`: a deteriorating breakdown may be `90%` bearish vs. `10%` bullish. Forcing both roles to fabricate four equal-weight arguments inflates trivialities and causes the Judge to collapse most verdicts into muddy neutrality (`SIDEWAYS`). | • **Asymmetric Concession Protocol**: Round-1 prompts require honest downward adjustment of `stance_strength` and `confidence` when primary data is lopsided, plus mandatory self-disclosure of `weak_link`; Round-2 explicitly rewards `concessions` when claims are falsified rather than penalizing retreat. |
+| **2. Rhetoric Over 5-Day Base Rates** | Bearish warnings ("goodwill is 24% of equity!") always sound rhetorically prudent, even when the next impairment window is months away and the 5-day trigger probability is near zero—allowing chronic background flaws to drown imminent short-horizon catalysts. | • **Horizon-Scoped Calibration**: Every prompt and Judge rubric anchors strictly to the `remaining_trading_days` calendar window, $\sqrt{t/5}$ ATR bands, and imminent `key_watch_dates`, distinguishing unpriced 5-day marginal triggers from static background conditions. |
+| **3. Autoregressive Commitment vs. Same-Weights Echo** | Left to a single context, autoregressive decoding commits to whichever tone appears in its opening tokens (skewed heavily bullish by 90%+ Buy-rated A-share sell-side coverage); yet debating without ground-truth verification merely samples the same model weights twice. | • **Orthogonal High-Recall Scan + Raw-ID Falsification**: Round-1 isolation serves not as theatrical quarrel, but as **orthogonal recall** sweeping all 45 feeds from opposite priors; truth is then filtered—not argued—into existence by `<1ms` Python `[ID]`/ex-rights verifiers and the zero-stance `dispute_fact_check` auditor. |
+
+> **Epistemic Boundary**: In financial econometrics, a single 5-trading-day window sits in a low signal-to-noise band between microstructure momentum and quarterly fundamental realization. This workbench is engineered as an **anti-bias stress-testing and execution-discipline harness**—asymmetric downside protection via pre-committed invalidation lines and `T+1` guardrails—rather than a deterministic price oracle.
+
+#### 2. Unleashing Frontier Reasoning & Avoiding Harness Debt
+
+**Harness Debt** arises when engineers erect heavy cognitive crutches to compensate for early, weaker models—lossy pre-summarization stages, rigid keyword templates, micro-scripted reasoning chains, and mandatory tool loops—that subsequently **blindfold and throttle frontier reasoning models** as model intelligence scales. `lights-out` explicitly strips away cognitive crutches while retaining only objective environmental verifiers:
+
+| Legacy "Cognitive Crutch" *(Harness Debt Avoided)* | Why It Throttles Frontier Models | Aging-Proof Design in `lights-out` *(Appreciates with Model Scaling)* |
+| :--- | :--- | :--- |
+| **Pre-Debate Weak-Model Digest (`fact_sheet` LLM Summary)** | Caps the flagship model's analytical ceiling at whatever subtle cross-table anomalies (e.g., contract-liability vs. OCF divergence) the cheap summarizer discarded, while adding serial latency. | **100% Lossless Raw Dossier**: Ablated completely. The frontier model inspects all 45 quantitative tables, primary filings, and 2,000-char management Q&A transcripts verbatim under one cached `systemInstruction`. |
+| **Rigid Sector Keyword Templates & Mandatory Tool Loops** | Forces brittle boilerplate queries across radically different industries and wastes latency/cost on ritualistic Round-2 searches when primary filings already answer the dispute. | **Autonomous Hypothesis Search & `0–3` On-Demand Follow-Up**: Primed with the 45-source baseline, the search model autonomously selects the 1–2 true sector pricing variables; `Judge R1` emits `[]` (`0` calls) whenever external facts are already covered. |
+| **Uniform Thinking Throttles or Micro-Scripted Factor Weights** | Dictating fixed heuristic weights or choking reasoning tokens prevents frontier thinking models from performing deep multi-hop causal synthesis across conflicting feeds. | **Uncapped Native Thinking Where Synthesis Matters**: `thoughtsTokenCount` runs uncapped across all 7 deliberation, audit, and empirical review calls—capped (`thinking_budget=1024`) strictly on mechanical post-verdict mapping (`position_advice`) and fast intraday checks. |
+| **Prompt-Based Self-Policing of Math & Settlement Rules** | Wastes reasoning capacity on square-root arithmetic, `[ID]` bookkeeping, and `T+1` share counting where probabilistic tokens remain error-prone. | **Pure Environmental Boundaries**: Python never dictates *how* the model weighs valid evidence; Python enforces *only* external physical truth ($\sqrt{t/5}$ bands, `[ID]` existence, pre-split flags, `T+1` ledger law, and weekend empirical falsification). |
+
 ---
 
 ### II. Complete Lifecycle Workflows: Deliberation, Mid-Week Check & Weekend Review
@@ -222,6 +245,29 @@ node --check src\app\static\app.js
 | **一、确定性环境层脚手架** | 凡属算术折算、交易日历、引证编号真伪、除权跨度排雷与 `T+1` 交收规则，悉数交由 `<1ms` 的 Python 确定性代码裁断，绝不令大模型心算。 | • **45 源 100% 无损共享底稿**：全量结构化总表与公告、研报、调研问答、快讯原文（`[Q/T/C/F/R/A/N/W/M#]`）由 Python 直接封装，废除有损且阻塞的小模型前置摘要。<br>• **0ms 确定性校验器（`src/debate/verifiers.py`）**：直算剩余交易日 $\sqrt{t/5}$ ATR 与近 52 周 `P10/P50/P90` 历史波动带；执行支持否定语义排除的硬风险与除权前目标价扫描；核验多空引证 `[ID]`/URL 真实性并拦截无编号自由编造；终审落槌后自动修正支撑/压力位与区间倒挂。<br>• **账本与精确计费**：4 位小数持仓成本、A 股 `T+1` 可卖股数重放，以及基于 Gemini `usageMetadata` 的全操作追加式费用账本（`usage_events`）。 |
 | **二、物理级上下文隔离与两轮正面交锋** | 在统计偏误发生处施行物理级信息隔离，再以二轮正面交叉反驳拆穿片面叙事。 | • **首轮背靠背盲测（`Bull R1` ‖ `Bear R1`）**：多空并行独立举证，彼此不可见，且同时物理屏蔽个人持仓成本与历史复盘记忆（零历史先验污染）。<br>• **一审禁站队与中立事实审计（`Judge R1` → `中立审计` → `Round 2`）**：一审裁判严禁提前定性涨跌；经按需二次外搜（`0~3` 路）与中立审计员逐编号复核数值/除权口径后，多空于第 2 轮首次直面对方论点展开交叉反击与诚实让步，最终由 `Judge R2` 落槌。<br>• **盲测成本解耦（`Judge R2` → `Position Advice`）**：客观行情评级完全锁定后，方才读取个人持仓与均价映射四情景应对预案。 |
 | **三、前缀缓存对齐与自我净化记忆闭环** | 跨盲审节点吃满隐式前缀缓存折扣，同时防止复盘记忆演变为“看图说话”的回音室。 | • **字节级一致的 `systemInstruction`**：全部 7 个盲审调用共享同一无损卷宗前缀，自动激活 Gemini 2.5/3/4 **隐式前缀缓存**（命中部分按标准输入单价 `10%` 计费）。<br>• **可证伪之无方向盲区核查清单**：周末开卷复盘反向考核旧记忆（`VALIDATED` 验证续期、`FALSIFIED`/`EXPIRED` 自动淘汰停用），正则拦截方向性教条与日历迷信，仅以《无方向防漏查清单》注入裁判席。 |
+
+#### 1. 多空辩论之科学性辨析：破除「伪对称戏剧」，行「正交检索与原编号证伪」
+
+倘若仅令两个大模型简单扮演多头与空头对吵两轮（朴素多智能体角色扮演），非但难以求真，反而极易堕入伪科学之窠臼。结合前沿多智能体辩论实证研究与买方投委会决策实践，本系统针对朴素辩论的三大固有陷阱施以结构性矫治：
+
+| 朴素多空辩论之固有陷阱 | 在证券投研中的失真机理 | 本系统的结构性矫治规程 |
+| :--- | :--- | :--- |
+| **一、强行对等谬误**<br>*(False Balance)* | 真实市场鲜有五五对等：破位恶化之标的往往系「九分利空对一分利多」。若强迫弱势方硬凑四条论据，大模型必以华丽修辞将边角料注水放大，最终诱使裁判和稀泥，令结论大面积坍缩为平庸的「震荡磨人」。 | • **非对称认怂机制**：首轮明确要求在基本面或资金面单边孱弱时诚实调低 `stance_strength` 与 `confidence`，并强制自曝 `weak_link`；二轮专设 `concessions`（诚实让步字段），被审计证伪处必须坦承退让而非死辩到底。 |
+| **二、修辞杀伤力混淆基准概率**<br>*(Rhetoric vs. Base Rate)* | 辩论场上空方天然占尽修辞便宜（如高呼“商誉高企恐暴雷”听似极度审慎，实则距年报窗口尚远，下周 5 日内触发定价之基准概率不足 3%），易令“听似骇人的慢变量”淹没“下周即刻定价的快变量”。 | • **严格时间窗与边际触发器锚定**：全流程紧扣 `remaining_trading_days` 剩余交易日历、$\sqrt{t/5}$ 客观波幅带与目标周 `key_watch_dates`，强制区分「长期静态背景板」与「下周 5 日内具催化触发器的边际定价变量」。 |
+| **三、自回归路径依赖与同源回声**<br>*(Commitment Bias vs. Echo)* | 单模型自回归生成极易受首段定调绑架（在 A 股超 90% 卖方唱多语料诱导下尤甚，一旦开篇写利多，后续注意力便自动向维护首段倾斜）；反之，若无外部硬核验，同源权重左右互搏亦无法凭空产生真知。 | • **正交高召回扫描 + 原编号证伪筛查**：首轮背靠背隔离之科学本质并非“演戏吵架”，而是以两束正交探照灯对 45 源卷宗做**无遗漏高召回扫描**；真理并非“吵”出，而是经 `<1ms` Python 编号/除权对账与零立场 `dispute_fact_check` **逐编号证伪筛出**。 |
+
+> **科学认知边界**：在金融计量学中，单周（5 个交易日）处于高频盘口微观动量与季度基本面兑现之间的高噪音夹层，长期方向胜率存在客观统计上限。本系统之科学定位并非“预测下周必涨代码的算命圣杯”，而是**通过前置反方压力测试、锁死量化证伪红线与执行 `T+1` 禁买护栏，实现「看错少亏、看对拿住」的非对称风控决策脚手架**。
+
+#### 2. 释放前沿大模型推理上限与消弭「脚手架技术债（Harness Debt）」
+
+所谓 **「脚手架技术债（Harness Debt）」**，系指早期大模型能力孱弱时，工程端不得不搭建繁复的「认知拐杖」——诸如前置小模型有损摘要、僵化行业关键词模板、微操式思维链拆解与形式主义固定工具循环；当底层模型跃迁至新一代前沿推理模型（如 `gemini-4-carbon`）后，昔日的拐杖反而沦为**蒙蔽模型视野、锁死推理上限的负资产**。本系统在架构演进中刻意剥离一切认知拐杖，仅保留随模型进化持续增值的客观环境边界：
+
+| 传统 Agent 常见「认知拐杖」<br>*(已规避之 Harness Debt)* | 为何会限制顶级大模型能力 | 本系统的「无债化」设计<br>*(随模型升级持续增值)* |
+| :--- | :--- | :--- |
+| **前置弱模型串行摘要**<br>*(如 `fact_sheet` 预压缩)* | 旗舰模型的视野上限被前置小模型彻底锁死——诸如「合同负债高增但经营现金流背离」「研报目标价系除权前旧价」等跨表微细破绽在摘要阶段即被抹平，且徒增串行等待。 | **45 源 100% 无损原文直喂**：彻底消融前置 LLM 摘要环节。前沿推理模型在同一字节级共享 `systemInstruction` 下直接审阅全量结构化总表、公告与 2,000 字完整调研问答实录，自由捕捉跨表非线性关联并吃满前缀缓存。 |
+| **僵化搜索词模板与固定轮次空搜** | 以死板正则词表套用千差万别的行业（军工看注入、航运看运价、半导体看管制），或在事实早已齐备时仍机械跑满多轮联网调用。 | **自主定题深挖与 `0~3` 路按需追证**：前置 45 源底牌后，赋予检索模型自主锁定该行业 1~2 个核心定价变量并多轮顺藤摸瓜之自由；一审若判定现有卷宗已覆盖外部事实，直接返回 `[]`（`0` 次空搜）。 |
+| **一刀切阉割思考预算或写死因子权重** | 在提示词中强行规定机械评分权重或全局压低思考 Token，会剥夺推理模型在复杂多空矛盾中做多跳因果权衡的能力。 | **核心思辨全开原生深度思考（Uncapped Thinking）**：在立论、一审、中立事实审计、二轮交锋、终审及周末归因等全部核心推理节点完全放开模型原生 `thoughtsTokenCount`，仅在终审锁定后的机械格式映射（`position_advice`）与盘中低延迟快检（`1024`）做精准限流。 |
+| **靠提示词叮嘱模型自检算术与交收制度** | 消耗宝贵推理注意力去心算开根号、核对证据编号存在性或盘算 `T+1` 可卖股数，既浪费智力又易出错。 | **严守「推理自由」与「物理真值」边界**：Python 绝不微操模型如何权衡商业逻辑，只负责托底外部客观物理法则（$\sqrt{t/5}$ 算术、`[ID]` 真伪、除权标注、`T+1` 交收铁律与周末实盘反向证伪）——模型越强，推理越深，脚手架越稳。 |
 
 ---
 
