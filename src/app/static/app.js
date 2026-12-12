@@ -27,6 +27,7 @@ const state = {
   stockScoreboard: null,
   debateRunning: false,
   midweekChecks: {},
+  weeklyReviews: {},
   activeWeekStackId: {}, // transient { [wkKey]: predId }, resets to latest version on page refresh
   predDeckPage: 0,
   predDeckPageDir: 0,
@@ -3135,6 +3136,12 @@ function _buildSingleHistoryCardHtml(p, g, { isStacked = false, depth = 0 } = {}
   const isCheckDone = mw?.status === "done";
   const isCheckErr = mw?.status === "error";
 
+  const wr = _getWeeklyReviewTaskState(p, g?.items);
+  const wrTargetId = wr?.targetPredId || p.id;
+  const isReviewing = wr?.status === "running";
+  const isReviewDone = wr?.status === "done";
+  const isReviewErr = wr?.status === "error";
+
   let cardStateCls = "";
   let fxHtml = "";
   let footerHtml = `
@@ -3144,7 +3151,20 @@ function _buildSingleHistoryCardHtml(p, g, { isStacked = false, depth = 0 } = {}
           <button type="button" class="pred-icon-btn" data-tip="周末复盘" aria-label="本周全轨迹复盘" onclick="event.stopPropagation(); triggerWeeklyReview(${p.id})">${iconReview}</button>
         </div>`;
 
-  if (isChecking) {
+  if (isReviewing) {
+    cardStateCls = " is-checking";
+    fxHtml = `
+      <div class="pred-check-fx" aria-hidden="true">
+        <div class="pred-check-beam"></div>
+      </div>`;
+    footerHtml = `
+        <div class="pred-card-footer pred-check-footer is-running" onclick="event.stopPropagation()">
+          <span class="pred-check-status">
+            <span class="pred-check-pulse-icon">${iconReview}</span>
+            <span>周末复盘中...</span>
+          </span>
+        </div>`;
+  } else if (isChecking) {
     cardStateCls = " is-checking";
     fxHtml = `
       <div class="pred-check-fx" aria-hidden="true">
@@ -3156,6 +3176,51 @@ function _buildSingleHistoryCardHtml(p, g, { isStacked = false, depth = 0 } = {}
             <span class="pred-check-pulse-icon">${iconCheck}</span>
             <span>周中快检中...</span>
           </span>
+        </div>`;
+  } else if (isReviewDone) {
+    const rv = wr.review || {};
+    const dHit = Boolean(rv.direction_hit);
+    const rHit = Boolean(rv.range_hit);
+    const whipsaw = Boolean(rv.analytics?.path_audit?.stop_whipsaw_risk);
+    const revTone = whipsaw ? "warn" : dHit ? "ok" : "warn";
+    const revLabel =
+      whipsaw && dHit
+        ? "复盘·中途洗盘"
+        : dHit && rHit
+        ? "复盘·双命中"
+        : dHit
+        ? "复盘·方向命中"
+        : rHit
+        ? "复盘·区间命中"
+        : "复盘·已完成";
+    const alphaPart = rv.alpha_pct != null ? ` · Alpha ${fmtPct(rv.alpha_pct)}` : "";
+    const revTip = `实盘 ${fmtPct(rv.actual_pct)}${alphaPart} · 评分 ${Math.round(rv.bull_score || 0)}/${Math.round(rv.bear_score || 0)}/${Math.round(rv.judge_score || 0)}`;
+    cardStateCls = ` has-check-result tone-${revTone}`;
+    footerHtml = `
+        <div class="pred-card-footer pred-check-footer is-done tone-${revTone}" onclick="event.stopPropagation()" title="${esc(revTip)}">
+          <span class="pred-check-result-tag">
+            <span class="pred-check-dot"></span>
+            <span>${esc(revLabel)}</span>
+          </span>
+          <div class="pred-check-actions">
+            <button type="button" class="pred-check-view-btn" onclick="event.stopPropagation(); viewWeeklyReviewResult(${wrTargetId})">查看</button>
+            <button type="button" class="pred-check-dismiss-btn" title="收起" aria-label="收起复盘提示" onclick="event.stopPropagation(); dismissWeeklyReviewState(${wrTargetId})">✕</button>
+          </div>
+        </div>`;
+  } else if (isReviewErr) {
+    const errMsg = wr.errorMessage || "周末复盘失败";
+    const isPremature = /尚未收盘|尚未结束/.test(errMsg);
+    cardStateCls = " has-check-result tone-danger";
+    footerHtml = `
+        <div class="pred-card-footer pred-check-footer is-done tone-danger" onclick="event.stopPropagation()" title="${esc(errMsg)}">
+          <span class="pred-check-result-tag">
+            <span class="pred-check-dot"></span>
+            <span>${isPremature ? "尚未收盘" : "复盘失败"}</span>
+          </span>
+          <div class="pred-check-actions">
+            ${isPremature ? "" : `<button type="button" class="pred-check-view-btn" onclick="event.stopPropagation(); triggerWeeklyReview(${wrTargetId})">重试</button>`}
+            <button type="button" class="pred-check-dismiss-btn" title="收起" aria-label="收起提示" onclick="event.stopPropagation(); dismissWeeklyReviewState(${wrTargetId})">✕</button>
+          </div>
         </div>`;
   } else if (isCheckDone) {
     const sev = String(mw.check?.severity || "NORMAL").toUpperCase();
@@ -5687,6 +5752,9 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
 
     // Terminal Macro Node: 周末复盘 ("review") — Front-page editorial layout matching 结论 & 快检
     if (!rev) {
+      const wrTask = _getWeeklyReviewTaskState(p, versionsAsc);
+      const wrRunning = wrTask?.status === "running";
+      const wrErr = wrTask?.status === "error" ? wrTask.errorMessage : "";
       return `
         <section class="ed-chapter ed-stage-panel ed-front" id="stage-review">
           <header class="ed-front-head">
@@ -5694,15 +5762,24 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
               <span class="ed-front-dot tone-calm" aria-hidden="true"></span>
               <span>周末复盘</span>
               <span class="ed-front-sep" aria-hidden="true"></span>
-              <span>待执行</span>
+              <span>${wrRunning ? "正在拉取真实周 K 与周内公告复盘..." : "待执行"}</span>
             </div>
-            <h2 class="ed-front-title tone-calm">待收盘复盘</h2>
+            <h2 class="ed-front-title tone-calm">${wrRunning ? "周末复盘中..." : "待收盘复盘"}</h2>
             <div class="ed-front-standfirst">
-              <p class="ed-prose-p">本周尚未生成终局复盘。周五 15:00 收盘后可执行复盘，系统将自动拉取真实周 K 线核验方向与区间命中率，对多、空、裁判三方打分，并提炼长期反思记忆。</p>
+              <p class="ed-prose-p">本周尚未生成终局复盘。周五 15:00 收盘后可执行复盘，系统将自动补抓周内公告与对标指数 K 线，核验 ATR 自适应命中率、超额 Alpha 与盘中止损路径，并提炼结构性反思纪律。</p>
             </div>
             ${
               p.id > 0
-                ? `<div style="margin-top:20px;"><button type="button" class="pill-btn primary sm" onclick="triggerWeeklyReview(${p.id})">立即执行周末复盘</button></div>`
+                ? `<div style="margin-top:20px;">
+                    <button type="button" class="pill-btn primary sm" ${wrRunning ? "disabled" : ""} onclick="triggerWeeklyReview(${p.id})">
+                      ${wrRunning ? "周末复盘中..." : "立即执行周末复盘"}
+                    </button>
+                  </div>`
+                : ""
+            }
+            ${
+              wrErr
+                ? `<p class="ed-front-note" style="margin:12px 0 0; color:#ff9e9c;">${esc(wrErr)}</p>`
                 : ""
             }
           </header>
@@ -7052,14 +7129,72 @@ function renderReportPageActions(p) {
       </button>`;
   }
 
+  const wr = _getWeeklyReviewTaskState(p, p.versions);
+  const wrTargetId = wr?.targetPredId || p.id;
+  let reviewControlHtml = `<button type="button" class="circle-icon-btn" data-tip="周末复盘" aria-label="本周全轨迹复盘" onclick="triggerWeeklyReview(${p.id})">${iconReview}</button>`;
+  if (wr?.status === "running") {
+    reviewControlHtml = `
+      <span class="report-mw-pill is-running">
+        <span class="pred-check-pulse-icon">${iconReview}</span>
+        <span>周末复盘中...</span>
+      </span>`;
+  } else if (wr?.status === "done") {
+    const rv = wr.review || {};
+    const whipsaw = Boolean(rv.analytics?.path_audit?.stop_whipsaw_risk);
+    const revTone = whipsaw ? "warn" : rv.direction_hit ? "ok" : "warn";
+    reviewControlHtml = `
+      <button type="button" class="report-mw-pill is-done tone-${revTone}" title="点击查看周末复盘结果" onclick="viewWeeklyReviewResult(${wrTargetId})">
+        <span class="pred-check-dot"></span>
+        <span>复盘完成 · 查看</span>
+      </button>`;
+  } else if (wr?.status === "error") {
+    const isPremature = /尚未收盘|尚未结束/.test(wr.errorMessage || "");
+    reviewControlHtml = `
+      <button type="button" class="report-mw-pill is-done tone-danger" title="${esc(wr.errorMessage || "周末复盘失败")}" onclick="${isPremature ? `dismissWeeklyReviewState(${wrTargetId})` : `triggerWeeklyReview(${p.id})`}">
+        <span class="pred-check-dot"></span>
+        <span>${isPremature ? "尚未收盘" : "复盘失败 · 重试"}</span>
+      </button>`;
+  }
+
   actionsEl.innerHTML = `
     ${logsBtnHtml}
     <button type="button" class="circle-icon-btn" data-tip="导出 Markdown" aria-label="导出 Markdown 文档" onclick="exportPredictionMarkdown(${p.id})">${iconExport}</button>
     ${checkControlHtml}
     <button type="button" class="circle-icon-btn warn" data-tip="更新推演" aria-label="更新本周推演" onclick="triggerUpdateWeekDebate()">${iconRevise}</button>
-    <button type="button" class="circle-icon-btn" data-tip="周末复盘" aria-label="本周全轨迹复盘" onclick="triggerWeeklyReview(${p.id})">${iconReview}</button>
+    ${reviewControlHtml}
     <button type="button" class="circle-icon-btn warn" data-tip="删除此版" aria-label="删除推演记录" onclick="deletePrediction(${p.id}, true)">${iconTrash}</button>
   `;
+}
+
+function _getWeeklyReviewTaskState(pred, siblingItems) {
+  if (!pred) return null;
+  if (state.weeklyReviews[pred.id]) return state.weeklyReviews[pred.id];
+  const sibs = Array.isArray(siblingItems) ? siblingItems : [];
+  for (const s of sibs) {
+    if (s && state.weeklyReviews[s.id]) return state.weeklyReviews[s.id];
+  }
+  return null;
+}
+
+function _clearWeeklyReviewTaskForIds(ids) {
+  for (const id of ids) {
+    if (id != null) delete state.weeklyReviews[id];
+  }
+}
+
+function _syncReportViewForReviewTask(predId) {
+  const reportView = document.getElementById("prediction-report-view");
+  if (!reportView || reportView.style.display === "none" || state.viewingLiveDebate || !state.currentPrediction) {
+    return false;
+  }
+  const cur = state.currentPrediction;
+  const curIds = new Set([Number(cur.id), ...((cur.versions || []).map((v) => Number(v.id)))]);
+  if (!curIds.has(Number(predId))) return false;
+  renderReportPageActions(cur);
+  if (state.reportActiveNode === "review" && !cur.weekly_review) {
+    renderPredictionReportPage(cur, "review");
+  }
+  return true;
 }
 
 function _syncReportActionsIfMatching(predId) {
@@ -7190,33 +7325,101 @@ window.triggerMidweekRevision = async function (predId) {
   }
 };
 
+window.viewWeeklyReviewResult = async function (predId) {
+  delete state.weeklyReviews[predId];
+  renderStockPredictionsUI();
+  await openPredictionReport(predId, "review");
+};
+
+window.dismissWeeklyReviewState = function (predId) {
+  delete state.weeklyReviews[predId];
+  renderStockPredictionsUI();
+  _syncReportViewForReviewTask(predId);
+};
+
 window.triggerWeeklyReview = async function (predId) {
-  if (!(Number(predId) > 0)) return;
-  if (state._weeklyReviewInflight) {
-    showToast("正在生成周末复盘，请稍候...");
-    return;
+  const numId = Number(predId);
+  if (!(numId > 0)) return;
+  if (state.weeklyReviews[numId]?.status === "running") return;
+
+  const matchedPred =
+    (state.stockPredictions || []).find((it) => Number(it.id) === numId) ||
+    (Number(state.currentPrediction?.id) === numId ? state.currentPrediction : null);
+  if (matchedPred) {
+    const wkSibs = (state.stockPredictions || []).filter(
+      (it) => it.symbol === matchedPred.symbol && (it.iso_week || it.week_label) === (matchedPred.iso_week || matchedPred.week_label)
+    );
+    if (wkSibs.some((it) => state.weeklyReviews[it.id]?.status === "running")) return;
+    _clearWeeklyReviewTaskForIds(wkSibs.map((it) => it.id));
   }
-  state._weeklyReviewInflight = true;
-  showToast("正在拉取真实周 K 并生成周末复盘...");
+
+  const targetSymbol = matchedPred?.symbol || state.selectedSymbol;
+
+  state.weeklyReviews[numId] = {
+    status: "running",
+    symbol: targetSymbol,
+    startedAtMs: Date.now(),
+    targetPredId: numId,
+  };
+  renderStockPredictionsUI();
+  _syncReportViewForReviewTask(numId);
+
   try {
-    const res = await api(`/api/reviews/${predId}`, { method: "POST", body: JSON.stringify({}) });
+    const res = await api(`/api/reviews/${numId}`, { method: "POST", body: JSON.stringify({}) });
     invalidatePredictionDetailCache();
-    showToast(`周末复盘完成！沉淀 ${res.review.lessons.length} 条记忆`);
-    if (state.selectedSymbol) {
+    const anchorId = Number(res.review?.prediction_id || numId);
+
+    if (targetSymbol) {
       const [predList, sb] = await Promise.all([
-        api(`/api/predictions?symbol=${state.selectedSymbol}&limit=30`),
-        api(`/api/reviews/scoreboard?symbol=${state.selectedSymbol}`),
+        api(`/api/predictions?symbol=${targetSymbol}&limit=30`),
+        api(`/api/reviews/scoreboard?symbol=${targetSymbol}`),
       ]);
-      state.stockPredictions = predList.items || [];
-      state.stockScoreboard = sb;
-      renderStockScoreboard(sb);
+      const items = predList.items || [];
+      if (state.localStockCache[targetSymbol]) {
+        state.localStockCache[targetSymbol].predictions = items;
+        state.localStockCache[targetSymbol].scoreboard = sb;
+      }
+      if (state.selectedSymbol === targetSymbol) {
+        state.stockPredictions = items;
+        state.stockScoreboard = sb;
+        renderStockScoreboard(sb);
+      }
+    }
+    loadUsageSummary().catch(() => {});
+
+    const reportView = document.getElementById("prediction-report-view");
+    const isViewingThisDossier =
+      reportView &&
+      reportView.style.display !== "none" &&
+      !state.viewingLiveDebate &&
+      state.currentPrediction &&
+      new Set([
+        Number(state.currentPrediction.id),
+        ...((state.currentPrediction.versions || []).map((v) => Number(v.id))),
+      ]).has(numId);
+
+    if (isViewingThisDossier) {
+      delete state.weeklyReviews[numId];
+      renderStockPredictionsUI();
+      await openPredictionReport(anchorId, "review");
+    } else {
+      state.weeklyReviews[numId] = {
+        status: "done",
+        symbol: targetSymbol,
+        review: res.review,
+        targetPredId: anchorId,
+      };
       renderStockPredictionsUI();
     }
-    await openPredictionReport(res.review?.prediction_id || predId, "review");
   } catch (err) {
-    showToast("周末复盘失败：" + err.message);
-  } finally {
-    state._weeklyReviewInflight = false;
+    state.weeklyReviews[numId] = {
+      status: "error",
+      symbol: targetSymbol,
+      errorMessage: err.message || "周末复盘请求失败",
+      targetPredId: numId,
+    };
+    renderStockPredictionsUI();
+    _syncReportViewForReviewTask(numId);
   }
 };
 
