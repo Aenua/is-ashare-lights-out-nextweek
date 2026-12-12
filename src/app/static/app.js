@@ -4700,7 +4700,7 @@ function shortenEvidenceCategory(cat) {
   return map[c] || (c.length > 6 ? c.slice(0, 6) : c);
 }
 
-function renderPredictionReportPage(p, initialTab = "verdict") {
+function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = null) {
   const reportView = document.getElementById("prediction-report-view");
   const detailView = document.getElementById("stock-detail-content");
   const titleEl = document.getElementById("report-page-title");
@@ -5134,9 +5134,9 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
 
   const subBarHtml = SUB_REASONING_STEPS.map(
     (st, idx) => `
-      ${idx > 0 ? `<span class="ed-subnode-conn" aria-hidden="true"></span>` : ""}
-      <button type="button" class="ed-subnode-btn" data-subnode="${st.key}" title="${esc(st.fullLabel)}">
-        <span class="ed-subnode-circle">${st.idx}</span>
+      ${idx > 0 ? `<span class="ed-subnode-conn" style="--sub-i:${idx}" aria-hidden="true"></span>` : ""}
+      <button type="button" class="ed-subnode-btn" style="--sub-i:${idx}" data-subnode="${st.key}" title="${esc(st.fullLabel)}">
+        <span class="ed-subnode-dot" aria-hidden="true"></span>
         <span class="ed-subnode-label">${esc(st.label)}</span>
       </button>`
   ).join("");
@@ -5982,15 +5982,23 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
   }
 
   bodyEl.innerHTML = `
-    <div class="ed-nav-hierarchy" role="navigation" aria-label="推演全周期与环节导航">
+    <div class="ed-nav-hierarchy" id="ed-nav-hierarchy" role="navigation" aria-label="推演全周期与环节导航">
       <div class="ed-macro-rail" id="ed-macro-rail">
         ${macroPieces.join("")}
       </div>
-      <div class="ed-subnode-bar" id="ed-subnode-bar">
-        <div class="ed-subnode-track">
-          ${subBarHtml}
-        </div>
-      </div>
+      ${
+        !isZeroTokenPreview
+          ? `<div class="ed-subbranch-shell is-collapsed" id="ed-subbranch-shell">
+              <div class="ed-subbranch-clip">
+                <div class="ed-subbranch-tray no-anchor-anim" id="ed-subnode-bar">
+                  <div class="ed-subnode-track">
+                    ${subBarHtml}
+                  </div>
+                </div>
+              </div>
+            </div>`
+          : ""
+      }
     </div>
     <div class="ed-stage-wrap" id="ed-node-stage"></div>
   `;
@@ -6001,9 +6009,61 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
     canvas._edScrollSpy = null;
   }
 
+  const navHierarchyEl = bodyEl.querySelector("#ed-nav-hierarchy");
   const macroRailEl = bodyEl.querySelector("#ed-macro-rail");
+  const subShellEl = bodyEl.querySelector("#ed-subbranch-shell");
   const subBarEl = bodyEl.querySelector("#ed-subnode-bar");
   const stageEl = bodyEl.querySelector("#ed-node-stage");
+
+  const sameWeekTransition = Boolean(
+    prevBranchCtx && prevBranchCtx.isoWeek && prevBranchCtx.isoWeek === (p.iso_week || p.week_label || "")
+  );
+  if (sameWeekTransition && macroRailEl && typeof prevBranchCtx.macroScrollLeft === "number") {
+    macroRailEl.scrollLeft = prevBranchCtx.macroScrollLeft;
+  }
+
+  // Compute & apply horizontal stem anchor (--caret-x) and tray offset (--tray-shift)
+  // so the Level-2 tray visually branches directly out of the active Level-1 推演 node
+  const syncSubBranchAnchor = (instant = false) => {
+    if (!navHierarchyEl || !macroRailEl || !subBarEl) return;
+    const targetMacroBtn = macroRailEl.querySelector("[data-macro-current]");
+    if (!targetMacroBtn) return;
+    const navRect = navHierarchyEl.getBoundingClientRect();
+    const btnRect = targetMacroBtn.getBoundingClientRect();
+    const navWidth = navHierarchyEl.clientWidth || navRect.width || 0;
+    const trayWidth = subBarEl.offsetWidth || 0;
+    if (!navWidth || !trayWidth) return;
+
+    const anchorX = btnRect.left + btnRect.width / 2 - navRect.left;
+    const maxShift = Math.max(0, navWidth - trayWidth);
+    const idealShift = Math.max(0, Math.min(maxShift, Math.round(anchorX - trayWidth * 0.34)));
+    const caretX = Math.max(16, Math.min(Math.max(16, trayWidth - 16), Math.round(anchorX - idealShift)));
+
+    if (instant) {
+      subBarEl.classList.add("no-anchor-anim");
+    } else {
+      subBarEl.classList.remove("no-anchor-anim");
+    }
+    subBarEl.style.setProperty("--tray-shift", `${idealShift}px`);
+    subBarEl.style.setProperty("--caret-x", `${caretX}px`);
+    state._lastSubBranchGeometry = { trayShift: idealShift, caretX };
+  };
+
+  let cascadeTimer = null;
+  const playSubBranchCascade = () => {
+    if (!subBarEl) return;
+    subBarEl.classList.remove("is-cascading");
+    void subBarEl.offsetWidth;
+    subBarEl.classList.add("is-cascading");
+    if (cascadeTimer) clearTimeout(cascadeTimer);
+    cascadeTimer = setTimeout(() => {
+      subBarEl.classList.remove("is-cascading");
+    }, 420);
+  };
+
+  if (macroRailEl) {
+    macroRailEl.addEventListener("scroll", () => syncSubBranchAnchor(true), { passive: true });
+  }
 
   let lastCenteredMacroEl = null;
   const centerActiveMacroInRail = (forceInstant = false) => {
@@ -6067,8 +6127,11 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
     logsBtn.setAttribute("data-tip", isLogs ? "返回报告节点" : "运行日志");
   };
 
-  const activateNode = (nextKey, resetScrollTop = false) => {
+  let subBranchOpen = false;
+
+  const activateNode = (nextKey, resetScrollTop = false, isInitialMount = false) => {
     const didChange = state.reportActiveNode !== nextKey || !activeStageSlotEl;
+    const prevWasSubNode = subBranchOpen;
     state.reportActiveNode = nextKey;
     if (nextKey !== "__logs__") {
       state.reportPrevNode = nextKey;
@@ -6088,11 +6151,57 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
       });
     }
 
-    if (subBarEl) {
-      subBarEl.style.display = isSubNode && !isZeroTokenPreview ? "flex" : "none";
+    if (subBarEl && subShellEl && !isZeroTokenPreview) {
       subBarEl.querySelectorAll(".ed-subnode-btn").forEach((btn) => {
         btn.classList.toggle("active", btn.dataset.subnode === nextKey);
       });
+
+      if (isInitialMount) {
+        if (isSubNode) {
+          if (sameWeekTransition && prevBranchCtx.wasOpen && prevBranchCtx.geometry) {
+            // Glide seamlessly from previous 推演 node's stem position to the newly selected 推演 node
+            subShellEl.classList.remove("is-collapsed");
+            subBarEl.classList.add("no-anchor-anim");
+            subBarEl.style.setProperty("--tray-shift", `${prevBranchCtx.geometry.trayShift}px`);
+            subBarEl.style.setProperty("--caret-x", `${prevBranchCtx.geometry.caretX}px`);
+            requestAnimationFrame(() => {
+              syncSubBranchAnchor(false);
+              playSubBranchCascade();
+            });
+          } else {
+            // Smoothly unfold downward from the active 推演 node
+            subShellEl.classList.add("is-collapsed");
+            requestAnimationFrame(() => {
+              syncSubBranchAnchor(true);
+              requestAnimationFrame(() => {
+                subBarEl.classList.remove("no-anchor-anim");
+                subShellEl.classList.remove("is-collapsed");
+                playSubBranchCascade();
+              });
+            });
+          }
+          subBranchOpen = true;
+        } else {
+          subShellEl.classList.add("is-collapsed");
+          subBranchOpen = false;
+        }
+      } else {
+        if (isSubNode && !prevWasSubNode) {
+          syncSubBranchAnchor(true);
+          requestAnimationFrame(() => {
+            subBarEl.classList.remove("no-anchor-anim");
+            subShellEl.classList.remove("is-collapsed");
+            playSubBranchCascade();
+          });
+          subBranchOpen = true;
+        } else if (!isSubNode && prevWasSubNode) {
+          subBarEl.classList.remove("no-anchor-anim");
+          subShellEl.classList.add("is-collapsed");
+          subBranchOpen = false;
+        } else if (isSubNode) {
+          syncSubBranchAnchor(false);
+        }
+      }
     }
 
     if (stageEl && didChange) {
@@ -6110,7 +6219,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
     if (resetScrollTop && canvas && canvas.scrollTop > 0) {
       canvas.scrollTop = 0;
     }
-    requestAnimationFrame(() => centerActiveMacroInRail(!resetScrollTop));
+    requestAnimationFrame(() => centerActiveMacroInRail(!resetScrollTop && !sameWeekTransition));
   };
 
   window._switchActiveReportNode = activateNode;
@@ -6122,6 +6231,9 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
       if (btn.hasAttribute("data-macro-current")) {
         if (!SUB_NODE_KEYS.has(state.reportActiveNode)) {
           activateNode(lastSubNodeKey || "verdict", true);
+        } else {
+          // Clicking the already-active 推演 node replays a gentle cascade pulse to affirm L1->L2 linkage
+          playSubBranchCascade();
         }
         return;
       }
@@ -6179,18 +6291,18 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
     });
   }
 
-  activateNode(initialNodeKey, false);
-
   saveDetailScrollIfVisible();
   if (detailView) detailView.style.display = "none";
   const wasReportHidden = reportView.style.display === "none";
   reportView.style.display = "block";
   if (wasReportHidden) notifyMobileReportOpened();
 
+  activateNode(initialNodeKey, false, true);
+
   if (canvas) {
     canvas.scrollTop = 0;
   }
-  requestAnimationFrame(() => centerActiveMacroInRail(true));
+  requestAnimationFrame(() => centerActiveMacroInRail(!sameWeekTransition));
 
   // Background idle pre-warm: pre-build remaining stage DOM slots & prefetch sibling week versions
   // so any subsequent node/version click switches instantaneously (<1ms)
@@ -6262,18 +6374,33 @@ window.openPredictionReport = async function (predId, initialTab = "verdict") {
   try {
     state.viewingLiveDebate = null;
     const numId = Number(predId);
+
+    // Capture current Level-1 -> Level-2 branch geometry before switching versions in the same week
+    let prevBranchCtx = null;
+    const reportView = document.getElementById("prediction-report-view");
+    if (reportView && reportView.style.display !== "none" && state.currentPrediction) {
+      const curShell = document.getElementById("ed-subbranch-shell");
+      const curRail = document.getElementById("ed-macro-rail");
+      prevBranchCtx = {
+        isoWeek: state.currentPrediction.iso_week || state.currentPrediction.week_label || "",
+        wasOpen: Boolean(curShell && !curShell.classList.contains("is-collapsed")),
+        geometry: state._lastSubBranchGeometry || null,
+        macroScrollLeft: curRail ? curRail.scrollLeft : 0,
+      };
+    }
+
     if (numId < 0) {
       const demoItem = _getMultiWeekDemoPredictionsFor601975().find((x) => Number(x.id) === numId);
       if (demoItem) {
         state.currentPrediction = demoItem;
-        renderPredictionReportPage(demoItem, initialTab);
+        renderPredictionReportPage(demoItem, initialTab, prevBranchCtx);
       }
       return;
     }
     if (_predDetailCache.has(numId)) {
       const cached = _predDetailCache.get(numId);
       state.currentPrediction = cached;
-      renderPredictionReportPage(cached, initialTab);
+      renderPredictionReportPage(cached, initialTab, prevBranchCtx);
       return;
     }
     // Immediate visual highlight on clicked version circle before network round-trip finishes
@@ -6290,7 +6417,7 @@ window.openPredictionReport = async function (predId, initialTab = "verdict") {
     if (!detailPred) throw new Error("未获取到推演详情");
     _predDetailCache.set(numId, detailPred);
     state.currentPrediction = detailPred;
-    renderPredictionReportPage(state.currentPrediction, initialTab);
+    renderPredictionReportPage(state.currentPrediction, initialTab, prevBranchCtx);
   } catch (err) {
     showToast("加载推演报告失败：" + err.message);
   }
