@@ -4335,22 +4335,100 @@ function stripDisclaimerNoise(text) {
     .trim();
 }
 
+function stripInlineRefBrackets(text) {
+  return String(text || "")
+    .replace(/\[(?:MEM\d+|[QTCFRMANWG]\d+|WEB\d+|追证[\d/、,\s]+|[QTCFRMANWG]\d+(?:[/、,\s]+[QTCFRMANWG]\d+)+)\]/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+function expandBracketRefTokens(innerRaw) {
+  const inner = String(innerRaw || "").trim();
+  if (!inner) return null;
+  if (/^追证\d+(?:[/、,\s]+\d+)*$/.test(inner)) {
+    const nums = inner.replace(/^追证/, "").split(/[/、,\s]+/).filter(Boolean);
+    return nums.map((n) => `追证${n.trim()}`);
+  }
+  const parts = inner.split(/[/、,\s]+/).map((p) => p.trim()).filter(Boolean);
+  if (!parts.length) return null;
+  const expanded = [];
+  for (const p of parts) {
+    if (/^(?:MEM\d+|[QTCFRMANWG]\d+|WEB\d+|追证\d+)$/.test(p)) {
+      expanded.push(p);
+    } else {
+      return null;
+    }
+  }
+  return expanded.length ? expanded : null;
+}
+
+function formatReadableProseHtml(rawText, evLookup = null) {
+  const cleaned = stripDisclaimerNoise(rawText);
+  if (!cleaned) return "";
+
+  // Split dense multi-point single-line walls into breathable paragraphs at clear discourse markers
+  const paraSplitRe =
+    /\n+|(?<=[。；！？])\s*(?=(?:第[一二三四五六七八九十]+[，、:：]|其[一二三四五六七八九十]+[，、:：]|(?:首先|其次|再次|最后)[，、:：]|多方(?:最有力|的核心)[^：:。]{0,10}|空方(?:最犀利|的核心)[^：:。]{0,10}|当前核心盲区|第一保本观察线[：:]|硬性风控止损线[：:]|(?:节奏上|时间节奏上)(?:（[^）]{1,56}）|\([^)]{1,56}\))?[：:，]|刚性纪律[：:，]))/g;
+
+  const paragraphs = cleaned
+    .split(paraSplitRe)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const renderInlineTokens = (paraText) => {
+    let safe = esc(paraText);
+
+    // Bold structured lead phrases at start of paragraph for instant visual scanning
+    safe = safe.replace(
+      /^((?:第[一二三四五六七八九十]+|其[一二三四五六七八九十]+|首先|其次|再次|最后)[，、:：]|(?:多方(?:最有力|的核心)[^：:，。]{0,8}|空方(?:最犀利|的核心)[^：:，。]{0,8}|当前核心盲区[^：:，。]{0,6}|第一保本观察线|硬性风控止损线|刚性纪律|节奏上|时间节奏上)[：:，]?)/,
+      '<strong class="ed-prose-lead">$1</strong>'
+    );
+
+    // Convert noisy inline [Q1][F18] / [追证1/2] brackets into quiet interactive micro-citations
+    safe = safe.replace(/\[([^\]]{2,36})\]/g, (fullMatch, innerGroup) => {
+      const tokens = expandBracketRefTokens(innerGroup);
+      if (!tokens) return fullMatch;
+      return tokens
+        .map((tok) => {
+          const info = evLookup ? evLookup.get(tok) : null;
+          const tipAttr = info
+            ? ` data-ev-ref="${esc(tok)}" title="${esc(`${tok} · ${info.category}：${info.text.slice(0, 180)}`)}"`
+            : ` data-ev-ref="${esc(tok)}"`;
+          return `<cite class="ed-inline-cite ${info ? "is-linked" : ""}"${tipAttr}>${esc(tok)}</cite>`;
+        })
+        .join("");
+    });
+
+    return safe;
+  };
+
+  if (paragraphs.length <= 1) {
+    return `<p class="ed-prose-p">${renderInlineTokens(paragraphs[0] || cleaned)}</p>`;
+  }
+  return paragraphs.map((p) => `<p class="ed-prose-p">${renderInlineTokens(p)}</p>`).join("");
+}
+
 function splitRationaleIntoClaims(rawText) {
   const txt = stripDisclaimerNoise(rawText);
   if (!txt) return [];
 
-  // 1. Prefer explicit multi-line or ordinal markers ("第一，", "其一，", "1.", "一、", "节奏上：")
-  const ordinalSplitRe = /(?=(?:^|[。；！？\n]\s*)(?:第[一二三四五六七八九十]+[，、:：]|其[一二三四五六七八九十]+[，、:：]|\d+[.、)）]\s*|[一二三四五六七八九十]+、|（\d+）|\(\d+\)|节奏上[：:，]))/;
+  // Recognize all structured Judge R2 discourse markers across models:
+  // "第一，", "其一，", "首先，/其次，", "1.", "采信空方...：", "同时采纳...：", "但...：", "节奏上（...）：", "刚性纪律："
+  const ordinalSplitRe =
+    /(?=(?:^|[。；！？\n]\s*)(?:第[一二三四五六七八九十]+[，、:：]|其[一二三四五六七八九十]+[，、:：]|(?:首先|其次|再次|此外|另外|最后)[，、:：]|\d+[.、)）]\s*|[一二三四五六七八九十]+、|（\d+）|\(\d+\)|(?:节奏上|时间节奏上)(?:（[^）]{1,56}）|\([^)]{1,56}\))?[：:，]|刚性纪律[：:，]|(?:采信(?:多方|空方)[^：:。]{0,20}|同时采[纳信][^：:。]{0,20}|但[^：:。]{2,16})[：:]))/;
+
   let rawSegments = txt
     .split(ordinalSplitRe)
     .map((s) => s.replace(/^[。；！？\s]+/, "").trim())
     .filter(Boolean);
 
-  const hasOrdinalPrefix = (s) =>
-    /^(?:第[一二三四五六七八九十]+[，、:：]|其[一二三四五六七八九十]+[，、:：]|\d+[.、)）]|[一二三四五六七八九十]+、|（\d+）|\(\d+\)|节奏上[：:，])/.test(s);
+  const hasStructuredPrefix = (s) =>
+    /^(?:第[一二三四五六七八九十]+[，、:：]|其[一二三四五六七八九十]+[，、:：]|(?:首先|其次|再次|此外|另外|最后)[，、:：]|\d+[.、)）]|[一二三四五六七八九十]+、|（\d+）|\(\d+\)|(?:节奏上|时间节奏上)(?:（[^）]{1,56}）|\([^)]{1,56}\))?[：:，]|刚性纪律[：:，]|(?:采信(?:多方|空方)|同时采[纳信]|但[^：:。]{2,16}))/.test(
+      s
+    );
 
-  // Drop opening preamble sentence ("本庭最终裁定...") if followed by >= 2 explicit ordinal points
-  if (rawSegments.length >= 3 && !hasOrdinalPrefix(rawSegments[0]) && hasOrdinalPrefix(rawSegments[1])) {
+  // Drop opening verdict preamble ("本庭最终裁定...") if followed by >= 2 structured points
+  if (rawSegments.length >= 3 && !hasStructuredPrefix(rawSegments[0]) && hasStructuredPrefix(rawSegments[1])) {
     rawSegments = rawSegments.slice(1);
   }
 
@@ -4363,47 +4441,69 @@ function splitRationaleIntoClaims(rawText) {
         .split(/(?<=[。！？])/)
         .map((s) => s.trim())
         .filter(Boolean);
-      rawSegments = sents.length >= 2 ? sents : [txt];
+      // Drop short preamble sentence when falling back to sentence split
+      if (sents.length >= 3 && /^(?:本庭|本场|综合裁定)/.test(sents[0])) {
+        rawSegments = sents.slice(1);
+      } else {
+        rawSegments = sents.length >= 2 ? sents : [txt];
+      }
     }
   }
 
   return rawSegments.map((seg) => {
     const refs = extractInlineEvidenceRefs(seg);
-    if (/^节奏上[：:，]/.test(seg)) {
-      const body = seg.replace(/^节奏上[：:，]\s*/, "").trim();
-      return { claim: "周期节奏与关键节点", evidence: body, refs };
+
+    const rhythmMatch = seg.match(/^(?:节奏上|时间节奏上)(（[^）]{1,56}）|\([^)]{1,56}\))?[：:，]\s*([\s\S]*)$/);
+    if (rhythmMatch) {
+      const scaleNote = rhythmMatch[1] ? `${rhythmMatch[1].slice(1, -1)}：` : "";
+      return { claim: "周期节奏与关键节点", evidence: `${scaleNote}${rhythmMatch[2].trim()}`, refs };
     }
+
+    if (/^刚性纪律[：:，]/.test(seg)) {
+      const body = seg.replace(/^刚性纪律[：:，]\s*/, "").trim();
+      return { claim: "刚性执行纪律", evidence: body, refs };
+    }
+
     const cleaned = seg
-      .replace(/^(?:#{1,4}\s*|\*{1,2}|[-•]\s*|第[一二三四五六七八九十]+[，、:：]\s*|其[一二三四五六七八九十]+[，、:：]\s*|\d+[.、)）]\s*|[一二三四五六七八九十]+、\s*|（\d+）\s*|\(\d+\)\s*)/, "")
+      .replace(
+        /^(?:#{1,4}\s*|\*{1,2}|[-•]\s*|第[一二三四五六七八九十]+[，、:：]\s*|其[一二三四五六七八九十]+[，、:：]\s*|(?:首先|其次|再次|此外|另外|最后)[，、:：]\s*|\d+[.、)）]\s*|[一二三四五六七八九十]+、\s*|（\d+）\s*|\(\d+\)\s*)/,
+        ""
+      )
       .replace(/\*{1,2}/g, "")
       .trim();
 
     const colonIdx = cleaned.search(/[：:]/);
-    if (colonIdx >= 2 && colonIdx <= 26) {
-      const claim = cleaned.slice(0, colonIdx).trim();
+    if (colonIdx >= 2 && colonIdx <= 28) {
+      const claim = stripInlineRefBrackets(cleaned.slice(0, colonIdx)).replace(/^但/, "");
       const evidence = cleaned.slice(colonIdx + 1).trim();
-      return { claim, evidence: evidence || cleaned, refs };
+      return { claim: claim || "核心论据", evidence: evidence || cleaned, refs };
     }
+
     const firstSentenceBreak = cleaned.search(/[。！？]/);
-    if (firstSentenceBreak >= 6 && firstSentenceBreak <= 34 && firstSentenceBreak < cleaned.length - 6) {
+    if (firstSentenceBreak >= 6 && firstSentenceBreak <= 32 && firstSentenceBreak < cleaned.length - 8) {
       return {
-        claim: cleaned.slice(0, firstSentenceBreak).trim(),
+        claim: stripInlineRefBrackets(cleaned.slice(0, firstSentenceBreak)),
         evidence: cleaned.slice(firstSentenceBreak + 1).trim(),
         refs,
       };
     }
-    const clauseBreak = cleaned.search(/[，；]/);
-    if (clauseBreak >= 6 && clauseBreak <= 26 && cleaned.length > clauseBreak + 6) {
+
+    const cleanForTitle = stripInlineRefBrackets(cleaned)
+      .replace(/（[^）]*）/g, "")
+      .replace(/\([^)]*\)/g, "")
+      .trim();
+    const clauseBreak = cleanForTitle.search(/[，；]/);
+    if (clauseBreak >= 6 && clauseBreak <= 28 && cleaned.length > clauseBreak + 6) {
       return {
-        claim: cleaned.slice(0, clauseBreak).trim(),
+        claim: cleanForTitle.slice(0, clauseBreak).trim(),
         evidence: cleaned,
         refs,
       };
     }
-    if (cleaned.length > 30) {
-      return { claim: cleaned.slice(0, 26).trim() + "…", evidence: cleaned, refs };
+    if (cleanForTitle.length > 30) {
+      return { claim: cleanForTitle.slice(0, 26).trim() + "…", evidence: cleaned, refs };
     }
-    return { claim: cleaned, evidence: "", refs };
+    return { claim: cleanForTitle || cleaned, evidence: "", refs };
   });
 }
 
@@ -4412,7 +4512,7 @@ function extractVerdictClaims(j2) {
     return j2.verdict_points
       .filter((pt) => pt && (pt.title || pt.reasoning))
       .map((pt) => ({
-        claim: stripDisclaimerNoise(pt.title || "核心裁定"),
+        claim: stripInlineRefBrackets(stripDisclaimerNoise(pt.title || "核心裁定")),
         evidence: stripDisclaimerNoise(pt.reasoning || ""),
         refs:
           Array.isArray(pt.evidence_refs) && pt.evidence_refs.length
@@ -4423,41 +4523,70 @@ function extractVerdictClaims(j2) {
   return splitRationaleIntoClaims(j2?.detailed_rationale);
 }
 
-function parsePlaybookScenario(kindTag, rawText) {
-  const cleaned = stripDisclaimerNoise(rawText);
-  if (!cleaned) return null;
-  const colonIdx = cleaned.search(/[：:]/);
-  if (colonIdx >= 3 && colonIdx <= 28 && colonIdx < cleaned.length - 4) {
-    return {
-      kindTag,
-      claim: cleaned.slice(0, colonIdx).trim(),
-      evidence: cleaned.slice(colonIdx + 1).trim(),
-    };
+function buildPlaybookScenarios(pa) {
+  const defs = [
+    { key: "if_breakout_resistance", label: "突破压力预案", tone: "up", raw: pa?.if_breakout_resistance },
+    { key: "if_break_support", label: "跌破支撑预案", tone: "down", raw: pa?.if_break_support },
+    { key: "if_sideways", label: "区间震荡应对", tone: "neutral", raw: pa?.if_sideways },
+    { key: "risk_control_line", label: "刚性风控底线", tone: "warn", raw: pa?.risk_control_line },
+  ];
+  return defs
+    .map((d) => {
+      const text = stripDisclaimerNoise(d.raw || "");
+      return text ? { ...d, text } : null;
+    })
+    .filter(Boolean);
+}
+
+function parseInvalidationTriggerItem(rawTrigger, idx) {
+  const text = stripDisclaimerNoise(rawTrigger);
+  const colonIdx = text.search(/[：:]/);
+  let badge = `条件 ${String(idx + 1).padStart(2, "0")}`;
+  let body = text;
+  if (colonIdx >= 2 && colonIdx <= 18 && colonIdx < text.length - 4) {
+    badge = text.slice(0, colonIdx).trim();
+    body = text.slice(colonIdx + 1).trim();
   }
-  // Extract a crisp 1-line action summary for legacy long-form playbook paragraphs
-  const semiOrPeriod = cleaned.search(/[；。]/);
-  const firstSent = semiOrPeriod > 0 ? cleaned.slice(0, semiOrPeriod).trim() : cleaned;
-  const clauses = firstSent.split(/[，,]/).map((c) => c.trim()).filter(Boolean);
-  // Prefer an actionable clause (containing key action verbs) if the opening clause is just a "若..." condition
-  const actionRe = /(减仓|止损|做T|反T|倒做T|卖出|高抛|回补|买回|持有|暂停|观望|卧倒|风控线|止盈)/;
-  let summary = "";
-  if (clauses.length >= 2 && /^若/.test(clauses[0])) {
-    const actClause = clauses.slice(1).find((c) => actionRe.test(c)) || clauses[1];
-    summary = actClause;
-  } else {
-    summary = clauses[0] || firstSent;
-  }
-  if (summary.length > 32) summary = summary.slice(0, 30).trim() + "…";
-  return {
-    kindTag,
-    claim: summary,
-    evidence: cleaned,
-  };
+  let tone = "neutral";
+  if (/(向上|转强|突破|上攻)/.test(badge)) tone = "up";
+  else if (/(向下|转弱|破位|跌破|止损)/.test(badge)) tone = "down";
+  return { badge, body, tone };
 }
 
 const CHEVRON_SVG = `<svg class="arg-chevron-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`;
 
-function renderClaimCard({ index, claim, evidence = "", evidenceHtml = "", refs = [], tone = "judge", kindTag = "", conf = null }) {
+function renderEvidenceRefPills(refs, evLookup) {
+  if (!Array.isArray(refs) || !refs.length) return "";
+  const seen = new Set();
+  const chips = [];
+  for (const rawRef of refs) {
+    const expanded = expandBracketRefTokens(rawRef) || [String(rawRef || "").trim()];
+    for (const r of expanded) {
+      if (!r || seen.has(r)) continue;
+      seen.add(r);
+      const info = evLookup ? evLookup.get(r) : null;
+      const shortCat = info?.shortCategory ? ` ${info.shortCategory}` : "";
+      const tip = info ? `${r} · ${info.category}：${info.text.slice(0, 200)}` : r;
+      chips.push(
+        `<button type="button" class="ev-tag ev-ref-btn ${info ? "is-linked" : ""}" data-ev-ref="${esc(r)}" title="${esc(tip)}"><span class="ev-ref-code">${esc(r)}</span>${shortCat ? `<span class="ev-ref-cat">${esc(shortCat.trim())}</span>` : ""}</button>`
+      );
+    }
+  }
+  return chips.length ? `<div class="arg-evidence-refs">${chips.join("")}</div>` : "";
+}
+
+function renderClaimCard({
+  index,
+  claim,
+  evidence = "",
+  evidenceHtml = "",
+  refs = [],
+  tone = "neutral",
+  kindTag = "",
+  conf = null,
+  defaultOpen = true,
+  evLookup = null,
+}) {
   const idxStr = String(index).padStart(2, "0");
   const hasEvidence = Boolean((evidenceHtml && evidenceHtml.trim()) || (evidence && evidence.trim()) || (refs && refs.length));
   if (!hasEvidence) {
@@ -4468,17 +4597,17 @@ function renderClaimCard({ index, claim, evidence = "", evidenceHtml = "", refs 
           ${kindTag ? `<span class="arg-kind-tag ${tone}">${esc(kindTag)}</span>` : ""}
           <span class="arg-claim">${esc(claim)}</span>
         </div>
-        ${conf != null ? `<span class="arg-conf">${conf}%</span>` : ""}
+        ${conf != null ? `<span class="arg-conf">把握 ${conf}%</span>` : ""}
       </div>
     `;
   }
   const bodyContent = evidenceHtml
     ? evidenceHtml
     : evidence
-      ? `<div class="arg-evidence-text">${esc(evidence)}</div>`
+      ? `<div class="arg-evidence-text">${formatReadableProseHtml(evidence, evLookup)}</div>`
       : "";
   return `
-    <details class="arg-card">
+    <details class="arg-card" ${defaultOpen ? "open" : ""}>
       <summary class="arg-summary">
         <span class="arg-num ${tone}">${idxStr}</span>
         <div class="arg-claim-wrap">
@@ -4486,17 +4615,13 @@ function renderClaimCard({ index, claim, evidence = "", evidenceHtml = "", refs 
           <span class="arg-claim">${esc(claim)}</span>
         </div>
         <div class="arg-right">
-          ${conf != null ? `<span class="arg-conf">${conf}%</span>` : ""}
+          ${conf != null ? `<span class="arg-conf">把握 ${conf}%</span>` : ""}
           ${CHEVRON_SVG}
         </div>
       </summary>
       <div class="arg-evidence">
         ${bodyContent}
-        ${
-          refs && refs.length
-            ? `<div class="arg-evidence-refs">${refs.map((r) => `<span class="ev-tag">${esc(r)}</span>`).join("")}</div>`
-            : ""
-        }
+        ${renderEvidenceRefPills(refs, evLookup)}
       </div>
     </details>
   `;
@@ -4504,16 +4629,67 @@ function renderClaimCard({ index, claim, evidence = "", evidenceHtml = "", refs 
 
 function bindToggleAllIn(containerEl) {
   containerEl.querySelectorAll("[data-toggle-scope]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const scopeEl = containerEl.querySelector(btn.dataset.toggleScope);
+    const scopeEl = containerEl.querySelector(btn.dataset.toggleScope);
+    const syncLabel = () => {
       if (!scopeEl) return;
       const cards = Array.from(scopeEl.querySelectorAll("details.arg-card"));
       if (!cards.length) return;
       const anyClosed = cards.some((d) => !d.open);
-      cards.forEach((d) => { d.open = anyClosed; });
+      btn.textContent = anyClosed ? "展开全部" : "收起全部";
+    };
+    syncLabel();
+    if (scopeEl) {
+      scopeEl.querySelectorAll("details.arg-card").forEach((d) => {
+        d.addEventListener("toggle", syncLabel);
+      });
+    }
+    btn.addEventListener("click", () => {
+      if (!scopeEl) return;
+      const cards = Array.from(scopeEl.querySelectorAll("details.arg-card"));
+      if (!cards.length) return;
+      const anyClosed = cards.some((d) => !d.open);
+      cards.forEach((d) => {
+        d.open = anyClosed;
+      });
       btn.textContent = anyClosed ? "收起全部" : "展开全部";
     });
   });
+}
+
+function classifyEvidenceBucket(evId) {
+  const s = String(evId || "").toUpperCase();
+  if (s.startsWith("Q") || s.startsWith("T")) return "qt";
+  if (s.startsWith("C")) return "chip";
+  if (s.startsWith("F")) return "fin";
+  if (s.startsWith("R")) return "risk";
+  if (s.startsWith("A") || s.startsWith("N")) return "news";
+  if (s.startsWith("G")) return "web";
+  if (s.startsWith("M") || s.startsWith("W")) return "macro";
+  return "other";
+}
+
+function shortenEvidenceCategory(cat) {
+  const c = String(cat || "").trim();
+  const map = {
+    周线结构与波动统计: "周线统计",
+    多期财报与现金流: "三季报现金流",
+    十大流通股东与机构持仓: "十大股东",
+    卖方盈利预测与修正动量: "盈利预测",
+    资产负债表风控指标: "资产负债",
+    机构调研与一致预期: "调研预期",
+    同行估值与相对强弱: "同行估值",
+    大事提醒与财报排期: "大事排期",
+    大股东增减持计划: "股东增减持",
+    高管增减持明细: "高管增减持",
+    "风险排查-限售解禁": "限售解禁",
+    两市成交额与涨跌广度: "量能广度",
+    全球商品与宏观风向标: "商品宏观",
+    热门概念题材资金流: "题材资金",
+    股指期货升贴水基差: "期指基差",
+    全市场两融杠杆水位: "两融水位",
+    宏观利率与PMI景气: "利率PMI",
+  };
+  return map[c] || (c.length > 6 ? c.slice(0, 6) : c);
 }
 
 function renderPredictionReportPage(p, initialTab = "verdict") {
@@ -4542,28 +4718,84 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
   }
   if (metaEl) {
     metaEl.textContent = p.created_at
-      ? String(p.created_at).replace("T", " ").slice(0, 16)
-      : "实时数据预览";
+      ? `生成于 ${String(p.created_at).replace("T", " ").slice(0, 16)}`
+      : "实时一手数据预览（0 Token）";
   }
 
-  const PEARL_ORB_SVG = `<svg class="ed-pearl-orb" width="24" height="24" viewBox="0 0 28 28" fill="none" aria-hidden="true"><defs><radialGradient id="edPearlCore" cx="40%" cy="38%" r="55%"><stop offset="0%" stop-color="#ffffff" stop-opacity="0.96"/><stop offset="46%" stop-color="#e4e4ee" stop-opacity="0.38"/><stop offset="100%" stop-color="#ffffff" stop-opacity="0"/></radialGradient></defs><circle cx="12.4" cy="13" r="8.6" stroke="rgba(255,255,255,0.24)" stroke-width="0.95"/><ellipse cx="15.1" cy="14.4" rx="9" ry="7.6" transform="rotate(-24 15.1 14.4)" stroke="rgba(255,255,255,0.44)" stroke-width="0.95"/><circle cx="14" cy="14" r="6.8" fill="url(#edPearlCore)"/></svg>`;
+  const allEvItems = dp.evidence_items || [];
+  const stockEvItems = allEvItems.filter((ev) => {
+    const idStr = String(ev.id || "");
+    return !idStr.startsWith("M") && !idStr.startsWith("W");
+  });
+  const macroEvItems = allEvItems.filter((ev) => {
+    const idStr = String(ev.id || "");
+    return idStr.startsWith("M") || idStr.startsWith("W");
+  });
+  const r1WebItems = Array.isArray(dp.r1_web_items) ? dp.r1_web_items : [];
+  const followupSources = Array.isArray(j1.followup_web_sources) ? j1.followup_web_sources : [];
+  const verdictWebSources = Array.isArray(j2.web_sources) ? j2.web_sources : [];
+  const sourcesEntries = Object.entries(dp.sources_status || {});
 
-  const renderSideR1 = (cls, labelText, _enRole, data) => {
+  // Build instant evidence lookup map for inline citation tooltips & one-click source jump
+  const evLookup = new Map();
+  allEvItems.forEach((ev) => {
+    if (!ev || !ev.id) return;
+    const idKey = String(ev.id).trim();
+    evLookup.set(idKey, {
+      id: idKey,
+      category: ev.category || "一手证据",
+      shortCategory: shortenEvidenceCategory(ev.category || "一手证据"),
+      text: String(ev.text || ""),
+      targetNode: "gather",
+      bucket: classifyEvidenceBucket(idKey),
+    });
+  });
+  r1WebItems.forEach((w, idx) => {
+    const idKey = `G${idx + 1}`;
+    if (!evLookup.has(idKey)) {
+      evLookup.set(idKey, {
+        id: idKey,
+        category: w.kind || "前置检索",
+        shortCategory: "前置检索",
+        text: `${w.title || ""}${w.snippet ? " — " + w.snippet : ""}`,
+        targetNode: "gather",
+        bucket: "web",
+      });
+    }
+  });
+  followupSources.forEach((w, idx) => {
+    const num = idx + 1;
+    const entry = {
+      id: `追证${num}`,
+      category: "一审争议追证",
+      shortCategory: "争议追证",
+      text: `${w.title || ""}${w.snippet ? " — " + w.snippet : ""}`,
+      targetNode: "judge_r1",
+      domId: `ev-row-F${num}`,
+    };
+    evLookup.set(`追证${num}`, entry);
+    evLookup.set(`F_FOLLOW_${num}`, entry);
+  });
+
+  const renderSideR1 = (cls, labelText, data) => {
     const pts = data?.points || [];
     const sources = (data?.web_sources || []).slice(0, 10);
     const highlights = (data?.search_highlights || []).filter(Boolean);
     const hasDrawer = Boolean(data?.weak_link || highlights.length || sources.length);
-    const drawerCount = highlights.length + sources.length;
     return `
       <div class="side-box ${cls}">
         <div class="ed-side-head">
           <div class="ed-side-title">
             <span class="ed-dot ${cls}"></span>
             <span>${esc(labelText)}</span>
-            <span class="ed-focus-trail sm">强度 ${data?.stance_strength ?? "--"}/10</span>
           </div>
+          <span class="ed-meta-stat">立场强度 ${data?.stance_strength ?? "--"} / 10</span>
         </div>
-        ${data?.core_thesis ? `<blockquote class="ed-pull-quote ${cls}">${esc(stripDisclaimerNoise(data.core_thesis))}</blockquote>` : ""}
+        ${
+          data?.core_thesis
+            ? `<div class="ed-thesis-banner ${cls}">${formatReadableProseHtml(data.core_thesis, evLookup)}</div>`
+            : ""
+        }
         <div class="ed-hairline-claims">
           ${pts
             .map((pt, idx) =>
@@ -4572,16 +4804,18 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
                 claim: pt.title || "核心论点",
                 evidence: pt.reasoning || "",
                 refs: pt.evidence_refs || [],
-                tone: "neutral",
+                tone: cls,
                 conf: pt.confidence ?? null,
+                defaultOpen: true,
+                evLookup,
               })
             )
             .join("")}
         </div>
         ${
           hasDrawer
-            ? `<details class="arg-sub-details">
-                <summary><span>短板自省与检索溯源${drawerCount ? ` (${drawerCount})` : ""}</span>${CHEVRON_SVG}</summary>
+            ? `<details class="arg-sub-details" open>
+                <summary><span>短板自省与联网检索依据${sources.length ? ` (${sources.length} 条外链)` : ""}</span>${CHEVRON_SVG}</summary>
                 <div class="ed-sub-drawer">
                   ${data?.weak_link ? `<div class="ed-footnote-row"><span class="ed-micro-k">自省短板</span><span>${esc(data.weak_link)}</span></div>` : ""}
                   ${highlights
@@ -4592,8 +4826,8 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
                       ? `<div class="arg-evidence-refs">${sources
                           .map((s) =>
                             s.url
-                              ? `<a class="ev-tag ev-link" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc((s.title || s.url).slice(0, 26))} ↗</a>`
-                              : `<span class="ev-tag">${esc((s.title || "").slice(0, 26))}</span>`
+                              ? `<a class="ev-tag ev-link" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer" title="${esc(s.title || s.url)}">${esc((s.title || s.url).slice(0, 32))} ↗</a>`
+                              : `<span class="ev-tag">${esc((s.title || "").slice(0, 32))}</span>`
                           )
                           .join("")}</div>`
                       : ""
@@ -4606,7 +4840,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
     `;
   };
 
-  const renderSideR2 = (cls, labelText, _enRole, data) => {
+  const renderSideR2 = (cls, labelText, data) => {
     const items = [
       ...(data?.rebuttals || []).map((r) => ({
         kindTag: "反驳",
@@ -4628,10 +4862,14 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
           <div class="ed-side-title">
             <span class="ed-dot ${cls}"></span>
             <span>${esc(labelText)}</span>
-            <span class="ed-focus-trail sm">置信度 ${data?.updated_confidence ?? "--"}%</span>
           </div>
+          <span class="ed-meta-stat">修正置信度 ${data?.updated_confidence ?? "--"}%</span>
         </div>
-        ${data?.closing_statement ? `<blockquote class="ed-pull-quote ${cls}">${esc(stripDisclaimerNoise(data.closing_statement))}</blockquote>` : ""}
+        ${
+          data?.closing_statement
+            ? `<div class="ed-thesis-banner ${cls}">${formatReadableProseHtml(data.closing_statement, evLookup)}</div>`
+            : ""
+        }
         <div class="ed-hairline-claims">
           ${items
             .map((it, idx) =>
@@ -4640,15 +4878,17 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
                 claim: it.claim,
                 evidence: it.evidence,
                 refs: it.refs,
-                tone: "neutral",
+                tone: cls,
                 kindTag: it.kindTag,
+                defaultOpen: true,
+                evLookup,
               })
             )
             .join("")}
         </div>
         ${
           concessions.length
-            ? `<details class="arg-sub-details">
+            ? `<details class="arg-sub-details" open>
                 <summary><span>坦承边界与让步 (${concessions.length})</span>${CHEVRON_SVG}</summary>
                 <div class="ed-sub-drawer">
                   ${concessions.map((c) => `<div class="ed-footnote-row"><span class="ed-micro-k">让步</span><span>${esc(c)}</span></div>`).join("")}
@@ -4661,12 +4901,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
   };
 
   const rationaleClaims = extractVerdictClaims(j2);
-  const paScenarios = [
-    parsePlaybookScenario("突破压力", pa.if_breakout_resistance),
-    parsePlaybookScenario("跌破支撑", pa.if_break_support),
-    parsePlaybookScenario("区间震荡", pa.if_sideways),
-    parsePlaybookScenario("风控底线", pa.risk_control_line),
-  ].filter(Boolean);
+  const paScenarios = buildPlaybookScenarios(pa);
 
   const posSnap = pa.position_snapshot || {};
   const snapShares = Number(posSnap.shares || 0);
@@ -4685,8 +4920,6 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
   for (const v of (fcData.dispute_verifications || [])) {
     if (v && v.topic) fcMap[String(v.topic).trim()] = v;
   }
-  const followupSources = Array.isArray(j1.followup_web_sources) ? j1.followup_web_sources : [];
-  const verdictWebSources = Array.isArray(j2.web_sources) ? j2.web_sources : [];
 
   const SOURCE_CN_MAP = {
     tencent_quote: "实时行情",
@@ -4718,7 +4951,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
   const envCit = j1.env_citation_audit || null;
   const envCitSummaryHtml = envCit
     ? `<div class="ed-audit-strip">
-        <span class="ed-micro-k">引证核对</span>
+        <span class="ed-micro-k">引证核验</span>
         <span>多方命中 ${(envCit.bull_verified_ids || []).length} 项${
           (envCit.bull_unverified_refs || []).length ? `（存疑：${esc(envCit.bull_unverified_refs.join("、"))}）` : ""
         } · 空方命中 ${(envCit.bear_verified_ids || []).length} 项${
@@ -4729,18 +4962,6 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
       </div>`
     : "";
 
-  const allEvItems = dp.evidence_items || [];
-  const stockEvItems = allEvItems.filter((ev) => {
-    const idStr = String(ev.id || "");
-    return !idStr.startsWith("M") && !idStr.startsWith("W");
-  });
-  const macroEvItems = allEvItems.filter((ev) => {
-    const idStr = String(ev.id || "");
-    return idStr.startsWith("M") || idStr.startsWith("W");
-  });
-  const r1WebItems = Array.isArray(dp.r1_web_items) ? dp.r1_web_items : [];
-  const sourcesEntries = Object.entries(dp.sources_status || {});
-
   const verdictTone = ratingClass(p.lights_rating);
   const confNum = Math.max(0, Math.min(100, Number(p.confidence || 0)));
   const activeBars = Math.max(1, Math.min(5, Math.round(confNum / 20)));
@@ -4750,9 +4971,8 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
 
   // -------------------------------------------------------------------
   // Two-Tier Hierarchical Node Architecture:
-  //   Row 1 (Macro): [v1 推演] -> [周中快检 (consolidated)] -> [v2 推演] -> ... -> [周末复盘]
-  //   Row 2 (Sub-nodes, wrapped on new line when viewing v#):
-  //     01 收集信息 -> 02 多空立论 -> 03 裁判一审 -> 04 多空辩论 -> 05 二审结论
+  //   Row 1 (Macro): [v1 推演] -> [快检] -> [v2 推演] -> ... -> [复盘]
+  //   Row 2 (Sub-nodes): 1 采集 -> 2 立论 -> 3 一审 -> 4 辩论 -> 5 终审 -> 6 结论
   // -------------------------------------------------------------------
   const normTs = (s) => String(s || "").trim().replace(" ", "T");
   const rawVersions = Array.isArray(p.versions) && p.versions.length ? p.versions : [p];
@@ -4768,7 +4988,6 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
     return Math.abs(Number(a.id || 0)) - Math.abs(Number(b.id || 0));
   });
 
-  // Consolidate midweek checks under the version they chronologically followed
   const checksByVerId = new Map();
   versionsAsc.forEach((v) => checksByVerId.set(Number(v.id), []));
 
@@ -4831,7 +5050,6 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
   const ICON_REVIEW_DONE = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
   const ICON_REVIEW_PEND = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg>`;
 
-  // Build Row 1 Circular Macro Stepper HTML
   const macroPieces = [];
   if (isZeroTokenPreview) {
     macroPieces.push(`
@@ -4909,7 +5127,6 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
     `);
   }
 
-  // Build Row 2 Circular Sub-node Stepper HTML (wrapped secondary line for the active v# prediction)
   const subBarHtml = SUB_REASONING_STEPS.map(
     (st, idx) => `
       ${idx > 0 ? `<span class="ed-subnode-conn" aria-hidden="true"></span>` : ""}
@@ -4978,26 +5195,27 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
     `;
   };
 
-  const renderWebSourcesLedgerHtml = (items, prefixChar = "G", defaultCat = "联网检索") => {
+  const renderWebSourcesLedgerHtml = (items, prefixChar = "G", defaultCat = "联网检索", bucketAttr = "") => {
     if (!Array.isArray(items) || !items.length) return "";
     return `
-      <div class="ed-ledger-box">
+      <div class="ed-ledger-box" ${bucketAttr ? `data-ev-group="${esc(bucketAttr)}"` : ""}>
         ${items
           .map((w, idx) => {
-            const rowId = `${prefixChar}${idx + 1}`;
+            const rowId = prefixChar === "追证" ? `追证${idx + 1}` : `${prefixChar}${idx + 1}`;
+            const domId = prefixChar === "追证" ? `ev-row-F${idx + 1}` : `ev-row-${rowId}`;
             const cat = w.kind || w.source_tier || defaultCat;
-            const dt = w.date ? ` (${esc(w.date)})` : "";
+            const dt = w.date ? ` <span class="ed-ledger-date">${esc(w.date)}</span>` : "";
             const titleStr = w.title || w.url || "外部参考来源";
             const titleHtml = w.url
               ? `<a href="${esc(w.url)}" target="_blank" rel="noopener noreferrer" class="ed-ledger-link">${esc(titleStr)} ↗</a>`
               : `<strong>${esc(titleStr)}</strong>`;
             const srcName = w.site || w.source || "";
-            const siteTail = srcName && srcName !== cat ? ` <span class="muted small">(${esc(srcName)})</span>` : "";
-            const snip = w.snippet && w.snippet !== titleStr ? ` — ${esc(w.snippet)}` : "";
-            return `<div class="ed-ledger-row">
+            const siteTail = srcName && srcName !== cat ? ` <span class="ed-ledger-site">· ${esc(srcName)}</span>` : "";
+            const snip = w.snippet && w.snippet !== titleStr ? `<div class="ed-ledger-snip">${esc(w.snippet)}</div>` : "";
+            return `<div class="ed-ledger-row" id="${esc(domId)}" ${bucketAttr ? `data-ev-bucket="${esc(bucketAttr)}"` : ""}>
               <span class="ed-ledger-id">${esc(rowId)}</span>
-              <span class="ed-ledger-cat">${esc(cat)}</span>
-              <span class="ed-ledger-txt">${titleHtml}<span class="muted small">${dt}</span>${snip}${siteTail}</span>
+              <span class="ed-ledger-cat" title="${esc(cat)}">${esc(cat)}</span>
+              <div class="ed-ledger-txt"><div>${titleHtml}${dt}${siteTail}</div>${snip}</div>
             </div>`;
           })
           .join("")}
@@ -5006,139 +5224,165 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
   };
 
   const renderNodeStageHtml = (nodeKey) => {
-    // Standalone Run Logs View (toggled from top-right action bar)
+    // Standalone Run Logs View
     if (nodeKey === "__logs__") {
       return `
         <section class="ed-chapter ed-stage-panel" id="stage-run-logs">
-          <header class="ed-whisper-head">
-            <div class="ed-focus-heading">
-              ${PEARL_ORB_SVG}
-              <h3 class="ed-focus-lead">推演运行日志</h3>
-              <span class="ed-focus-trail">共 ${runLogs.length} 步</span>
+          <header class="ed-chapter-head">
+            <div>
+              <h3 class="ed-chapter-title">推演运行日志 (${runLogs.length})</h3>
+              <div class="ed-chapter-sub">记录本次多智能体推演各阶段耗时与接口进度</div>
             </div>
-            <button type="button" class="toggle-all-btn" onclick="toggleReportRunLogsView()">返回报告</button>
+            <button type="button" class="toggle-all-btn" onclick="toggleReportRunLogsView()">← 返回报告</button>
           </header>
-          <div class="ed-thread-body is-last">
-            ${
-              runLogs.length
-                ? `<div class="ed-whisper-logs">
-                    ${runLogs
-                      .map(
-                        (lg) => `
-                      <div class="ed-whisper-log-row ${lg.step === "error" ? "is-error" : ""}">
-                        <span class="ed-wlog-ts">${esc(String(lg.ts || "").replace("T", " ").slice(11, 19))}</span>
-                        <span class="ed-wlog-msg">${esc(lg.message || lg.label || "")}</span>
-                      </div>`
-                      )
-                      .join("")}
-                  </div>`
-                : `<div class="ed-quiet-note">当前推演记录未保存分步运行日志。</div>`
-            }
-          </div>
+          ${
+            runLogs.length
+              ? `<div class="live-log-timeline">
+                  ${runLogs
+                    .map(
+                      (lg) => `
+                    <div class="live-log-item ${lg.step === "error" ? "is-error" : ""}">
+                      <span class="ed-log-mark">${lg.step === "error" ? "✕" : "·"}</span>
+                      <span class="live-log-ts">${esc(String(lg.ts || "").replace("T", " ").slice(11, 19))}</span>
+                      ${lg.pct != null ? `<span class="live-log-pct">${lg.pct}%</span>` : ""}
+                      <span style="flex:1;">${esc(lg.message || lg.label || "")}</span>
+                    </div>`
+                    )
+                    .join("")}
+                </div>`
+              : `<div class="ed-quiet-note">当前推演记录未保存分步运行日志。</div>`
+          }
         </section>
       `;
     }
 
-    // Sub-node 01: 收集信息
+    // Sub-node 01: 采集 (Categorized, Filterable, Full-Width Readable Evidence Ledger)
     if (nodeKey === "gather") {
+      const bucketCounts = { qt: 0, chip: 0, fin: 0, risk: 0, news: 0, web: r1WebItems.length, macro: macroEvItems.length };
+      stockEvItems.forEach((ev) => {
+        const b = classifyEvidenceBucket(ev.id);
+        if (b in bucketCounts) bucketCounts[b] += 1;
+      });
+      const totalGatherCount = allEvItems.length + r1WebItems.length;
+      const filterSpecs = [
+        { key: "all", label: "全部材料", count: totalGatherCount },
+        { key: "qt", label: "行情与技术", count: bucketCounts.qt },
+        { key: "chip", label: "资金与筹码", count: bucketCounts.chip },
+        { key: "fin", label: "财务与估值", count: bucketCounts.fin },
+        { key: "risk", label: "风控与治理", count: bucketCounts.risk },
+        { key: "news", label: "公告与资讯", count: bucketCounts.news },
+        { key: "web", label: "前置联网检索", count: bucketCounts.web },
+        { key: "macro", label: "宏观与市场生态", count: bucketCounts.macro },
+      ].filter((f) => f.key === "all" || f.count > 0);
+
       return `
         <section class="ed-chapter ed-stage-panel" id="stage-gather">
           ${reportDataWarnHtml}
-          <header class="ed-whisper-head">
-            <div class="ed-focus-heading">
-              ${PEARL_ORB_SVG}
-              <h3 class="ed-focus-lead">一手信息采集</h3>
-              <span class="ed-focus-trail">与前置检索 · ${allEvItems.length + r1WebItems.length} 项</span>
+          <header class="ed-chapter-head">
+            <div>
+              <h3 class="ed-chapter-title">一手信息采集与前置检索 (${totalGatherCount})</h3>
+              <div class="ed-chapter-sub">所有量化行情、财报筹码、公告资讯及前置联网材料原件，支持按维度筛选核查</div>
             </div>
-          </header>
-
-          <div class="ed-thread-body is-last">
             ${
               sourcesEntries.length
-                ? `<details class="ed-feed-health-bar">
-                    <summary>
-                      <span class="ed-mono-k">数据源连通状态 · ${dp.ok_source_count ?? "--"} / ${dp.total_source_count ?? 45} 可用</span>
-                      ${CHEVRON_SVG}
-                    </summary>
-                    <div class="ed-feed-tags">
-                      ${sourcesEntries
-                        .map(([k, v]) => `<span class="ev-tag ${v === "ok" ? "" : "is-failed"}">${esc(SOURCE_CN_MAP[k] || k)} · ${esc(v)}</span>`)
-                        .join("")}
-                    </div>
-                  </details>`
+                ? `<span class="ed-meta-stat">数据源 ${dp.ok_source_count ?? "--"} / ${dp.total_source_count ?? sourcesEntries.length} 连通</span>`
                 : ""
             }
+          </header>
 
-            <div class="ed-sub-eyebrow">个股专属一手证据 · ${stockEvItems.length}</div>
+          <div class="ed-filter-bar" id="ed-gather-filters" role="tablist" aria-label="采集材料分类筛选">
+            ${filterSpecs
+              .map(
+                (f, i) =>
+                  `<button type="button" class="ed-filter-pill ${i === 0 ? "active" : ""}" data-ev-filter="${f.key}">${esc(f.label)} <span class="ed-filter-cnt">${f.count}</span></button>`
+              )
+              .join("")}
+          </div>
+
+          <div class="ed-panel ed-ledger-card" data-ev-section="stock">
+            <div class="ed-section-label">个股专属一手证据 (${stockEvItems.length})</div>
             <div class="ed-ledger-box">
               ${
                 stockEvItems.length
                   ? stockEvItems
-                      .map(
-                        (ev) => `<div class="ed-ledger-row">
+                      .map((ev) => {
+                        const b = classifyEvidenceBucket(ev.id);
+                        return `<div class="ed-ledger-row" id="ev-row-${esc(ev.id)}" data-ev-bucket="${b}">
                           <span class="ed-ledger-id">${esc(ev.id)}</span>
-                          <span class="ed-ledger-cat">${esc(ev.category)}</span>
-                          <span class="ed-ledger-txt">${esc(ev.text)}</span>
-                        </div>`
-                      )
+                          <span class="ed-ledger-cat" title="${esc(ev.category)}">${esc(ev.category)}</span>
+                          <div class="ed-ledger-txt">${esc(ev.text)}</div>
+                        </div>`;
+                      })
                       .join("")
-                  : `<div class="muted small" style="padding:10px 0;">暂无结构化个股专属证据条目</div>`
+                  : `<div class="muted small" style="padding:12px 0;">暂无结构化个股专属证据条目</div>`
               }
             </div>
-
-            ${
-              r1WebItems.length
-                ? `<div class="ed-sub-eyebrow" style="margin-top:22px;">首轮前置联网检索 · ${r1WebItems.length}</div>
-                  ${renderWebSourcesLedgerHtml(r1WebItems, "G", "联网检索")}`
-                : ""
-            }
-
-            ${
-              macroEvItems.length
-                ? `<details class="ed-feed-health-bar" style="margin-top:18px;" ${!stockEvItems.length ? "open" : ""}>
-                    <summary>
-                      <span class="ed-mono-k">全市场流动性与宏观底座 · ${macroEvItems.length}</span>
-                      ${CHEVRON_SVG}
-                    </summary>
-                    <div class="ed-ledger-box" style="margin-top:10px; border:none; padding:0;">
-                      ${macroEvItems
-                        .map(
-                          (ev) => `<div class="ed-ledger-row">
-                            <span class="ed-ledger-id">${esc(ev.id)}</span>
-                            <span class="ed-ledger-cat">${esc(ev.category)}</span>
-                            <span class="ed-ledger-txt">${esc(ev.text)}</span>
-                          </div>`
-                        )
-                        .join("")}
-                    </div>
-                  </details>`
-                : ""
-            }
           </div>
+
+          ${
+            r1WebItems.length
+              ? `<div class="ed-panel ed-ledger-card" data-ev-section="web">
+                  <div class="ed-section-label">首轮前置联网增量检索 (G1 ~ G${r1WebItems.length})</div>
+                  ${renderWebSourcesLedgerHtml(r1WebItems, "G", "联网检索", "web")}
+                </div>`
+              : ""
+          }
+
+          ${
+            macroEvItems.length
+              ? `<div class="ed-panel ed-ledger-card" data-ev-section="macro">
+                  <div class="ed-section-label">全市场流动性与宏观生态底座 (${macroEvItems.length})</div>
+                  <div class="ed-ledger-box">
+                    ${macroEvItems
+                      .map(
+                        (ev) => `<div class="ed-ledger-row" id="ev-row-${esc(ev.id)}" data-ev-bucket="macro">
+                          <span class="ed-ledger-id">${esc(ev.id)}</span>
+                          <span class="ed-ledger-cat" title="${esc(ev.category)}">${esc(ev.category)}</span>
+                          <div class="ed-ledger-txt">${esc(ev.text)}</div>
+                        </div>`
+                      )
+                      .join("")}
+                  </div>
+                </div>`
+              : ""
+          }
+
+          ${
+            sourcesEntries.length
+              ? `<details class="ed-feed-health-bar">
+                  <summary>
+                    <span>查看底层接口连通明细（${dp.ok_source_count ?? "--"} / ${dp.total_source_count ?? sourcesEntries.length} 正常）</span>
+                    ${CHEVRON_SVG}
+                  </summary>
+                  <div class="ed-feed-tags">
+                    ${sourcesEntries
+                      .map(([k, v]) => `<span class="ev-tag ${v === "ok" ? "" : "is-failed"}">${esc(SOURCE_CN_MAP[k] || k)}: ${esc(v)}</span>`)
+                      .join("")}
+                  </div>
+                </details>`
+              : ""
+          }
           ${renderSubStageStepperHtml(nodeKey)}
         </section>
       `;
     }
 
-    // Sub-node 02: 多空立论
+    // Sub-node 02: 立论 (Unified backdrop, open-by-default crisp arguments & search sources)
     if (nodeKey === "r1_thesis") {
       return `
         <section class="ed-chapter ed-stage-panel" id="stage-r1-thesis">
-          <header class="ed-whisper-head">
-            <div class="ed-focus-heading">
-              ${PEARL_ORB_SVG}
-              <h3 class="ed-focus-lead">多空独立立论</h3>
-              <span class="ed-focus-trail">首轮盲测对抗</span>
+          <header class="ed-chapter-head">
+            <div>
+              <h3 class="ed-chapter-title">多空首轮独立立论</h3>
+              <div class="ed-chapter-sub">多空双方基于同一份一手证据卷宗独立构建核心逻辑，悬停或点击文内标号可溯源原件</div>
             </div>
-            <button type="button" class="toggle-all-btn" data-toggle-scope="#stage-r1-thesis">展开全部</button>
+            <button type="button" class="toggle-all-btn" data-toggle-scope="#stage-r1-thesis">收起全部</button>
           </header>
 
-          <div class="ed-thread-body is-last">
-            <div class="ed-versus-panel">
-              <div class="versus-grid">
-                ${renderSideR1("bull", "多方立论", "BULL R1", p.bull_r1)}
-                ${renderSideR1("bear", "空方风控", "BEAR R1", p.bear_r1)}
-              </div>
+          <div class="inner-block ed-panel ed-versus-panel">
+            <div class="versus-grid">
+              ${renderSideR1("bull", "多方立论", p.bull_r1)}
+              ${renderSideR1("bear", "空方风控", p.bear_r1)}
             </div>
           </div>
           ${renderSubStageStepperHtml(nodeKey)}
@@ -5146,43 +5390,64 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
       `;
     }
 
-    // Sub-node 03: 裁判一审
+    // Sub-node 03: 一审 (Paragraph-formatted Judge R1 Observation + Open Disputes + Followup Search + Questions)
     if (nodeKey === "judge_r1") {
       const qBull = j1.questions_for_bull || [];
       const qBear = j1.questions_for_bear || [];
       return `
         <section class="ed-chapter ed-stage-panel" id="stage-judge-r1">
-          <header class="ed-whisper-head">
-            <div class="ed-focus-heading">
-              ${PEARL_ORB_SVG}
-              <h3 class="ed-focus-lead">裁判一审</h3>
-              <span class="ed-focus-trail">争议核验与追证 · ${disputes.length} 项焦点</span>
+          <header class="ed-chapter-head">
+            <div>
+              <h3 class="ed-chapter-title">裁判一审 · 争议核验与定向追证</h3>
+              <div class="ed-chapter-sub">审计首轮多空证据真实性，针对核心分歧发起联网追证，并向双方下达二轮必答题</div>
             </div>
             ${
               disputes.length
-                ? `<button type="button" class="toggle-all-btn" data-toggle-scope="#stage-judge-r1">展开全部</button>`
+                ? `<button type="button" class="toggle-all-btn" data-toggle-scope="#stage-judge-r1">收起全部</button>`
                 : ""
             }
           </header>
 
-          <div class="ed-thread-body is-last">
-            ${j1.preliminary_observation ? `<p class="ed-whisper-prose">${esc(j1.preliminary_observation)}</p>` : ""}
-            ${
-              disputes.length
-                ? `<div class="ed-hairline-claims">
+          ${
+            j1.preliminary_observation || envCitSummaryHtml || fcData.overall_verification || j1.evidence_audit
+              ? `<div class="ed-panel">
+                  <div class="ed-side-head" style="margin-bottom:10px;">
+                    <div class="ed-side-title">
+                      <span class="ed-dot judge"></span>
+                      <span>一审庭审综述与引证审计</span>
+                    </div>
+                    <span class="ed-meta-stat">提炼 ${disputes.length} 项核心分歧</span>
+                  </div>
+                  ${
+                    j1.preliminary_observation
+                      ? `<div class="ed-observation-prose">${formatReadableProseHtml(j1.preliminary_observation, evLookup)}</div>`
+                      : ""
+                  }
+                  ${envCitSummaryHtml}
+                  ${fcData.overall_verification ? `<div class="ed-footnote-row" style="margin-top:10px;"><span class="ed-micro-k">核验结论</span><span>${esc(fcData.overall_verification)}</span></div>` : ""}
+                  ${j1.evidence_audit ? `<div class="ed-footnote-row" style="margin-top:6px;"><span class="ed-micro-k">引证审查</span><span>${esc(j1.evidence_audit)}</span></div>` : ""}
+                </div>`
+              : ""
+          }
+
+          ${
+            disputes.length
+              ? `<div class="ed-panel">
+                  <div class="ed-section-label">核心争议焦点逐项核验 (${disputes.length})</div>
+                  <div class="ed-hairline-claims">
                     ${disputes
                       .map((d, idx) => {
                         const topic = d.topic || "核心争议";
                         const fcItem = fcMap[String(topic).trim()] || (fcData.dispute_verifications || [])[idx];
                         const fcTag = fcItem
-                          ? `多 ${fcItem.bull_claim_status || "--"} · 空 ${fcItem.bear_claim_status || "--"}`
+                          ? `多方${fcItem.bull_claim_status || "--"} · 空方${fcItem.bear_claim_status || "--"}`
                           : "";
                         const structuredRows = [
-                          d.bull_claim ? `<div class="ed-dispute-row"><span class="ed-dispute-k bull">多方</span><span>${esc(d.bull_claim)}</span></div>` : "",
-                          d.bear_claim ? `<div class="ed-dispute-row"><span class="ed-dispute-k bear">空方</span><span>${esc(d.bear_claim)}</span></div>` : "",
-                          fcItem?.verified_facts ? `<div class="ed-dispute-row"><span class="ed-dispute-k judge">核实</span><span>${esc(fcItem.verified_facts)}</span></div>` : "",
-                          d.why_it_matters ? `<div class="ed-dispute-row"><span class="ed-dispute-k">权重</span><span>${esc(d.why_it_matters)}</span></div>` : "",
-                          fcItem?.unverified_gaps ? `<div class="ed-dispute-row"><span class="ed-dispute-k">盲区</span><span>${esc(fcItem.unverified_gaps)}</span></div>` : "",
+                          d.bull_claim ? `<div class="ed-dispute-row"><span class="ed-dispute-k bull">多方主张</span><div>${formatReadableProseHtml(d.bull_claim, evLookup)}</div></div>` : "",
+                          d.bear_claim ? `<div class="ed-dispute-row"><span class="ed-dispute-k bear">空方主张</span><div>${formatReadableProseHtml(d.bear_claim, evLookup)}</div></div>` : "",
+                          fcItem?.verified_facts ? `<div class="ed-dispute-row"><span class="ed-dispute-k judge">裁判核实</span><div>${formatReadableProseHtml(fcItem.verified_facts, evLookup)}</div></div>` : "",
+                          d.why_it_matters ? `<div class="ed-dispute-row"><span class="ed-dispute-k">胜负权重</span><div>${formatReadableProseHtml(d.why_it_matters, evLookup)}</div></div>` : "",
+                          fcItem?.unverified_gaps ? `<div class="ed-dispute-row"><span class="ed-dispute-k">待查盲区</span><div>${formatReadableProseHtml(fcItem.unverified_gaps, evLookup)}</div></div>` : "",
                         ]
                           .filter(Boolean)
                           .join("");
@@ -5191,74 +5456,74 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
                           claim: topic,
                           kindTag: fcTag,
                           evidenceHtml: `<div class="ed-dispute-grid">${structuredRows}</div>`,
-                          tone: "neutral",
+                          tone: "judge",
+                          defaultOpen: true,
+                          evLookup,
                         });
                       })
                       .join("")}
-                  </div>`
-                : `<div class="muted small">暂无结构化一审争议条目</div>`
-            }
-            ${envCitSummaryHtml}
-            ${fcData.overall_verification ? `<div class="ed-footnote-row" style="margin-top:10px;"><span class="ed-micro-k">审计总览</span><span>${esc(fcData.overall_verification)}</span></div>` : ""}
-            ${j1.evidence_audit ? `<div class="ed-footnote-row" style="margin-top:6px;"><span class="ed-micro-k">引证审查</span><span>${esc(j1.evidence_audit)}</span></div>` : ""}
+                  </div>
+                </div>`
+              : ""
+          }
 
-            ${
-              followupSources.length
-                ? `<div class="ed-sub-eyebrow" style="margin-top:22px;">一审争议定向追证 · ${followupSources.length}</div>
-                  ${renderWebSourcesLedgerHtml(followupSources, "F", "争议追证")}`
-                : ""
-            }
+          ${
+            followupSources.length
+              ? `<div class="ed-panel ed-ledger-card">
+                  <div class="ed-section-label">一审争议定向联网追证 (追证1 ~ 追证${followupSources.length})</div>
+                  ${renderWebSourcesLedgerHtml(followupSources, "追证", "争议追证")}
+                </div>`
+              : ""
+          }
 
-            ${
-              qBull.length || qBear.length
-                ? `<div class="ed-sub-eyebrow" style="margin-top:22px;">二轮质证必答题 · ${qBull.length + qBear.length} 问</div>
+          ${
+            qBull.length || qBear.length
+              ? `<div class="ed-panel">
+                  <div class="ed-section-label">下达二轮庭审质证必答题 (${qBull.length + qBear.length} 问)</div>
                   <div class="two-col">
-                    <div class="ed-q-box">
-                      <div class="ed-q-head">质证多方</div>
-                      <div class="ed-q-list">${qBull.map((q, i) => `<div>${i + 1}. ${esc(q)}</div>`).join("") || "--"}</div>
+                    <div class="ed-q-box bull">
+                      <div class="ed-q-head"><span class="ed-dot bull"></span>质证多方 (${qBull.length})</div>
+                      <div class="ed-q-list">${qBull.map((q, i) => `<div class="ed-q-item"><span class="ed-q-num">${i + 1}.</span><span>${esc(q)}</span></div>`).join("") || "--"}</div>
                     </div>
-                    <div class="ed-q-box">
-                      <div class="ed-q-head">质证空方</div>
-                      <div class="ed-q-list">${qBear.map((q, i) => `<div>${i + 1}. ${esc(q)}</div>`).join("") || "--"}</div>
+                    <div class="ed-q-box bear">
+                      <div class="ed-q-head"><span class="ed-dot bear"></span>质证空方 (${qBear.length})</div>
+                      <div class="ed-q-list">${qBear.map((q, i) => `<div class="ed-q-item"><span class="ed-q-num">${i + 1}.</span><span>${esc(q)}</span></div>`).join("") || "--"}</div>
                     </div>
-                  </div>`
-                : ""
-            }
-          </div>
+                  </div>
+                </div>`
+              : ""
+          }
           ${renderSubStageStepperHtml(nodeKey)}
         </section>
       `;
     }
 
-    // Sub-node 04: 多空辩论
+    // Sub-node 04: 辩论
     if (nodeKey === "r2_rebuttal") {
       return `
         <section class="ed-chapter ed-stage-panel" id="stage-r2-rebuttal">
-          <header class="ed-whisper-head">
-            <div class="ed-focus-heading">
-              ${PEARL_ORB_SVG}
-              <h3 class="ed-focus-lead">多空交叉辩论</h3>
-              <span class="ed-focus-trail">二轮反驳与答质证</span>
+          <header class="ed-chapter-head">
+            <div>
+              <h3 class="ed-chapter-title">多空二轮交叉辩论与答质证</h3>
+              <div class="ed-chapter-sub">双方结合一审追证新事实正面反驳对方漏洞，并逐条回答裁判质证</div>
             </div>
             ${
               hasRound2
-                ? `<button type="button" class="toggle-all-btn" data-toggle-scope="#stage-r2-rebuttal">展开全部</button>`
+                ? `<button type="button" class="toggle-all-btn" data-toggle-scope="#stage-r2-rebuttal">收起全部</button>`
                 : ""
             }
           </header>
 
-          <div class="ed-thread-body is-last">
-            ${
-              hasRound2
-                ? `<div class="ed-versus-panel">
-                    <div class="versus-grid">
-                      ${renderSideR2("bull", "多方反击", "BULL R2", p.bull_r2)}
-                      ${renderSideR2("bear", "空方反击", "BEAR R2", p.bear_r2)}
-                    </div>
-                  </div>`
-                : `<div class="ed-quiet-note">本场为单轮直裁记录（无第 2 轮交叉反驳数据）。</div>`
-            }
-          </div>
+          ${
+            hasRound2
+              ? `<div class="inner-block ed-panel ed-versus-panel">
+                  <div class="versus-grid">
+                    ${renderSideR2("bull", "多方反击", p.bull_r2)}
+                    ${renderSideR2("bear", "空方反击", p.bear_r2)}
+                  </div>
+                </div>`
+              : `<div class="ed-quiet-note">本场为单轮直裁记录（无第 2 轮交叉反驳数据）。</div>`
+          }
           ${renderSubStageStepperHtml(nodeKey)}
         </section>
       `;
@@ -5270,46 +5535,58 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
       SIDEWAYS: "区间震荡",
     };
     const dirUpper = String(p.expected_direction || "").toUpperCase();
-    const dirCn = dirCnMap[dirUpper] || p.expected_direction || "--";
+    const dirDisplay = dirCnMap[dirUpper] || p.expected_direction || "--";
     const cleanVerdictSummary = stripDisclaimerNoise(j2.verdict_summary || j2.revision_reason || "--");
 
-    // Sub-node 05: 裁判终审
+    // Sub-node 05: 终审 (Judge R2 Adjudication, Scoring & Open Core Arguments)
     if (nodeKey === "judge_r2") {
-      const scoreTrail =
-        j2.bull_score_r2 != null && j2.bear_score_r2 != null
-          ? `多空评分 ${j2.bull_score_r2} : ${j2.bear_score_r2} · v${p.version || 1}`
-          : `v${p.version || 1} 终审采信`;
       return `
         <section class="ed-chapter ed-stage-panel" id="stage-judge-r2">
-          <header class="ed-whisper-head">
-            <div class="ed-focus-heading">
-              ${PEARL_ORB_SVG}
-              <h3 class="ed-focus-lead">裁判终审</h3>
-              <span class="ed-focus-trail">${esc(scoreTrail)}</span>
+          <header class="ed-chapter-head">
+            <div>
+              <h3 class="ed-chapter-title">裁判终审 · 采信逻辑与核心论据</h3>
+              <div class="ed-chapter-sub">综合两轮交锋与追证事实作出的终审评分与分项裁定依据</div>
             </div>
             ${
               rationaleClaims.length
-                ? `<button type="button" class="toggle-all-btn" data-toggle-scope="#stage-judge-r2">展开全部</button>`
+                ? `<button type="button" class="toggle-all-btn" data-toggle-scope="#stage-judge-r2">收起全部</button>`
                 : ""
             }
           </header>
 
-          <div class="ed-thread-body is-last">
+          <div class="ed-panel">
+            <div class="ed-side-head" style="margin-bottom:10px;">
+              <div class="ed-side-title">
+                <span class="ed-dot judge"></span>
+                <span>终审定调综述</span>
+              </div>
+              <div class="ed-exec-telemetry">
+                ${
+                  j2.bull_score_r2 != null && j2.bear_score_r2 != null
+                    ? `<span class="ed-tech-chip">多方 ${j2.bull_score_r2} 分 : 空方 ${j2.bear_score_r2} 分</span>`
+                    : ""
+                }
+                <span class="ed-tech-chip">v${p.version || 1} 终裁</span>
+              </div>
+            </div>
+
             <div class="ed-judge-r2-verdict-line">
               <span class="ed-judge-r2-rating tone-${verdictTone}">${esc(p.lights_rating || "--")}</span>
-              <span class="ed-focus-trail sm">${esc(dirCn)}</span>
+              <span class="ed-rating-dir-badge">${esc(dirDisplay)}</span>
             </div>
-            <p class="ed-whisper-prose">${esc(cleanVerdictSummary)}</p>
+            <div class="ed-verdict-summary-text in-box">${formatReadableProseHtml(cleanVerdictSummary, evLookup)}</div>
 
             ${
               j2.prior_version_audit
-                ? `<div class="ed-prior-delta in-box"><span class="ed-mono-k">版本演进</span><span>${esc(j2.prior_version_audit)}</span></div>`
+                ? `<div class="ed-prior-delta in-box"><span class="ed-micro-k">版本演进</span><span>${esc(j2.prior_version_audit)}</span></div>`
                 : ""
             }
+          </div>
 
-            ${
-              rationaleClaims.length
-                ? `<div class="ed-sub-eyebrow" style="margin-top:18px;">采信核心论据 · ${rationaleClaims.length}</div>
+          ${
+            rationaleClaims.length
+              ? `<div class="ed-panel">
+                  <div class="ed-section-label">终审采信核心论据 (${rationaleClaims.length})</div>
                   <div class="ed-hairline-claims" id="verdict-rationale-block">
                     ${rationaleClaims
                       .map((c, idx) =>
@@ -5318,127 +5595,134 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
                           claim: c.claim,
                           evidence: c.evidence,
                           refs: c.refs || [],
-                          tone: "neutral",
+                          tone: "judge",
+                          defaultOpen: true,
+                          evLookup,
                         })
                       )
                       .join("")}
-                  </div>`
-                : `<div class="muted small" style="margin-top:10px;">暂无拆分论据条目</div>`
-            }
-
-            ${
-              verdictWebSources.length
-                ? `<div class="ed-sub-eyebrow" style="margin-top:22px;">终审修正检索溯源 · ${verdictWebSources.length}</div>
-                  ${renderWebSourcesLedgerHtml(verdictWebSources, "R", "修正检索")}`
-                : ""
-            }
-          </div>
-          ${renderSubStageStepperHtml(nodeKey)}
-        </section>
-      `;
-    }
-
-    // Sub-node 06: 核心结论与执行操作
-    if (nodeKey === "verdict") {
-      return `
-        <section class="ed-chapter ed-stage-panel" id="stage-verdict">
-          ${reportDataWarnHtml}
-
-          <div class="ed-thread-node is-focal">
-            <div class="ed-focus-heading">
-              ${PEARL_ORB_SVG}
-              <h2 class="ed-rating-hero-title tone-${verdictTone}">${esc(p.lights_rating || "--")}</h2>
-              <span class="ed-focus-trail">${esc(dirCn)} · v${p.version || 1}</span>
-            </div>
-
-            <div class="ed-thread-body">
-              <p class="ed-whisper-prose">${esc(cleanVerdictSummary)}</p>
-
-              ${
-                j2.prior_version_audit
-                  ? `<div class="ed-prior-delta in-box"><span class="ed-mono-k">版本演进</span><span>${esc(j2.prior_version_audit)}</span></div>`
-                  : ""
-              }
-
-              <div class="ed-open-metrics">
-                <div class="ed-open-metric is-primary">
-                  <span class="ed-om-k">预测区间</span>
-                  <span class="ed-om-v is-prominent">${fmtPct(p.expected_low_pct)} ~ ${fmtPct(p.expected_high_pct)}</span>
-                </div>
-                <div class="ed-open-metric is-primary">
-                  <span class="ed-om-k">压力位</span>
-                  <span class="ed-om-v is-prominent up">¥${fmtPrice(p.resistance_price)}</span>
-                </div>
-                <div class="ed-open-metric is-primary">
-                  <span class="ed-om-k">支撑位</span>
-                  <span class="ed-om-v is-prominent down">¥${fmtPrice(p.support_price)}</span>
-                </div>
-                <div class="ed-open-metric is-secondary">
-                  <span class="ed-om-k">置信度</span>
-                  <span class="ed-om-v is-compact">${p.confidence ?? "--"}%</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          ${
-            triggers.length
-              ? `<div class="ed-thread-node">
-                  <div class="ed-minor-heading">
-                    <span class="ed-thread-dot"></span>
-                    <span class="ed-minor-lead">证伪条件</span>
-                  </div>
-                  <div class="ed-thread-body">
-                    <div class="ed-invalidation-list">
-                      ${triggers
-                        .map(
-                          (t, idx) =>
-                            `<div class="ed-invalidation-line"><span class="ed-redline-idx">${String(idx + 1).padStart(2, "0")}</span><span>${esc(stripDisclaimerNoise(t))}</span></div>`
-                        )
-                        .join("")}
-                    </div>
                   </div>
                 </div>`
               : ""
           }
 
           ${
-            cleanActionSummary
-              ? `<div class="ed-thread-node is-last" id="verdict-pa-block">
-                  <div class="ed-whisper-head is-sub">
-                    <div class="ed-minor-heading">
-                      <span class="ed-thread-dot is-lit"></span>
-                      <span class="ed-focus-lead sm">执行操作</span>
-                      ${posQuickChip ? `<span class="ev-tag">${esc(posQuickChip)}</span>` : ""}
-                    </div>
-                    ${
-                      paScenarios.length
-                        ? `<button type="button" class="toggle-all-btn" data-toggle-scope="#verdict-pa-block">展开全部</button>`
-                        : ""
-                    }
-                  </div>
-                  <div class="ed-thread-body is-last">
-                    <div class="ed-action-lead">${esc(cleanActionSummary)}</div>
-                    ${cleanPosStatus && cleanPosStatus.length <= 72 ? `<div class="ed-callout-sub">${esc(cleanPosStatus)}</div>` : ""}
+            verdictWebSources.length
+              ? `<div class="ed-panel ed-ledger-card">
+                  <div class="ed-section-label">终审修正联网检索溯源 (${verdictWebSources.length})</div>
+                  ${renderWebSourcesLedgerHtml(verdictWebSources, "R", "修正检索")}
+                </div>`
+              : ""
+          }
+          ${renderSubStageStepperHtml(nodeKey)}
+        </section>
+      `;
+    }
 
-                    ${
-                      paScenarios.length
-                        ? `<div class="ed-scenario-grid">
-                            ${paScenarios
-                              .map((sc, idx) =>
-                                renderClaimCard({
-                                  index: idx + 1,
-                                  kindTag: sc.kindTag,
-                                  claim: sc.claim,
-                                  evidence: sc.evidence,
-                                  tone: "neutral",
-                                })
-                              )
-                              .join("")}
+    // Sub-node 06: 结论 (Enlarged Rating + Readable Summary + Prominent Range/Levels + Standalone Invalidation + Always-Open 2x2 Execution Playbook)
+    if (nodeKey === "verdict") {
+      const parsedTriggers = triggers.map((t, idx) => parseInvalidationTriggerItem(t, idx));
+      return `
+        <section class="ed-chapter ed-stage-panel" id="stage-verdict">
+          ${reportDataWarnHtml}
+          <div class="ed-exec-callout tone-${verdictTone}">
+            <div class="ed-verdict-hero-head">
+              <div class="ed-verdict-title-group">
+                <span class="ed-rating-hero-dot tone-${verdictTone}"></span>
+                <h2 class="ed-rating-hero-title tone-${verdictTone}">${esc(p.lights_rating || "--")}</h2>
+                <span class="ed-rating-dir-badge">${esc(dirDisplay)}</span>
+              </div>
+              <div class="ed-exec-telemetry">
+                ${
+                  j2.bull_score_r2 != null && j2.bear_score_r2 != null
+                    ? `<span class="ed-tech-chip">多空评分 ${j2.bull_score_r2} : ${j2.bear_score_r2}</span>`
+                    : ""
+                }
+                <span class="ed-tech-chip">v${p.version || 1}</span>
+              </div>
+            </div>
+
+            <div class="ed-verdict-summary-text">${formatReadableProseHtml(cleanVerdictSummary, evLookup)}</div>
+
+            ${
+              j2.prior_version_audit
+                ? `<div class="ed-prior-delta"><span class="ed-micro-k">版本演进</span><span>${esc(j2.prior_version_audit)}</span></div>`
+                : ""
+            }
+
+            <div class="ed-quant-matrix is-verdict-grid">
+              <div class="ed-quant-cell is-primary">
+                <span class="ed-quant-k">预测涨跌区间</span>
+                <span class="ed-quant-v is-prominent">${fmtPct(p.expected_low_pct)} ~ ${fmtPct(p.expected_high_pct)}</span>
+              </div>
+              <div class="ed-quant-cell is-primary">
+                <span class="ed-quant-k">上方压力位</span>
+                <span class="ed-quant-v is-prominent up">¥${fmtPrice(p.resistance_price)}</span>
+              </div>
+              <div class="ed-quant-cell is-primary">
+                <span class="ed-quant-k">下方支撑位</span>
+                <span class="ed-quant-v is-prominent down">¥${fmtPrice(p.support_price)}</span>
+              </div>
+              <div class="ed-quant-cell is-secondary">
+                <span class="ed-quant-k">置信度</span>
+                <div class="ed-quant-conf-wrap">
+                  <span class="ed-quant-v is-compact">${p.confidence ?? "--"}%</span>
+                  <span class="ed-sig-bars is-compact" aria-hidden="true">${signalBarsHtml}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          ${
+            parsedTriggers.length
+              ? `<div class="ed-invalidation-block">
+                  <div class="ed-section-label" style="margin-bottom:2px;">证伪条件与变盘信号</div>
+                  <div class="ed-invalidation-list">
+                    ${parsedTriggers
+                      .map(
+                        (item) =>
+                          `<div class="ed-invalidation-line">
+                            <span class="ed-inv-badge tone-${item.tone}">${esc(item.badge)}</span>
+                            <span class="ed-inv-text">${esc(item.body)}</span>
                           </div>`
-                        : ""
-                    }
+                      )
+                      .join("")}
                   </div>
+                </div>`
+              : ""
+          }
+
+          ${
+            cleanActionSummary || paScenarios.length
+              ? `<div class="ed-panel ed-playbook-panel" id="verdict-pa-block">
+                  <div class="ed-playbook-head">
+                    <div class="ed-side-title">
+                      <span>执行操作预案</span>
+                      ${posQuickChip ? `<span class="ed-pos-chip">${esc(posQuickChip)}</span>` : ""}
+                    </div>
+                  </div>
+
+                  ${cleanActionSummary ? `<div class="ed-playbook-directive">${esc(cleanActionSummary)}</div>` : ""}
+                  ${cleanPosStatus ? `<div class="ed-playbook-status">${esc(cleanPosStatus)}</div>` : ""}
+
+                  ${
+                    paScenarios.length
+                      ? `<div class="ed-scenario-grid">
+                          ${paScenarios
+                            .map(
+                              (sc) => `
+                              <div class="ed-scenario-card tone-${sc.tone}">
+                                <div class="ed-scenario-top">
+                                  <span class="ed-scenario-dot tone-${sc.tone}"></span>
+                                  <span class="ed-scenario-title">${esc(sc.label)}</span>
+                                </div>
+                                <div class="ed-scenario-body">${formatReadableProseHtml(sc.text, evLookup)}</div>
+                              </div>`
+                            )
+                            .join("")}
+                        </div>`
+                      : ""
+                  }
                 </div>`
               : ""
           }
@@ -5455,7 +5739,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
         .reverse();
 
       const cardsHtml = orderedChecks
-        .map(({ c, seq }, rIdx) => {
+        .map(({ c, seq }) => {
           const ag = c.action_guide && typeof c.action_guide === "object" ? c.action_guide : null;
           const pb = ag?.position_basis || {};
           const sharesNum = Number(pb.shares || 0);
@@ -5463,8 +5747,8 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
           const lockedNum = Number(pb.t1_locked_shares || 0);
           const posMetaStr =
             sharesNum > 0
-              ? `持仓 ${sharesNum.toLocaleString("zh-CN")}股 · 可卖 ${sellableNum.toLocaleString("zh-CN")}股${lockedNum > 0 ? ` (T+1锁${lockedNum}股)` : ""} · 均价 ¥${fmtCost(pb.avg_cost)}`
-              : "当前空仓";
+              ? `持仓 ${sharesNum.toLocaleString("zh-CN")}股 · 可卖 ${sellableNum.toLocaleString("zh-CN")}股${lockedNum > 0 ? ` (T+1锁${lockedNum}股)` : ""} · 均价 ¥${fmtCost(pb.avg_cost)} (${fmtPct(pb.unrealized_pnl_pct)})`
+              : "当前空仓 (0股)";
           const evTags = [...(c.price_alerts || []), ...(c.matched_events || [])].filter(Boolean);
           const mats = Array.isArray(c.materials) ? c.materials : [];
           const sev = String(c.severity || "NORMAL").toUpperCase();
@@ -5475,72 +5759,84 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
           const refRes = anchorVer?.resistance_price ?? p.resistance_price;
 
           return `
-            <article class="ed-thread-node ${rIdx === orderedChecks.length - 1 ? "is-last" : ""}">
-              <div class="ed-focus-heading">
-                ${rIdx === 0 ? PEARL_ORB_SVG : `<span class="ed-thread-dot"></span>`}
-                <h3 class="ed-focus-lead">${esc(sevText)}</h3>
-                <span class="ed-focus-trail">${groupChecks.length > 1 ? `第 ${seq} 次快检 · ` : ""}${c.recommend_revision ? "建议更新推演" : "维持原预案"} · ${esc(String(c.check_time || "").replace("T", " ").slice(5, 16))}</span>
-              </div>
-
-              <div class="ed-thread-body ${rIdx === orderedChecks.length - 1 ? "is-last" : ""}">
-                <p class="ed-whisper-prose">${esc(c.summary || "周中盘中巡检已完成")}</p>
-
-                ${
-                  c.user_note
-                    ? `<div class="ed-prior-delta in-box"><span class="ed-mono-k">备注</span><span>${esc(c.user_note)}</span></div>`
-                    : ""
-                }
-
-                <div class="ed-open-metrics">
-                  <div class="ed-open-metric is-primary">
-                    <span class="ed-om-k">快检现价</span>
-                    <span class="ed-om-v is-prominent">¥${fmtPrice(c.current_price)}</span>
+            <article class="ed-check-record">
+              <div class="ed-exec-callout tone-${sev === "BLACK_SWAN" ? "bullish" : sev === "WARNING" ? "neutral" : "calm"}">
+                <div class="ed-exec-top">
+                  <div class="ed-exec-eyebrow">
+                    <span class="ed-check-seq">${groupChecks.length > 1 ? `第 ${seq} 次快检` : "盘中快检"}</span>
+                    <span class="ed-mono-pill ${sev !== "NORMAL" ? "is-emphasis" : ""}">${esc(sevText)}</span>
+                    <span class="ed-mono-pill ${c.recommend_revision ? "is-emphasis" : ""}">${c.recommend_revision ? "建议更新推演" : "维持原预案"}</span>
                   </div>
-                  <div class="ed-open-metric is-primary">
-                    <span class="ed-om-k">较 v${anchorVer.version} 涨跌</span>
-                    <span class="ed-om-v is-prominent ${pctCls}">${fmtPct(c.pct_since_pred)}</span>
-                  </div>
-                  <div class="ed-open-metric is-primary">
-                    <span class="ed-om-k">压力位</span>
-                    <span class="ed-om-v up">¥${fmtPrice(refRes)}</span>
-                  </div>
-                  <div class="ed-open-metric is-secondary">
-                    <span class="ed-om-k">支撑位</span>
-                    <span class="ed-om-v down">¥${fmtPrice(refSup)}</span>
+                  <div class="ed-exec-telemetry">
+                    <span class="ed-tech-chip">${esc(String(c.check_time || "").replace("T", " ").slice(0, 16))}</span>
                   </div>
                 </div>
 
+                <div class="ed-verdict-summary-text">${formatReadableProseHtml(c.summary || "周中盘中巡检已完成")}</div>
+
                 ${
-                  evTags.length
-                    ? `<div class="arg-evidence-refs" style="margin-top:12px;">${evTags.map((ev) => `<span class="ev-tag">${esc(ev)}</span>`).join("")}</div>`
+                  c.user_note
+                    ? `<div class="ed-prior-delta"><span class="ed-micro-k">巡检备注</span><span>${esc(c.user_note)}</span></div>`
                     : ""
                 }
 
-                ${
-                  ag?.label
-                    ? `<div class="ed-whisper-subblock">
-                        <div class="ed-whisper-subhead">
-                          <span class="ed-focus-lead sm">${esc(ag.label)}</span>
-                          ${ag.matched_playbook ? `<span class="ed-focus-trail sm">对照：${esc(ag.matched_playbook)}</span>` : ""}
-                          <span class="ev-tag">${esc(posMetaStr)}</span>
-                        </div>
-                        <p class="ed-whisper-prose sm">${esc(ag.detail || "")}</p>
-                        ${
-                          c.recommend_revision && p.id > 0
-                            ? `<div style="margin-top:10px;"><button type="button" class="toggle-all-btn" onclick="triggerUpdateWeekDebate()">立即更新本周推演 →</button></div>`
-                            : ""
-                        }
-                      </div>`
-                    : ""
-                }
-
-                ${
-                  mats.length
-                    ? `<div class="ed-sub-eyebrow" style="margin-top:18px;">快检检索与资讯材料 · ${mats.length}</div>
-                      ${renderWebSourcesLedgerHtml(mats, "M", "快检材料")}`
-                    : ""
-                }
+                <div class="ed-quant-matrix">
+                  <div class="ed-quant-cell">
+                    <span class="ed-quant-k">快检现价</span>
+                    <span class="ed-quant-v">¥${fmtPrice(c.current_price)}</span>
+                  </div>
+                  <div class="ed-quant-cell">
+                    <span class="ed-quant-k">较 v${anchorVer.version} 涨跌</span>
+                    <span class="ed-quant-v ${pctCls}">${fmtPct(c.pct_since_pred)}</span>
+                  </div>
+                  <div class="ed-quant-cell">
+                    <span class="ed-quant-k">v${anchorVer.version} 压力位</span>
+                    <span class="ed-quant-v up">¥${fmtPrice(refRes)}</span>
+                  </div>
+                  <div class="ed-quant-cell">
+                    <span class="ed-quant-k">v${anchorVer.version} 支撑位</span>
+                    <span class="ed-quant-v down">¥${fmtPrice(refSup)}</span>
+                  </div>
+                </div>
               </div>
+
+              ${
+                evTags.length
+                  ? `<div class="ed-inline-signals">
+                      <span class="ed-micro-k">命中信号</span>
+                      <div class="arg-evidence-refs">${evTags.map((ev) => `<span class="ev-tag">${esc(ev)}</span>`).join("")}</div>
+                    </div>`
+                  : ""
+              }
+
+              ${
+                ag?.label
+                  ? `<div class="ed-panel" style="margin-top:12px;">
+                      <div class="ed-side-head" style="margin-bottom:8px;">
+                        <div class="ed-side-title">
+                          <span>盘中应对建议 · ${esc(ag.label)}</span>
+                          ${ag.matched_playbook ? `<span class="ed-rating-dir-badge">${esc(ag.matched_playbook)}</span>` : ""}
+                        </div>
+                        <span class="ed-pos-chip">${esc(posMetaStr)}</span>
+                      </div>
+                      <div class="ed-observation-prose">${formatReadableProseHtml(ag.detail || "")}</div>
+                      ${
+                        c.recommend_revision && p.id > 0
+                          ? `<div style="margin-top:12px;"><button type="button" class="pill-btn primary sm" onclick="triggerUpdateWeekDebate()">立即更新本周推演（生成新版）</button></div>`
+                          : ""
+                      }
+                    </div>`
+                  : ""
+              }
+
+              ${
+                mats.length
+                  ? `<div class="ed-panel ed-ledger-card" style="margin-top:12px;">
+                      <div class="ed-section-label">快检检索与资讯材料 (${mats.length})</div>
+                      ${renderWebSourcesLedgerHtml(mats, "M", "快检材料")}
+                    </div>`
+                  : ""
+              }
             </article>
           `;
         })
@@ -5548,7 +5844,15 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
 
       return `
         <section class="ed-chapter ed-stage-panel" id="stage-${esc(nodeKey)}">
-          ${cardsHtml}
+          <header class="ed-chapter-head">
+            <div>
+              <h3 class="ed-chapter-title">周中快检记录 (${groupChecks.length} 次)</h3>
+              <div class="ed-chapter-sub">对照 v${anchorVer.version} 推演区间与关键价位进行的盘中实时核验</div>
+            </div>
+          </header>
+          <div class="ed-check-stack">
+            ${cardsHtml}
+          </div>
         </section>
       `;
     }
@@ -5557,22 +5861,25 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
     if (!rev) {
       return `
         <section class="ed-chapter ed-stage-panel" id="stage-review">
-          <div class="ed-thread-node is-last">
-            <div class="ed-focus-heading">
-              ${PEARL_ORB_SVG}
-              <h3 class="ed-focus-lead">周末复盘</h3>
-              <span class="ed-focus-trail">等待收盘后执行 · ${esc(p.week_label || "")}</span>
+          <header class="ed-chapter-head">
+            <div>
+              <h3 class="ed-chapter-title">周末终局复盘</h3>
+              <div class="ed-chapter-sub">${esc(p.week_label || "")} 实盘结果核验与经验提炼</div>
             </div>
-            <div class="ed-thread-body is-last">
-              <p class="ed-whisper-prose">
-                本周尚未生成终局复盘。周五收盘后可执行复盘，系统将自动拉取真实周 K 线核验方向与区间命中率，对多、空、裁判三方打分，并提炼长期反思记忆。
-              </p>
-              ${
-                p.id > 0
-                  ? `<div style="margin-top:14px;"><button type="button" class="toggle-all-btn" onclick="triggerWeeklyReview(${p.id})">立即执行周末复盘 →</button></div>`
-                  : ""
-              }
+          </header>
+          <div class="ed-panel">
+            <div class="ed-side-head" style="margin-bottom:8px;">
+              <span class="ed-side-title">待执行周末复盘</span>
+              <span class="ed-meta-stat">${esc(p.week_label || "")}</span>
             </div>
+            <div class="ed-observation-prose" style="margin-bottom:14px;">
+              <p class="ed-prose-p">本周尚未生成终局复盘。周五收盘后可执行复盘，系统将自动拉取真实周 K 线核验方向与区间命中率，对多、空、裁判三方打分，并提炼长期反思记忆。</p>
+            </div>
+            ${
+              p.id > 0
+                ? `<button type="button" class="pill-btn primary sm" onclick="triggerWeeklyReview(${p.id})">立即执行周末复盘</button>`
+                : ""
+            }
           </div>
         </section>
       `;
@@ -5583,67 +5890,77 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
     const lessons = Array.isArray(rev.lessons) ? rev.lessons.filter(Boolean) : [];
     const dirHit = rev.direction_hit != null ? Boolean(Number(rev.direction_hit)) : null;
     const rngHit = rev.range_hit != null ? Boolean(Number(rev.range_hit)) : null;
-    const hitParts = [
-      dirHit !== null ? (dirHit ? "方向命中" : "方向偏差") : "",
-      rngHit !== null ? (rngHit ? "区间命中" : "区间越界") : "",
-      `基准 v${p.version || 1}`,
-    ].filter(Boolean);
+    const revTone = actPct > 0.3 ? "bullish" : actPct < -0.3 ? "bearish" : "neutral";
 
     return `
       <section class="ed-chapter ed-stage-panel" id="stage-review">
-        <div class="ed-thread-node ${lessons.length ? "" : "is-last"}">
-          <div class="ed-focus-heading">
-            ${PEARL_ORB_SVG}
-            <h3 class="ed-focus-lead">周末终局复盘</h3>
-            <span class="ed-focus-trail">${esc(hitParts.join(" · "))}</span>
-          </div>
-
-          <div class="ed-thread-body ${lessons.length ? "" : "is-last"}">
-            <div class="ed-open-metrics" style="margin-top:4px; margin-bottom:18px;">
-              <div class="ed-open-metric is-primary">
-                <span class="ed-om-k">实盘周涨跌</span>
-                <span class="ed-om-v is-prominent ${actCls}">${fmtPct(rev.actual_pct)}</span>
-              </div>
-              <div class="ed-open-metric is-primary">
-                <span class="ed-om-k">实盘高低</span>
-                <span class="ed-om-v is-prominent">${
-                  rev.actual_low != null && rev.actual_high != null
-                    ? `¥${fmtPrice(rev.actual_low)} ~ ¥${fmtPrice(rev.actual_high)}`
-                    : "--"
-                }</span>
-              </div>
-              <div class="ed-open-metric is-primary">
-                <span class="ed-om-k">多 · 空 · 裁判评分</span>
-                <span class="ed-om-v">${rev.bull_score ?? "--"} / ${rev.bear_score ?? "--"} / ${rev.judge_score ?? "--"}</span>
-              </div>
-              <div class="ed-open-metric is-secondary">
-                <span class="ed-om-k">原预测区间</span>
-                <span class="ed-om-v is-compact">${fmtPct(p.expected_low_pct)} ~ ${fmtPct(p.expected_high_pct)}</span>
-              </div>
+        <div class="ed-exec-callout tone-${revTone}">
+          <div class="ed-exec-top">
+            <div class="ed-exec-eyebrow">
+              <span class="ed-check-seq">周末终局复盘</span>
+              ${
+                dirHit !== null
+                  ? `<span class="ed-mono-pill ${dirHit ? "is-hit" : ""}">${dirHit ? "方向命中" : "方向偏差"}</span>`
+                  : ""
+              }
+              ${
+                rngHit !== null
+                  ? `<span class="ed-mono-pill ${rngHit ? "is-hit" : ""}">${rngHit ? "区间命中" : "区间越界"}</span>`
+                  : ""
+              }
             </div>
-
-            <div class="ed-whisper-prose pre-line">${esc(rev.review_markdown || "暂无复盘正文")}</div>
+            <div class="ed-exec-telemetry">
+              ${rev.created_at ? `<span class="ed-tech-chip">${esc(String(rev.created_at).replace("T", " ").slice(0, 16))}</span>` : ""}
+              <span class="ed-tech-chip">对比基准 v${p.version || 1}</span>
+            </div>
           </div>
+
+          <div class="ed-quant-matrix" style="border-top:none;">
+            <div class="ed-quant-cell">
+              <span class="ed-quant-k">实盘周涨跌</span>
+              <span class="ed-quant-v ${actCls}">${fmtPct(rev.actual_pct)}</span>
+            </div>
+            <div class="ed-quant-cell">
+              <span class="ed-quant-k">实盘高低区间</span>
+              <span class="ed-quant-v">${
+                rev.actual_low != null && rev.actual_high != null
+                  ? `¥${fmtPrice(rev.actual_low)} ~ ¥${fmtPrice(rev.actual_high)}`
+                  : "--"
+              }</span>
+            </div>
+            <div class="ed-quant-cell">
+              <span class="ed-quant-k">多 · 空 · 裁判评分</span>
+              <span class="ed-quant-v">${rev.bull_score ?? "--"} / ${rev.bear_score ?? "--"} / ${rev.judge_score ?? "--"}</span>
+            </div>
+            <div class="ed-quant-cell">
+              <span class="ed-quant-k">终裁预期区间</span>
+              <span class="ed-quant-v">${fmtPct(p.expected_low_pct)} ~ ${fmtPct(p.expected_high_pct)}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="ed-panel" style="margin-top:14px;">
+          <div class="ed-side-head" style="margin-bottom:10px;">
+            <span class="ed-side-title">实盘归因复盘</span>
+            <span class="ed-meta-stat">${esc(p.week_label || "")} · ${esc(p.lights_rating || "--")}</span>
+          </div>
+          <div class="prose-pre">${esc(rev.review_markdown || "暂无复盘正文")}</div>
         </div>
 
         ${
           lessons.length
-            ? `<div class="ed-thread-node is-last">
-                <div class="ed-minor-heading">
-                  <span class="ed-thread-dot"></span>
-                  <span class="ed-minor-lead">长期反思记忆 · ${lessons.length}</span>
-                </div>
-                <div class="ed-thread-body is-last">
-                  <div class="ed-ledger-box">
-                    ${lessons
-                      .map(
-                        (ls, idx) => `<div class="ed-ledger-row is-two-col">
-                          <span class="ed-ledger-id">0${idx + 1}</span>
-                          <span class="ed-ledger-txt">${esc(ls)}</span>
-                        </div>`
-                      )
-                      .join("")}
-                  </div>
+            ? `<div class="ed-panel ed-ledger-card">
+                <div class="ed-section-label">沉淀长期反思记忆 (${lessons.length})</div>
+                <div class="ed-ledger-box">
+                  ${lessons
+                    .map(
+                      (ls, idx) => `<div class="ed-ledger-row">
+                        <span class="ed-ledger-id">经验${idx + 1}</span>
+                        <span class="ed-ledger-cat">反思记忆</span>
+                        <div class="ed-ledger-txt">${esc(ls)}</div>
+                      </div>`
+                    )
+                    .join("")}
                 </div>
               </div>`
             : ""
@@ -5665,7 +5982,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
         ${macroPieces.join("")}
       </div>
       <div class="ed-subnode-bar" id="ed-subnode-bar">
-        <span class="ed-subbar-prefix">v${p.version || 1}</span>
+        <span class="ed-subbar-prefix">v${p.version || 1} 推演</span>
         <div class="ed-subnode-track">
           ${subBarHtml}
         </div>
@@ -5690,6 +6007,25 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
     if (!activeBtn) return;
     const targetLeft = activeBtn.offsetLeft - (macroRailEl.clientWidth - activeBtn.offsetWidth) / 2;
     macroRailEl.scrollTo({ left: Math.max(0, targetLeft), behavior: "smooth" });
+  };
+
+  const bindGatherFilters = () => {
+    if (!stageEl) return;
+    const filterBar = stageEl.querySelector("#ed-gather-filters");
+    if (!filterBar) return;
+    filterBar.addEventListener("click", (e) => {
+      const pill = e.target.closest("[data-ev-filter]");
+      if (!pill) return;
+      const filterKey = pill.dataset.evFilter;
+      filterBar.querySelectorAll(".ed-filter-pill").forEach((b) => b.classList.toggle("active", b === pill));
+      stageEl.querySelectorAll(".ed-ledger-row[data-ev-bucket]").forEach((row) => {
+        row.style.display = filterKey === "all" || row.dataset.evBucket === filterKey ? "" : "none";
+      });
+      stageEl.querySelectorAll("[data-ev-section]").forEach((sec) => {
+        const visibleRows = sec.querySelectorAll('.ed-ledger-row[data-ev-bucket]:not([style*="display: none"])');
+        sec.style.display = visibleRows.length > 0 ? "" : "none";
+      });
+    });
   };
 
   const activateNode = (nextKey, smoothScrollTop = false) => {
@@ -5722,6 +6058,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
     if (stageEl) {
       stageEl.innerHTML = renderNodeStageHtml(nextKey);
       bindToggleAllIn(stageEl);
+      bindGatherFilters();
     }
     if (actionsEl) {
       renderReportPageActions(p);
@@ -5763,6 +6100,34 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
 
   if (stageEl) {
     stageEl.addEventListener("click", (e) => {
+      const refEl = e.target.closest("[data-ev-ref]");
+      if (refEl) {
+        const refCode = refEl.getAttribute("data-ev-ref");
+        const info = refCode ? evLookup.get(refCode) : null;
+        if (info && info.targetNode) {
+          e.preventDefault();
+          e.stopPropagation();
+          const domId = info.domId || `ev-row-${info.id}`;
+          if (state.reportActiveNode !== info.targetNode) {
+            activateNode(info.targetNode, false);
+          }
+          requestAnimationFrame(() => {
+            const rowEl = document.getElementById(domId);
+            if (rowEl) {
+              if (rowEl.style.display === "none") {
+                const allBtn = stageEl.querySelector('[data-ev-filter="all"]');
+                if (allBtn) allBtn.click();
+              }
+              rowEl.scrollIntoView({ behavior: "smooth", block: "center" });
+              rowEl.classList.remove("is-flash");
+              void rowEl.offsetWidth;
+              rowEl.classList.add("is-flash");
+            }
+          });
+          return;
+        }
+      }
+
       const stepBtn = e.target.closest("[data-step-node]");
       if (!stepBtn) return;
       const targetNode = stepBtn.getAttribute("data-step-node");
