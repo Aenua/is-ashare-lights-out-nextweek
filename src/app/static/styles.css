@@ -3625,12 +3625,12 @@ button.report-mw-pill.tone-danger {
   border-bottom: 1px solid rgba(255, 255, 255, 0.075);
 }
 
-/* Row 1 (Level 1 Primary): Concentric Glowing Timeline Nodes (推演 — 快检 — 推演 — 快检 — 复盘) */
+/* Row 1 (Level 1 Primary): Frosted Halo + Jewel Core Concentric Timeline Nodes */
 .ed-macro-rail {
   display: flex;
   align-items: flex-start;
-  gap: 2px;
-  padding: 2px 2px 3px;
+  gap: 0;
+  padding: 4px 4px 3px;
   overflow-x: auto;
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
@@ -3641,20 +3641,29 @@ button.report-mw-pill.tone-danger {
 }
 
 .ed-macro-conn {
-  width: 30px;
+  position: relative;
+  z-index: 0;
+  width: 40px;
   height: 1px;
-  background: rgba(255, 255, 255, 0.11);
-  margin-top: 11px;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.16) 0%,
+    rgba(255, 255, 255, 0.09) 50%,
+    rgba(255, 255, 255, 0.16) 100%
+  );
+  margin: 12px -6px 0;
   flex-shrink: 0;
 }
 
 .ed-macro-node {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  min-width: 40px;
-  padding: 2px 4px;
+  gap: 7px;
+  min-width: 38px;
+  padding: 2px 3px;
   border: none;
   background: transparent;
   cursor: pointer;
@@ -3664,84 +3673,89 @@ button.report-mw-pill.tone-danger {
 
 .ed-dual-orb {
   position: relative;
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   display: inline-block;
   flex-shrink: 0;
 }
 
-/* Outer Concentric Ring (18x18) */
+/* Outer Concentric Disc: Solid Dark-Slate Cushion (Inactive) -> Frosted Pearl Halo (Active) */
 .ed-dual-orb::before {
   content: "";
   position: absolute;
   inset: 0;
   border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.26);
-  background: radial-gradient(
-    circle,
-    rgba(255, 255, 255, 0.07) 0%,
-    transparent 75%
-  );
+  background: linear-gradient(180deg, #2d2e35 0%, #23242a 100%);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 1px 3px rgba(0, 0, 0, 0.34);
   transition:
-    transform 0.16s cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 0.14s ease,
-    background 0.14s ease,
-    box-shadow 0.14s ease;
+    transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.16s ease,
+    background 0.16s ease,
+    box-shadow 0.18s ease;
 }
 
-/* Inner Concentric Glowing Core (6x6) */
+/* Inner Concentric Jewel Core (8x8 base, scaled to 5.8px when inactive, blooms to 8px when active) */
 .ed-dual-orb::after {
   content: "";
   position: absolute;
   inset: 6px;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.48);
-  box-shadow: 0 0 4px rgba(255, 255, 255, 0.15);
+  background: #8e8f9a;
+  transform: scale(0.72);
   transition:
-    transform 0.16s cubic-bezier(0.22, 1, 0.36, 1),
-    background-color 0.14s ease,
-    box-shadow 0.14s ease;
+    transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1),
+    background-color 0.16s ease,
+    box-shadow 0.18s ease;
 }
 
-.ed-macro-node.is-pending:not(.active) {
-  opacity: 0.42;
+.ed-macro-node.is-pending:not(.active) .ed-dual-orb::before {
+  background: #202126;
+  border-color: rgba(255, 255, 255, 0.07);
+  box-shadow: none;
 }
 
-.ed-macro-node.is-pending:hover:not(.active) {
-  opacity: 0.88;
+.ed-macro-node.is-pending:not(.active) .ed-dual-orb::after {
+  background: #4d4e57;
+  transform: scale(0.58);
+}
+
+.ed-macro-node.is-pending:not(.active) .ed-step-txt {
+  color: #666670;
 }
 
 .ed-macro-node:hover:not(.active) .ed-dual-orb::before {
-  transform: scale(1.1);
-  border-color: rgba(255, 255, 255, 0.52);
-  background: radial-gradient(
-    circle,
-    rgba(255, 255, 255, 0.15) 0%,
-    transparent 75%
-  );
+  background: linear-gradient(180deg, #363740 0%, #2a2b32 100%);
+  border-color: rgba(255, 255, 255, 0.24);
 }
 
 .ed-macro-node:hover:not(.active) .ed-dual-orb::after {
-  background: rgba(255, 255, 255, 0.9);
-  box-shadow: 0 0 7px rgba(255, 255, 255, 0.4);
+  background: #e2e2ea;
+  transform: scale(0.88);
 }
 
 .ed-macro-node.active .ed-dual-orb::before {
-  border-color: rgba(255, 255, 255, 0.84);
   background: radial-gradient(
-    circle,
-    rgba(255, 255, 255, 0.25) 0%,
-    rgba(255, 255, 255, 0.05) 70%,
-    transparent 100%
+    circle at 50% 40%,
+    rgba(255, 255, 255, 0.3) 0%,
+    rgba(255, 255, 255, 0.16) 64%,
+    rgba(255, 255, 255, 0.1) 100%
   );
-  box-shadow: 0 0 11px rgba(255, 255, 255, 0.24);
+  border-color: rgba(255, 255, 255, 0.42);
+  box-shadow:
+    0 0 0 3.5px rgba(255, 255, 255, 0.065),
+    0 0 15px rgba(255, 255, 255, 0.2),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
 }
 
 .ed-macro-node.active .ed-dual-orb::after {
   background: #ffffff;
+  transform: scale(1);
   box-shadow:
-    0 0 5px rgba(255, 255, 255, 0.96),
-    0 0 12px rgba(255, 255, 255, 0.48);
+    0 0 8px rgba(255, 255, 255, 0.88),
+    0 1px 2px rgba(0, 0, 0, 0.28);
 }
 
 .ed-step-txt {
@@ -6556,8 +6570,8 @@ html:not(.is-desktop-client) .window-root {
   }
 
   .ed-dual-orb {
-    width: 16px;
-    height: 16px;
+    width: 18px;
+    height: 18px;
   }
 
   .ed-dual-orb::after {
@@ -6565,8 +6579,8 @@ html:not(.is-desktop-client) .window-root {
   }
 
   .ed-macro-conn {
-    width: 16px;
-    margin-top: 10px;
+    width: 24px;
+    margin: 11px -5px 0;
   }
 
   .ed-subnode-conn {
