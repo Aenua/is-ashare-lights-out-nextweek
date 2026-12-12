@@ -349,6 +349,89 @@ class GeminiClient:
         )
 
 
+_DEFAULT_CLOUD_TRANSPORT: Any = None
+
+
+class CloudGatewayGeminiClient(GeminiClient):
+    """Metered official Lights-Out Cloud gateway client (zero local VPN/foreign-card setup required)."""
+
+    def __init__(
+        self,
+        cloud_base_url: str,
+        auth_token: str,
+        model: str = "gemini-4-carbon",
+        enable_search: bool = True,
+        transport: Any = None,
+    ) -> None:
+        tok = (auth_token or "").strip()
+        super().__init__(api_key=tok, model=model, proxy="", enable_search=enable_search)
+        self.cloud_base_url = (cloud_base_url or "https://stop-dreaming.com/lights-pay").strip().rstrip("/")
+        self.auth_token = tok
+        self.transport = transport if transport is not None else _DEFAULT_CLOUD_TRANSPORT
+        self.last_balance_credits: int | None = None
+
+    async def generate(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.35,
+        use_google_search: bool = False,
+        json_mode: bool = False,
+        timeout: float = 180.0,
+        thinking_budget: int | None = None,
+    ) -> LLMResponse:
+        if not self.auth_token:
+            raise ValueError("尚未登录官方云算力账号，请点击右上角「⚙ 设置」注册或登录。")
+        url = f"{self.cloud_base_url}/v1/llm/generate"
+        payload = {
+            "model": self.model,
+            "system_prompt": system_prompt,
+            "user_prompt": user_prompt,
+            "temperature": temperature,
+            "use_google_search": bool(use_google_search and self.enable_search),
+            "json_mode": bool(json_mode),
+            "thinking_budget": thinking_budget,
+            "timeout": min(235.0, max(15.0, float(timeout))),
+        }
+        client_kwargs: dict[str, Any] = {"timeout": timeout, "trust_env": False}
+        if self.transport is not None:
+            client_kwargs["transport"] = self.transport
+
+        async with httpx.AsyncClient(**client_kwargs) as client:
+            resp = await client.post(
+                url,
+                headers={"Authorization": f"Bearer {self.auth_token}"},
+                json=payload,
+            )
+
+        if resp.status_code >= 400:
+            try:
+                detail = (resp.json() or {}).get("detail") or resp.text[:240]
+            except Exception:
+                detail = resp.text[:240]
+            raise ValueError(str(detail))
+
+        data = resp.json()
+        if data.get("balance_credits") is not None:
+            try:
+                self.last_balance_credits = int(data["balance_credits"])
+            except (TypeError, ValueError):
+                pass
+        return LLMResponse(
+            text=str(data.get("text") or ""),
+            provider="gemini",
+            model=str(data.get("model") or self.model),
+            prompt_tokens=int(data.get("prompt_tokens") or 0),
+            completion_tokens=int(data.get("completion_tokens") or 0),
+            total_tokens=int(data.get("total_tokens") or 0),
+            cached_tokens=int(data.get("cached_tokens") or 0),
+            thoughts_tokens=int(data.get("thoughts_tokens") or 0),
+            tool_prompt_tokens=int(data.get("tool_prompt_tokens") or 0),
+            web_search_requests=int(data.get("web_search_requests") or 0),
+            grounding_sources=list(data.get("grounding_sources") or []),
+        )
+
+
 class OpenAICompatReasoningClient:
     """Async OpenAI-compatible reasoning client (GPT / Claude proxy / DeepSeek-R1 / Qwen / etc.)."""
 
@@ -620,16 +703,26 @@ def _match_grounding_url(site: str, grounding_sources: list[dict[str, str]]) -> 
 class GeminiSearchClient:
     """Anti-advertorial Google Search client powered by Gemini native `google_search` Grounding (e.g., Gemini 4 Neon)."""
 
-    def __init__(self, api_key: str = "", model: str = "gemini-4-neon", proxy: str = "") -> None:
-        self.api_key = (api_key or "").strip()
+    def __init__(
+        self,
+        api_key: str = "",
+        model: str = "gemini-4-neon",
+        proxy: str = "",
+        client_override: GeminiClient | None = None,
+    ) -> None:
         self.model = (model or "gemini-4-neon").strip()
         self.proxy = (proxy or "").strip()
-        self.client = GeminiClient(
-            api_key=self.api_key,
-            model=self.model,
-            proxy=self.proxy,
-            enable_search=True,
-        )
+        if client_override is not None:
+            self.client = client_override
+            self.api_key = (client_override.api_key or "").strip()
+        else:
+            self.api_key = (api_key or "").strip()
+            self.client = GeminiClient(
+                api_key=self.api_key,
+                model=self.model,
+                proxy=self.proxy,
+                enable_search=True,
+            )
         self.last_r1_grounding_sources: list[dict[str, str]] = []
         self.last_r2_grounding_sources: list[dict[str, str]] = []
         self.collected_responses: list[LLMResponse] = []
@@ -937,11 +1030,45 @@ class GeminiSearchClient:
 
 def build_clients_from_settings(
     settings: dict[str, str],
+    cloud_transport: Any = None,
 ) -> tuple[
     GeminiClient | OpenAICompatReasoningClient,
     GeminiClient | DeepSeekClient,
     GeminiSearchClient | BochaSearchClient | TavilySearchClient | SerperSearchClient,
 ]:
+    compute_mode = (settings.get("compute_mode") or "byok").strip().lower()
+    if compute_mode == "cloud":
+        cloud_base = (settings.get("cloud_base_url") or "https://stop-dreaming.com/lights-pay").strip().rstrip("/")
+        cloud_token = (settings.get("cloud_auth_token") or "").strip()
+        r_model = (settings.get("gemini_model") or "gemini-4-carbon").strip()
+        f_model = (settings.get("cleaning_gemini_model") or "gemini-4-neon").strip()
+        cloud_reasoning = CloudGatewayGeminiClient(
+            cloud_base_url=cloud_base,
+            auth_token=cloud_token,
+            model=r_model,
+            enable_search=True,
+            transport=cloud_transport,
+        )
+        cloud_fast = CloudGatewayGeminiClient(
+            cloud_base_url=cloud_base,
+            auth_token=cloud_token,
+            model=f_model,
+            enable_search=False,
+            transport=cloud_transport,
+        )
+        cloud_search_llm = CloudGatewayGeminiClient(
+            cloud_base_url=cloud_base,
+            auth_token=cloud_token,
+            model=f_model,
+            enable_search=True,
+            transport=cloud_transport,
+        )
+        return (
+            cloud_reasoning,
+            cloud_fast,
+            GeminiSearchClient(model=f_model, client_override=cloud_search_llm),
+        )
+
     reasoning_provider = (settings.get("reasoning_provider") or "gemini").strip().lower()
     if reasoning_provider == "openai_compat":
         reasoning_client: GeminiClient | OpenAICompatReasoningClient = OpenAICompatReasoningClient(

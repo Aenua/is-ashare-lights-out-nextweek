@@ -8157,11 +8157,144 @@ async function loadSettings() {
     syncCleaningGeminiKeyFromReasoning(false);
     syncSearchGeminiKeyFromReasoning(false);
     updateSettingsSectionVisibility();
+    syncComputeModeUI(state.settings.compute_mode || "byok");
+    renderCloudAccountState({
+      logged_in: !!state.settings.has_cloud_auth_token,
+      user: {
+        email: state.settings.cloud_user_email || "",
+        balance_credits: Number(state.settings.cloud_balance_credits || 0),
+      },
+      store_url: state.settings.cloud_base_url || "https://stop-dreaming.com/lights-pay",
+    });
     syncAllCustomSelects();
   } catch (err) {
     showToast(err.message);
   }
 }
+
+let _latestCloudStoreUrl = "https://stop-dreaming.com/lights-pay";
+
+function syncComputeModeUI(mode) {
+  const m = (mode || "byok").toLowerCase() === "cloud" ? "cloud" : "byok";
+  const inp = document.getElementById("compute-mode-input");
+  if (inp) inp.value = m;
+  document.querySelectorAll("#compute-mode-switch .cm-tab").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.cm === m);
+  });
+  const cloudPanel = document.getElementById("cloud-compute-panel");
+  const byokWrap = document.getElementById("byok-cards-wrap");
+  if (cloudPanel) cloudPanel.style.display = m === "cloud" ? "block" : "none";
+  if (byokWrap) byokWrap.style.display = m === "cloud" ? "none" : "block";
+}
+
+function renderCloudAccountState(info) {
+  const loggedIn = !!info?.logged_in;
+  const guestBox = document.getElementById("cloud-guest-box");
+  const userBox = document.getElementById("cloud-user-box");
+  const badge = document.getElementById("badge-cloud-acct");
+  if (info?.store_url) _latestCloudStoreUrl = info.store_url;
+  if (guestBox) guestBox.style.display = loggedIn ? "none" : "flex";
+  if (userBox) userBox.style.display = loggedIn ? "flex" : "none";
+  if (badge) {
+    const bal = Number(info?.user?.balance_credits || 0);
+    badge.textContent = loggedIn ? (bal > 0 ? "已就绪" : "待充值") : "未登录";
+    badge.classList.toggle("ok", loggedIn && bal > 0);
+  }
+  if (loggedIn) {
+    const emEl = document.getElementById("cloud-user-email-txt");
+    const balEl = document.getElementById("cloud-user-balance-txt");
+    if (emEl) emEl.textContent = info?.user?.email || "--";
+    if (balEl) balEl.textContent = Number(info?.user?.balance_credits || 0).toLocaleString();
+  }
+}
+
+async function refreshCloudAccountLive(silent = true) {
+  try {
+    const me = await api("/api/cloud/me");
+    renderCloudAccountState(me);
+    if (!silent) showToast("算力余额已同步");
+  } catch (err) {
+    if (!silent) showToast(err.message);
+  }
+}
+
+function openExternalStoreUrl(url) {
+  const target = url || _latestCloudStoreUrl || "https://stop-dreaming.com/lights-pay";
+  if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.open_external === "function") {
+    window.pywebview.api.open_external(target);
+  } else {
+    window.open(target, "_blank", "noopener,noreferrer");
+  }
+}
+
+document.querySelectorAll("#compute-mode-switch .cm-tab").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    syncComputeModeUI(btn.dataset.cm);
+    if (btn.dataset.cm === "cloud" && state.settings?.has_cloud_auth_token) {
+      refreshCloudAccountLive(true);
+    }
+  });
+});
+
+async function handleCloudAuthSubmit(action) {
+  const email = (document.getElementById("cloud-auth-email")?.value || "").trim();
+  const password = document.getElementById("cloud-auth-pwd")?.value || "";
+  const msgEl = document.getElementById("cloud-auth-msg");
+  if (msgEl) {
+    msgEl.className = "cloud-auth-msg";
+    msgEl.textContent = "";
+  }
+  if (!email || !password) {
+    if (msgEl) msgEl.textContent = "请填写邮箱与密码";
+    return;
+  }
+  const btn = document.getElementById(action === "register" ? "btn-cloud-register" : "btn-cloud-login");
+  if (btn) btn.disabled = true;
+  try {
+    const ep = action === "register" ? "/api/cloud/register" : "/api/cloud/login";
+    const res = await api(ep, {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    });
+    state.settings = res.settings || state.settings;
+    syncComputeModeUI("cloud");
+    renderCloudAccountState({
+      logged_in: true,
+      user: res.user,
+      store_url: res.store_url,
+    });
+    const pwdEl = document.getElementById("cloud-auth-pwd");
+    if (pwdEl) pwdEl.value = "";
+    await loadUsageSummary();
+    showToast(action === "register" ? "账号注册成功，点击「购买算力」即可充值使用" : "云算力账号已登录");
+  } catch (err) {
+    if (msgEl) msgEl.textContent = err.message || "认证失败";
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+document.getElementById("btn-cloud-login")?.addEventListener("click", () => handleCloudAuthSubmit("login"));
+document.getElementById("btn-cloud-register")?.addEventListener("click", () => handleCloudAuthSubmit("register"));
+document.getElementById("btn-cloud-refresh")?.addEventListener("click", () => refreshCloudAccountLive(false));
+document.getElementById("btn-cloud-buy")?.addEventListener("click", async () => {
+  try {
+    const me = await api("/api/cloud/me");
+    if (me?.store_url) _latestCloudStoreUrl = me.store_url;
+  } catch (_) {}
+  openExternalStoreUrl(_latestCloudStoreUrl);
+});
+document.getElementById("btn-cloud-logout")?.addEventListener("click", async () => {
+  try {
+    const res = await api("/api/cloud/logout", { method: "POST" });
+    state.settings = res.settings || state.settings;
+    renderCloudAccountState({ logged_in: false });
+    await loadUsageSummary();
+    showToast("已退出云算力账号");
+  } catch (err) {
+    showToast(err.message);
+  }
+});
 
 ["gemini", "cleaning-gemini", "search-gemini", "deepseek"].forEach((prefix) => {
   const sel = document.getElementById(`${prefix}-model-select`);
@@ -8453,6 +8586,9 @@ window.addEventListener("resize", () => {
 document.getElementById("btn-open-settings").addEventListener("click", async () => {
   await loadSettings();
   openModal("modal-settings");
+  if (state.settings?.has_cloud_auth_token) {
+    refreshCloudAccountLive(true);
+  }
 });
 
 // Top-right Prompts & Architecture Guide Icon -> Modal Workbench

@@ -1273,6 +1273,82 @@ def test_review_fact_declutter_grounding_stem_and_global_memory_cap(tmp_path, mo
         assert len(active_globals) == 5
 
 
+def test_desktop_cloud_compute_auth_and_gateway_routing(tmp_path):
+    """Verify desktop client cloud login/register, zero-burn settings save, and CloudGatewayGeminiClient routing."""
+    import asyncio
+    import httpx
+    from src.llm.clients import CloudGatewayGeminiClient, GeminiSearchClient, build_clients_from_settings
+
+    def _mock_cloud_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/v1/auth/register") or path.endswith("/v1/auth/login"):
+            return httpx.Response(
+                200,
+                json={
+                    "token": "jwt-cloud-tok-123",
+                    "user": {"id": 9, "email": "alpha@example.com", "balance_credits": 5200},
+                },
+            )
+        if path.endswith("/v1/auth/me"):
+            return httpx.Response(
+                200,
+                json={
+                    "user": {"id": 9, "email": "alpha@example.com", "balance_credits": 5200},
+                    "store_url": "https://stop-dreaming.com/lights-pay/?checkout_token=ck123",
+                    "ledger": [],
+                },
+            )
+        if path.endswith("/v1/llm/generate"):
+            assert request.headers.get("Authorization") == "Bearer jwt-cloud-tok-123"
+            return httpx.Response(
+                200,
+                json={
+                    "text": '{"ok": true}',
+                    "provider": "gemini",
+                    "model": "gemini-4-carbon",
+                    "prompt_tokens": 1200,
+                    "completion_tokens": 400,
+                    "total_tokens": 1600,
+                    "web_search_requests": 1,
+                    "grounding_sources": [{"title": "cls.cn", "url": "https://www.cls.cn/a"}],
+                    "charged_credits": 72,
+                    "balance_credits": 5128,
+                },
+            )
+        return httpx.Response(404, json={"detail": "not found"})
+
+    transport = httpx.MockTransport(_mock_cloud_handler)
+    client = _make_client(tmp_path)
+    client.app.state.cloud_http_transport = transport
+
+    reg = client.post(
+        "/api/cloud/register",
+        json={"email": "alpha@example.com", "password": "secret123", "cloud_base_url": "https://stop-dreaming.com/lights-pay"},
+    )
+    assert reg.status_code == 200
+    assert reg.json()["user"]["balance_credits"] == 5200
+    assert "checkout_token=" in reg.json()["store_url"]
+    assert reg.json()["settings"]["compute_mode"] == "cloud"
+    assert reg.json()["settings"]["has_cloud_auth_token"] is True
+
+    # Saving settings in `cloud` mode verifies via `/v1/auth/me` without burning credits
+    save_res = client.post("/api/settings/verify-and-save", json={"values": {"compute_mode": "cloud"}})
+    assert save_res.status_code == 200
+    assert save_res.json()["ok"] is True
+
+    # `build_clients_from_settings` routes all 3 roles through CloudGatewayGeminiClient
+    raw_settings = client.app.state.db.get_all_settings()
+    r_cli, f_cli, s_cli = build_clients_from_settings(raw_settings, cloud_transport=transport)
+    assert isinstance(r_cli, CloudGatewayGeminiClient)
+    assert isinstance(f_cli, CloudGatewayGeminiClient)
+    assert isinstance(s_cli, GeminiSearchClient) and s_cli.enabled is True
+
+    llm_res = asyncio.run(r_cli.generate(system_prompt="s", user_prompt="u", use_google_search=True))
+    assert llm_res.web_search_requests == 1
+    assert r_cli.last_balance_credits == 5128
+
+
+
 
 
 

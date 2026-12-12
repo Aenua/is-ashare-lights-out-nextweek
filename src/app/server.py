@@ -11,6 +11,7 @@ from typing import Any, AsyncIterator
 
 from urllib.parse import quote
 
+import httpx
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -113,6 +114,12 @@ class PromptsUpdateRequest(BaseModel):
 
 class PromptResetRequest(BaseModel):
     key: str | None = None
+
+
+class CloudAuthRequest(BaseModel):
+    email: str
+    password: str
+    cloud_base_url: str | None = None
 
 
 def _get_fee_config(settings: dict[str, str]) -> FeeConfig:
@@ -1351,7 +1358,68 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             updates[key] = str_val
         return updates
 
+    async def _cloud_http_request(
+        method: str,
+        path: str,
+        *,
+        base_url: str | None = None,
+        token: str | None = None,
+        json_body: dict[str, Any] | None = None,
+        timeout: float = 15.0,
+    ) -> dict[str, Any]:
+        cur_settings = db.get_all_settings()
+        base = (base_url or cur_settings.get("cloud_base_url") or "https://stop-dreaming.com/lights-pay").strip().rstrip("/")
+        headers: dict[str, str] = {}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        client_kwargs: dict[str, Any] = {"timeout": timeout, "trust_env": False}
+        custom_transport = getattr(app.state, "cloud_http_transport", None)
+        if custom_transport is not None:
+            client_kwargs["transport"] = custom_transport
+        try:
+            async with httpx.AsyncClient(**client_kwargs) as client:
+                resp = await client.request(method, f"{base}{path}", headers=headers, json=json_body)
+        except httpx.RequestError as exc:
+            raise HTTPException(status_code=502, detail=f"无法连接官方云算力服务 ({base}): {type(exc).__name__}") from exc
+
+        try:
+            data = resp.json()
+        except Exception:
+            data = {}
+        if resp.status_code >= 400:
+            detail = data.get("detail") if isinstance(data, dict) else None
+            raise HTTPException(status_code=resp.status_code, detail=str(detail or resp.text[:200] or "云算力请求失败"))
+        return data if isinstance(data, dict) else {}
+
     async def _run_connectivity_checks(settings: dict[str, str]) -> dict[str, Any]:
+        if (settings.get("compute_mode") or "byok").strip().lower() == "cloud":
+            tok = (settings.get("cloud_auth_token") or "").strip()
+            base = (settings.get("cloud_base_url") or "https://stop-dreaming.com/lights-pay").strip().rstrip("/")
+            if not tok:
+                err = {"ok": False, "message": "请先在上方登录或注册官方云算力账号"}
+                return {"gemini": err, "deepseek": {"ok": True, "skipped": True}, "bocha": {"ok": True, "skipped": True}}
+            t0 = time.perf_counter()
+            try:
+                me = await _cloud_http_request("GET", "/v1/auth/me", base_url=base, token=tok)
+                u = me.get("user") or {}
+                bal = int(u.get("balance_credits") or 0)
+                db.update_settings(
+                    {
+                        "cloud_user_email": str(u.get("email") or ""),
+                        "cloud_balance_credits": str(bal),
+                    }
+                )
+                ok_item = {
+                    "ok": True,
+                    "model": "cloud:gemini-4-carbon",
+                    "latency_ms": int((time.perf_counter() - t0) * 1000),
+                    "reply": f"已连接 ({u.get('email')}, 余额 {bal} 点)",
+                }
+                return {"gemini": ok_item, "deepseek": ok_item, "bocha": ok_item}
+            except HTTPException as exc:
+                err = {"ok": False, "message": str(exc.detail)}
+                return {"gemini": err, "deepseek": {"ok": True, "skipped": True}, "bocha": {"ok": True, "skipped": True}}
+
         gemini, deepseek, bocha = build_clients_from_settings(settings)
 
         async def _check_gemini() -> dict[str, Any]:
@@ -1456,6 +1524,101 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             "results": results,
         }
 
+    @app.post("/api/cloud/register")
+    async def api_cloud_register(payload: CloudAuthRequest) -> dict[str, Any]:
+        base = (payload.cloud_base_url or db.get_all_settings().get("cloud_base_url") or "https://stop-dreaming.com/lights-pay").strip().rstrip("/")
+        data = await _cloud_http_request(
+            "POST",
+            "/v1/auth/register",
+            base_url=base,
+            json_body={"email": payload.email, "password": payload.password},
+        )
+        user = data.get("user") or {}
+        tok = str(data.get("token") or "")
+        updated = db.update_settings(
+            {
+                "compute_mode": "cloud",
+                "cloud_base_url": base,
+                "cloud_auth_token": tok,
+                "cloud_user_email": str(user.get("email") or payload.email.strip().lower()),
+                "cloud_balance_credits": str(int(user.get("balance_credits") or 0)),
+            }
+        )
+        me = await _cloud_http_request("GET", "/v1/auth/me", base_url=base, token=tok)
+        return {
+            "status": "ok",
+            "user": me.get("user") or user,
+            "store_url": me.get("store_url") or base,
+            "settings": sanitize_settings_for_client(updated),
+        }
+
+    @app.post("/api/cloud/login")
+    async def api_cloud_login(payload: CloudAuthRequest) -> dict[str, Any]:
+        base = (payload.cloud_base_url or db.get_all_settings().get("cloud_base_url") or "https://stop-dreaming.com/lights-pay").strip().rstrip("/")
+        data = await _cloud_http_request(
+            "POST",
+            "/v1/auth/login",
+            base_url=base,
+            json_body={"email": payload.email, "password": payload.password},
+        )
+        user = data.get("user") or {}
+        tok = str(data.get("token") or "")
+        updated = db.update_settings(
+            {
+                "compute_mode": "cloud",
+                "cloud_base_url": base,
+                "cloud_auth_token": tok,
+                "cloud_user_email": str(user.get("email") or payload.email.strip().lower()),
+                "cloud_balance_credits": str(int(user.get("balance_credits") or 0)),
+            }
+        )
+        me = await _cloud_http_request("GET", "/v1/auth/me", base_url=base, token=tok)
+        return {
+            "status": "ok",
+            "user": me.get("user") or user,
+            "store_url": me.get("store_url") or base,
+            "settings": sanitize_settings_for_client(updated),
+        }
+
+    @app.get("/api/cloud/me")
+    async def api_cloud_me() -> dict[str, Any]:
+        cur = db.get_all_settings()
+        tok = (cur.get("cloud_auth_token") or "").strip()
+        base = (cur.get("cloud_base_url") or "https://stop-dreaming.com/lights-pay").strip().rstrip("/")
+        if not tok:
+            return {"logged_in": False, "store_url": base}
+        try:
+            me = await _cloud_http_request("GET", "/v1/auth/me", base_url=base, token=tok)
+            user = me.get("user") or {}
+            db.update_settings(
+                {
+                    "cloud_user_email": str(user.get("email") or ""),
+                    "cloud_balance_credits": str(int(user.get("balance_credits") or 0)),
+                }
+            )
+            return {
+                "logged_in": True,
+                "user": user,
+                "store_url": me.get("store_url") or base,
+                "ledger": me.get("ledger") or [],
+            }
+        except HTTPException as exc:
+            if exc.status_code == 401:
+                db.update_settings({"cloud_auth_token": "", "cloud_balance_credits": "0"})
+                return {"logged_in": False, "store_url": base}
+            raise
+
+    @app.post("/api/cloud/logout")
+    def api_cloud_logout() -> dict[str, Any]:
+        updated = db.update_settings(
+            {
+                "cloud_auth_token": "",
+                "cloud_user_email": "",
+                "cloud_balance_credits": "0",
+            }
+        )
+        return {"status": "ok", "settings": sanitize_settings_for_client(updated)}
+
     @app.get("/api/usage/summary")
     def get_usage_summary() -> dict[str, Any]:
         """Return latest-operation delta and cumulative token & CNY cost breakdown across all operations."""
@@ -1473,6 +1636,12 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             ).fetchall()
         summary = aggregate_usage_summaries([dict(r) for r in rows])
         settings = db.get_all_settings()
+        summary["compute_mode"] = (settings.get("compute_mode") or "byok").strip().lower()
+        summary["cloud_account"] = {
+            "logged_in": bool((settings.get("cloud_auth_token") or "").strip()),
+            "email": settings.get("cloud_user_email") or "",
+            "balance_credits": int(settings.get("cloud_balance_credits") or 0),
+        }
         summary["active_providers"] = {
             "reasoning": settings.get("reasoning_provider", "gemini"),
             "cleaning": settings.get("cleaning_provider", "gemini"),

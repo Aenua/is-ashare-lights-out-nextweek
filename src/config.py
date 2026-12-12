@@ -23,9 +23,15 @@ SECRET_SETTING_KEYS = {
     "deepseek_api_key",
     "bocha_api_key",
     "search_api_key",
+    "cloud_auth_token",
 }
 
 DEFAULT_SETTINGS: dict[str, str] = {
+    "compute_mode": os.getenv("COMPUTE_MODE", "byok"),
+    "cloud_base_url": os.getenv("CLOUD_BASE_URL", "https://stop-dreaming.com/lights-pay"),
+    "cloud_auth_token": os.getenv("CLOUD_AUTH_TOKEN", ""),
+    "cloud_user_email": os.getenv("CLOUD_USER_EMAIL", ""),
+    "cloud_balance_credits": "0",
     "reasoning_provider": os.getenv("REASONING_PROVIDER", "gemini"),
     "gemini_api_key": os.getenv("GEMINI_API_KEY", ""),
     "gemini_model": os.getenv("GEMINI_MODEL", "gemini-4-carbon"),

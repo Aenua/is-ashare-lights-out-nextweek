@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>大A下周关灯吗？</title>
-  <link rel="stylesheet" href="static/styles.css?v=20261212b5" />
+  <link rel="stylesheet" href="static/styles.css?v=20261213c1" />
 </head>
 <body>
   <div class="window-root">
@@ -440,6 +440,67 @@
       </div>
       <form id="settings-form" class="modal-scroll-form">
         <div class="modal-scroll-body">
+          <!-- 0. 算力模式双轨切换：官方云算力 vs 自备 API Key -->
+          <input type="hidden" name="compute_mode" id="compute-mode-input" value="byok" />
+          <div class="compute-mode-switch" id="compute-mode-switch" role="tablist" aria-label="算力来源切换">
+            <button type="button" class="cm-tab" data-cm="cloud">官方云算力（账号登录 · 购买点数）</button>
+            <button type="button" class="cm-tab active" data-cm="byok">自备 API Key</button>
+          </div>
+
+          <!-- 官方云算力面板 -->
+          <div class="surface-card settings-card cloud-acct-card" id="cloud-compute-panel" style="display:none;">
+            <div class="settings-card-head">
+              <div class="settings-card-title">
+                <strong>官方顶级云算力</strong>
+                <span class="cloud-sub-pill">Gemini 4 Carbon + 实时 Google 联网</span>
+              </div>
+              <span class="status-badge" id="badge-cloud-acct">未登录</span>
+            </div>
+
+            <!-- 未登录：内嵌邮箱注册 / 登录 -->
+            <div id="cloud-guest-box" class="form-stack">
+              <div class="muted small" style="line-height:1.6;">
+                无需自备海外信用卡或配置网络代理，注册登录后点击「购买算力」跳转支付网站充值，即可直接调用官方顶配推理与联网求证。
+              </div>
+              <div class="two-col">
+                <label class="field">
+                  <span>账号邮箱</span>
+                  <input type="email" id="cloud-auth-email" placeholder="name@example.com" autocomplete="email" />
+                </label>
+                <label class="field">
+                  <span>密码（至少 6 位）</span>
+                  <input type="password" id="cloud-auth-pwd" placeholder="输入登录或注册密码" autocomplete="current-password" />
+                </label>
+              </div>
+              <div class="cloud-auth-actions">
+                <button type="button" class="pill-btn primary sm" id="btn-cloud-login">登录账号</button>
+                <button type="button" class="pill-btn ghost sm" id="btn-cloud-register">注册新账号</button>
+                <span class="cloud-auth-msg" id="cloud-auth-msg"></span>
+              </div>
+            </div>
+
+            <!-- 已登录：余额 + 一键跳转购买网站 -->
+            <div id="cloud-user-box" class="form-stack" style="display:none;">
+              <div class="cloud-wallet-row">
+                <div>
+                  <div class="cloud-email-line" id="cloud-user-email-txt">--</div>
+                  <div class="muted small">桌面端与 XR 端跨端共享钱包 · 按实际消耗实时扣点</div>
+                </div>
+                <div class="cloud-balance-block">
+                  <span class="cloud-bal-label">剩余算力</span>
+                  <strong class="cloud-bal-num" id="cloud-user-balance-txt">0</strong>
+                  <span class="cloud-bal-unit">点</span>
+                </div>
+              </div>
+              <div class="cloud-wallet-actions">
+                <button type="button" class="pill-btn primary sm" id="btn-cloud-buy">前往支付网站购买算力 ↗</button>
+                <button type="button" class="pill-btn ghost sm" id="btn-cloud-refresh">刷新余额</button>
+                <button type="button" class="pill-btn ghost sm" id="btn-cloud-logout">退出账号</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="byok-cards-wrap">
           <!-- 1. 推理与评估 -->
           <div class="surface-card settings-card role-card-eval">
             <div class="settings-card-head">
@@ -610,6 +671,7 @@
               <span class="api-key-tag">API Key</span>
               <input type="password" name="search_api_key" placeholder="输入密钥" autocomplete="off" />
             </div>
+          </div>
           </div>
         </div>
 
@@ -938,6 +1000,6 @@
   </div>
 
   <div class="toast" id="toast"></div>
-  <script src="static/app.js?v=20261212b5"></script>
+  <script src="static/app.js?v=20261213c1"></script>
 </body>
 </html>

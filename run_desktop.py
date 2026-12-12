@@ -37,6 +37,13 @@ class DesktopWindowApi:
         if self._window is not None:
             self._window.destroy()
 
+    def open_external(self, url: str) -> dict[str, str]:
+        target = str(url or "").strip()
+        if target.startswith(("http://", "https://")):
+            webbrowser.open(target)
+            return {"status": "ok"}
+        return {"status": "ignored"}
+
     def save_markdown(self, filename: str, content: str) -> dict[str, object]:
         if self._window is None:
             return {"status": "error", "error": "窗口未就绪"}
