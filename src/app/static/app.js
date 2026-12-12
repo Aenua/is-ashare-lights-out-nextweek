@@ -4645,8 +4645,8 @@ function renderClaimCard({
       ? `<div class="arg-evidence-text">${formatReadableProseHtml(evidence, evLookup)}</div>`
       : "";
   return `
-    <details class="arg-card" ${defaultOpen ? "open" : ""}>
-      <summary class="arg-summary">
+    <article class="arg-card is-clamped" data-clamp>
+      <div class="arg-summary">
         <span class="arg-num ${tone}">${idxStr}</span>
         <div class="arg-claim-wrap">
           ${kindTag ? `<span class="arg-kind-tag ${tone}">${esc(kindTag)}</span>` : ""}
@@ -4656,42 +4656,74 @@ function renderClaimCard({
           ${conf != null ? `<span class="arg-conf">把握 ${conf}%</span>` : ""}
           ${CHEVRON_SVG}
         </div>
-      </summary>
+      </div>
       <div class="arg-evidence">
-        ${bodyContent}
+        ${bodyContent ? `<div class="arg-clamp-body">${bodyContent}</div>` : ""}
         ${renderEvidenceRefPills(refs, evLookup)}
       </div>
-    </details>
+    </article>
   `;
+}
+
+function clampBlock(innerHtml, lines = 4) {
+  if (!innerHtml) return "";
+  return `<div class="ed-clampable is-clamped" style="--clamp-lines:${lines}"><div class="ed-clamp-body">${innerHtml}</div><button type="button" class="ed-clamp-toggle">展开</button></div>`;
+}
+
+function foldSection(title, meta, innerHtml, { open = false, attrs = "" } = {}) {
+  return `
+    <details class="ed-fold" ${open ? "open" : ""} ${attrs}>
+      <summary><span class="ed-fold-title">${title}</span><span class="ed-fold-meta">${meta || ""}${CHEVRON_SVG}</span></summary>
+      <div class="ed-fold-body">${innerHtml}</div>
+    </details>`;
 }
 
 function bindToggleAllIn(containerEl) {
   containerEl.querySelectorAll("[data-toggle-scope]").forEach((btn) => {
     const scopeEl = containerEl.querySelector(btn.dataset.toggleScope);
-    const syncLabel = () => {
-      if (!scopeEl) return;
-      const cards = Array.from(scopeEl.querySelectorAll("details.arg-card"));
-      if (!cards.length) return;
-      const anyClosed = cards.some((d) => !d.open);
-      btn.textContent = anyClosed ? "展开全部" : "收起全部";
+    const items = () => (scopeEl ? Array.from(scopeEl.querySelectorAll(".arg-card.has-more, .ed-clampable.has-more")) : []);
+    const sync = () => {
+      const list = items();
+      btn.style.display = list.length ? "" : "none";
+      btn.textContent = list.some((el) => el.classList.contains("is-clamped")) ? "展开全部" : "收起全部";
     };
-    syncLabel();
-    if (scopeEl) {
-      scopeEl.querySelectorAll("details.arg-card").forEach((d) => {
-        d.addEventListener("toggle", syncLabel);
-      });
-    }
+    btn._sync = sync;
+    sync();
     btn.addEventListener("click", () => {
-      if (!scopeEl) return;
-      const cards = Array.from(scopeEl.querySelectorAll("details.arg-card"));
-      if (!cards.length) return;
-      const anyClosed = cards.some((d) => !d.open);
-      cards.forEach((d) => {
-        d.open = anyClosed;
+      const list = items();
+      if (!list.length) return;
+      const expand = list.some((el) => el.classList.contains("is-clamped"));
+      list.forEach((el) => {
+        el.classList.toggle("is-clamped", !expand);
+        const t = el.querySelector(":scope > .ed-clamp-toggle");
+        if (t) t.textContent = expand ? "收起" : "展开";
       });
-      btn.textContent = anyClosed ? "收起全部" : "展开全部";
+      sync();
     });
   });
+}
+
+function refreshClampsIn(root) {
+  if (!root) return;
+  root.querySelectorAll(".arg-card[data-clamp]").forEach((card) => {
+    const body = card.querySelector(".arg-clamp-body");
+    const more = Boolean(body && body.scrollHeight > body.clientHeight + 4);
+    card.classList.toggle("has-more", more);
+    if (!more) card.classList.remove("is-clamped");
+  });
+  root.querySelectorAll(".ed-clampable").forEach((box) => {
+    const body = box.querySelector(":scope > .ed-clamp-body");
+    const more = Boolean(body && body.scrollHeight > body.clientHeight + 4);
+    box.classList.toggle("has-more", more);
+    if (!more) box.classList.remove("is-clamped");
+  });
+  root.querySelectorAll(".ed-ledger-row").forEach((row) => {
+    if (row.offsetParent === null) return;
+    const txt = row.querySelector(".ed-ledger-txt");
+    row.classList.toggle("has-more", Boolean(txt && txt.scrollHeight > txt.clientHeight + 3));
+  });
+  root.querySelectorAll("[data-toggle-scope]").forEach((b) => b._sync && b._sync());
+  root.dataset.clampReady = "1";
 }
 
 function classifyEvidenceBucket(evId) {
@@ -4869,7 +4901,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
         </div>
         ${
           hasDrawer
-            ? `<details class="arg-sub-details" open>
+            ? `<details class="arg-sub-details">
                 <summary><span>短板自省与联网检索依据${sources.length ? ` (${sources.length} 条外链)` : ""}</span>${CHEVRON_SVG}</summary>
                 <div class="ed-sub-drawer">
                   ${data?.weak_link ? `<div class="ed-footnote-row"><span class="ed-micro-k">自省短板</span><span>${esc(data.weak_link)}</span></div>` : ""}
@@ -4943,7 +4975,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
         </div>
         ${
           concessions.length
-            ? `<details class="arg-sub-details" open>
+            ? `<details class="arg-sub-details">
                 <summary><span>坦承边界与让步 (${concessions.length})</span>${CHEVRON_SVG}</summary>
                 <div class="ed-sub-drawer">
                   ${concessions.map((c) => `<div class="ed-footnote-row"><span class="ed-micro-k">让步</span><span>${esc(c)}</span></div>`).join("")}
@@ -5392,9 +5424,10 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
 
           ${
             macroEvItems.length
-              ? `<div class="ed-panel ed-ledger-card" data-ev-section="macro">
-                  <div class="ed-section-label">全市场流动性与宏观生态底座 (${macroEvItems.length})</div>
-                  <div class="ed-ledger-box">
+              ? foldSection(
+                  "市场与宏观环境",
+                  `${macroEvItems.length} 条`,
+                  `<div class="ed-ledger-box">
                     ${macroEvItems
                       .map(
                         (ev) => `<div class="ed-ledger-row" id="ev-row-${esc(ev.id)}" data-ev-bucket="macro">
@@ -5404,8 +5437,9 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
                         </div>`
                       )
                       .join("")}
-                  </div>
-                </div>`
+                  </div>`,
+                  { attrs: 'data-ev-section="macro"' }
+                )
               : ""
           }
 
@@ -5482,7 +5516,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
                   </div>
                   ${
                     j1.preliminary_observation
-                      ? `<div class="ed-observation-prose">${formatReadableProseHtml(j1.preliminary_observation, evLookup)}</div>`
+                      ? clampBlock(`<div class="ed-observation-prose">${formatReadableProseHtml(j1.preliminary_observation, evLookup)}</div>`, 4)
                       : ""
                   }
                   ${envCitSummaryHtml}
@@ -5531,28 +5565,26 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
 
           ${
             followupSources.length
-              ? `<div class="ed-panel ed-ledger-card">
-                  <div class="ed-section-label">一审争议定向联网追证 (追证1 ~ 追证${followupSources.length})</div>
-                  ${renderWebSourcesLedgerHtml(followupSources, "追证", "争议追证")}
-                </div>`
+              ? foldSection("定向联网追证", `${followupSources.length} 条`, renderWebSourcesLedgerHtml(followupSources, "追证", "争议追证"))
               : ""
           }
 
           ${
             qBull.length || qBear.length
-              ? `<div class="ed-panel">
-                  <div class="ed-section-label">下达二轮庭审质证必答题 (${qBull.length + qBear.length} 问)</div>
-                  <div class="two-col">
+              ? foldSection(
+                  "二轮必答题",
+                  `${qBull.length + qBear.length} 问`,
+                  `<div class="two-col">
                     <div class="ed-q-box bull">
-                      <div class="ed-q-head"><span class="ed-dot bull"></span>质证多方 (${qBull.length})</div>
+                      <div class="ed-q-head">质证多方 (${qBull.length})</div>
                       <div class="ed-q-list">${qBull.map((q, i) => `<div class="ed-q-item"><span class="ed-q-num">${i + 1}.</span><span>${esc(q)}</span></div>`).join("") || "--"}</div>
                     </div>
                     <div class="ed-q-box bear">
-                      <div class="ed-q-head"><span class="ed-dot bear"></span>质证空方 (${qBear.length})</div>
+                      <div class="ed-q-head">质证空方 (${qBear.length})</div>
                       <div class="ed-q-list">${qBear.map((q, i) => `<div class="ed-q-item"><span class="ed-q-num">${i + 1}.</span><span>${esc(q)}</span></div>`).join("") || "--"}</div>
                     </div>
-                  </div>
-                </div>`
+                  </div>`
+                )
               : ""
           }
           ${renderSubStageStepperHtml(nodeKey)}
@@ -5713,10 +5745,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
 
           ${
             verdictWebSources.length
-              ? `<div class="ed-panel ed-ledger-card">
-                  <div class="ed-section-label">终审修正联网检索溯源 (${verdictWebSources.length})</div>
-                  ${renderWebSourcesLedgerHtml(verdictWebSources, "R", "修正检索")}
-                </div>`
+              ? foldSection("终审修正检索", `${verdictWebSources.length} 条`, renderWebSourcesLedgerHtml(verdictWebSources, "R", "修正检索"))
               : ""
           }
           ${renderSubStageStepperHtml(nodeKey)}
@@ -5802,7 +5831,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
                                   <span class="ed-mag-label">${esc(sc.label)}</span>
                                   <span class="ed-mag-hint">${esc(sc.sub)}</span>
                                 </div>
-                                <div class="ed-mag-body">${formatReadableProseHtml(sc.text, evLookup)}</div>
+                                <div class="ed-mag-body">${clampBlock(formatReadableProseHtml(sc.text, evLookup), 2)}</div>
                               </div>`
                             )
                             .join("")}
@@ -5938,10 +5967,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
 
               ${
                 mats.length
-                  ? `<div class="ed-panel ed-ledger-card" style="margin-top:12px;">
-                      <div class="ed-section-label">快检检索与资讯材料 (${mats.length})</div>
-                      ${renderWebSourcesLedgerHtml(mats, "M", "快检材料")}
-                    </div>`
+                  ? foldSection("快检资讯材料", `${mats.length} 条`, renderWebSourcesLedgerHtml(mats, "M", "快检材料"))
                   : ""
               }
             </article>
@@ -6047,7 +6073,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
             <span class="ed-side-title">实盘归因复盘</span>
             <span class="ed-meta-stat">${esc(p.week_label || "")} · ${esc(p.lights_rating || "--")}</span>
           </div>
-          <div class="prose-pre">${esc(rev.review_markdown || "暂无复盘正文")}</div>
+          ${clampBlock(`<div class="prose-pre">${esc(rev.review_markdown || "暂无复盘正文")}</div>`, 8)}
         </div>
 
         ${
@@ -6082,15 +6108,17 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
   bodyEl.innerHTML = `
     <div class="ed-nav-hierarchy" id="ed-nav-hierarchy" role="navigation" aria-label="推演全周期与环节导航">
       <div class="ed-macro-rail" id="ed-macro-rail">
+        <span class="ed-rail-lens" id="ed-rail-lens" aria-hidden="true"></span>
         ${macroPieces.join("")}
       </div>
       ${
         !isZeroTokenPreview
           ? `<div class="ed-subbranch-shell is-collapsed" id="ed-subbranch-shell">
               <div class="ed-subbranch-clip">
-                <div class="ed-subbranch-tray no-anchor-anim" id="ed-subnode-bar">
-                  <div class="ed-subnode-track">
+                <div class="ed-subbranch-tray no-anim" id="ed-subnode-bar">
+                  <div class="ed-subnode-track" id="ed-subnode-track">
                     ${subBarHtml}
+                    <span class="ed-sub-ink" id="ed-sub-ink" aria-hidden="true"></span>
                   </div>
                 </div>
               </div>
@@ -6112,6 +6140,9 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
   const subShellEl = bodyEl.querySelector("#ed-subbranch-shell");
   const subBarEl = bodyEl.querySelector("#ed-subnode-bar");
   const stageEl = bodyEl.querySelector("#ed-node-stage");
+  const lensEl = bodyEl.querySelector("#ed-rail-lens");
+  const subTrackEl = bodyEl.querySelector("#ed-subnode-track");
+  const subInkEl = bodyEl.querySelector("#ed-sub-ink");
 
   const sameWeekTransition = Boolean(
     prevBranchCtx && prevBranchCtx.isoWeek && prevBranchCtx.isoWeek === (p.iso_week || p.week_label || "")
@@ -6120,31 +6151,75 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
     macroRailEl.scrollLeft = prevBranchCtx.macroScrollLeft;
   }
 
-  // Compute & apply horizontal stem anchor (--caret-x) and tray offset (--tray-shift)
-  // so the Level-2 tray visually branches directly out of the active Level-1 推演 node
-  const syncSubBranchAnchor = (instant = false) => {
-    if (!navHierarchyEl || !macroRailEl || !subBarEl) return;
-    const targetMacroBtn = macroRailEl.querySelector("[data-macro-current]");
-    if (!targetMacroBtn) return;
-    const navRect = navHierarchyEl.getBoundingClientRect();
-    const btnRect = targetMacroBtn.getBoundingClientRect();
-    const navWidth = navHierarchyEl.clientWidth || navRect.width || 0;
-    const trayWidth = subBarEl.offsetWidth || 0;
-    if (!navWidth || !trayWidth) return;
-
-    const anchorX = btnRect.left + btnRect.width / 2 - navRect.left;
-    const maxShift = Math.max(0, navWidth - trayWidth);
-    const idealShift = Math.max(0, Math.min(maxShift, Math.round(anchorX - trayWidth * 0.34)));
-    const caretX = Math.max(16, Math.min(Math.max(16, trayWidth - 16), Math.round(anchorX - idealShift)));
-
+  // Apply style changes without transition (for initial placement), then re-enable motion
+  const withNoAnim = (el, instant, fn) => {
+    if (!el) return;
+    if (instant) el.classList.add("no-anim");
+    fn();
     if (instant) {
-      subBarEl.classList.add("no-anchor-anim");
-    } else {
-      subBarEl.classList.remove("no-anchor-anim");
+      void el.offsetWidth;
+      requestAnimationFrame(() => el.classList.remove("no-anim"));
     }
-    subBarEl.style.setProperty("--tray-shift", `${idealShift}px`);
-    subBarEl.style.setProperty("--caret-x", `${caretX}px`);
-    state._lastSubBranchGeometry = { trayShift: idealShift, caretX };
+  };
+
+  // Level-1 lens: a single halo ring that glides to whichever node is active
+  const placeLens = (x, y, instant) => {
+    withNoAnim(lensEl, instant, () => {
+      lensEl.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+      lensEl.classList.add("is-on");
+    });
+    state._lastLensGeometry = { x, y };
+  };
+  const moveLens = (instant = false) => {
+    if (!lensEl || !macroRailEl) return;
+    const target = macroRailEl.querySelector(".ed-macro-node.active");
+    if (!target) {
+      lensEl.classList.remove("is-on");
+      return;
+    }
+    const orb = target.querySelector(".ed-dual-orb");
+    const x = target.offsetLeft + (orb ? orb.offsetLeft + orb.offsetWidth / 2 : target.offsetWidth / 2);
+    const y = target.offsetTop + (orb ? orb.offsetTop + orb.offsetHeight / 2 : 10);
+    placeLens(x, y, instant);
+  };
+
+  // Level-2 ink: one underline that slides between sub-steps
+  const moveInk = (instant = false) => {
+    if (!subInkEl || !subTrackEl) return;
+    const btn = subTrackEl.querySelector(".ed-subnode-btn.active");
+    if (!btn) {
+      subInkEl.classList.remove("is-on");
+      return;
+    }
+    withNoAnim(subInkEl, instant, () => {
+      subInkEl.style.width = `${btn.offsetWidth}px`;
+      subInkEl.style.transform = `translate3d(${btn.offsetLeft}px, 0, 0)`;
+      subInkEl.classList.add("is-on");
+    });
+  };
+
+  // Branch geometry: stem drops from the active 推演 node, child row starts right beneath it
+  const applyBranchVars = (geo) => {
+    subBarEl.style.setProperty("--caret-x", `${geo.caretX}px`);
+    subBarEl.style.setProperty("--track-shift", `${geo.trackShift}px`);
+    subBarEl.style.setProperty("--track-w", `${geo.trackW}px`);
+  };
+  const syncSubBranchAnchor = (instant = false) => {
+    if (!navHierarchyEl || !macroRailEl || !subBarEl || !subTrackEl) return;
+    const target = macroRailEl.querySelector("[data-macro-current]");
+    if (!target) return;
+    const orb = target.querySelector(".ed-dual-orb") || target;
+    const trayRect = subBarEl.getBoundingClientRect();
+    const orbRect = orb.getBoundingClientRect();
+    const trayW = subBarEl.clientWidth;
+    if (!trayW) return;
+    const caretX = Math.round(orbRect.left + orbRect.width / 2 - trayRect.left);
+    const trackW = subTrackEl.scrollWidth;
+    const isNarrow = window.matchMedia("(max-width: 820px)").matches;
+    const trackShift = isNarrow ? 0 : Math.max(0, Math.min(trayW - trackW, caretX - 14));
+    const geo = { caretX, trackShift, trackW: Math.min(trackW, trayW) };
+    withNoAnim(subBarEl, instant, () => applyBranchVars(geo));
+    state._lastSubBranchGeometry = geo;
   };
 
   let cascadeTimer = null;
@@ -6156,11 +6231,22 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
     if (cascadeTimer) clearTimeout(cascadeTimer);
     cascadeTimer = setTimeout(() => {
       subBarEl.classList.remove("is-cascading");
-    }, 420);
+    }, 520);
   };
 
   if (macroRailEl) {
     macroRailEl.addEventListener("scroll", () => syncSubBranchAnchor(true), { passive: true });
+  }
+  window._reportNavResync = () => {
+    syncSubBranchAnchor(true);
+    moveInk(true);
+    moveLens(true);
+  };
+  if (!window._reportNavResizeBound) {
+    window._reportNavResizeBound = true;
+    window.addEventListener("resize", () => {
+      if (window._reportNavResync) window._reportNavResync();
+    });
   }
 
   let lastCenteredMacroEl = null;
@@ -6206,6 +6292,11 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
       slot.innerHTML = renderNodeStageHtml(key);
       bindToggleAllIn(slot);
       bindGatherFiltersIn(slot);
+      slot.querySelectorAll("details.ed-fold, details.arg-sub-details").forEach((d) => {
+        d.addEventListener("toggle", () => {
+          if (d.open) requestAnimationFrame(() => refreshClampsIn(d));
+        });
+      });
       if (stageEl) stageEl.appendChild(slot);
       stageSlotCache.set(key, slot);
     }
@@ -6254,26 +6345,29 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
         btn.classList.toggle("active", btn.dataset.subnode === nextKey);
       });
 
+      const openShell = () => {
+        subShellEl.classList.remove("is-collapsed");
+        if (navHierarchyEl) navHierarchyEl.classList.add("sub-open");
+      };
+
       if (isInitialMount) {
         if (isSubNode) {
-          if (sameWeekTransition && prevBranchCtx.wasOpen && prevBranchCtx.geometry) {
-            // Glide seamlessly from previous 推演 node's stem position to the newly selected 推演 node
-            subShellEl.classList.remove("is-collapsed");
-            subBarEl.classList.add("no-anchor-anim");
-            subBarEl.style.setProperty("--tray-shift", `${prevBranchCtx.geometry.trayShift}px`);
-            subBarEl.style.setProperty("--caret-x", `${prevBranchCtx.geometry.caretX}px`);
+          const prevGeo = sameWeekTransition && prevBranchCtx.wasOpen ? prevBranchCtx.geometry : null;
+          if (prevGeo && prevGeo.trackW != null) {
+            // Same week, another 推演 version: keep the shelf open and glide the branch across
+            openShell();
+            withNoAnim(subBarEl, true, () => applyBranchVars(prevGeo));
             requestAnimationFrame(() => {
               syncSubBranchAnchor(false);
+              moveInk(true);
               playSubBranchCascade();
             });
           } else {
-            // Smoothly unfold downward from the active 推演 node
-            subShellEl.classList.add("is-collapsed");
             requestAnimationFrame(() => {
               syncSubBranchAnchor(true);
+              moveInk(true);
               requestAnimationFrame(() => {
-                subBarEl.classList.remove("no-anchor-anim");
-                subShellEl.classList.remove("is-collapsed");
+                openShell();
                 playSubBranchCascade();
               });
             });
@@ -6281,25 +6375,31 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
           subBranchOpen = true;
         } else {
           subShellEl.classList.add("is-collapsed");
+          if (navHierarchyEl) navHierarchyEl.classList.remove("sub-open");
           subBranchOpen = false;
         }
-      } else {
-        if (isSubNode && !prevWasSubNode) {
-          syncSubBranchAnchor(true);
-          requestAnimationFrame(() => {
-            subBarEl.classList.remove("no-anchor-anim");
-            subShellEl.classList.remove("is-collapsed");
-            playSubBranchCascade();
-          });
-          subBranchOpen = true;
-        } else if (!isSubNode && prevWasSubNode) {
-          subBarEl.classList.remove("no-anchor-anim");
-          subShellEl.classList.add("is-collapsed");
-          subBranchOpen = false;
-        } else if (isSubNode) {
-          syncSubBranchAnchor(false);
-        }
+      } else if (isSubNode && !prevWasSubNode) {
+        syncSubBranchAnchor(true);
+        moveInk(true);
+        requestAnimationFrame(() => {
+          openShell();
+          playSubBranchCascade();
+        });
+        subBranchOpen = true;
+      } else if (!isSubNode && prevWasSubNode) {
+        subShellEl.classList.add("is-collapsed");
+        if (navHierarchyEl) navHierarchyEl.classList.remove("sub-open");
+        subBranchOpen = false;
+      } else if (isSubNode) {
+        moveInk(false);
       }
+    }
+
+    if (isInitialMount && sameWeekTransition && prevBranchCtx.lens) {
+      placeLens(prevBranchCtx.lens.x, prevBranchCtx.lens.y, true);
+      requestAnimationFrame(() => moveLens(false));
+    } else {
+      requestAnimationFrame(() => moveLens(isInitialMount));
     }
 
     if (stageEl && didChange) {
@@ -6310,6 +6410,9 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
       }
       nextSlot.hidden = false;
       activeStageSlotEl = nextSlot;
+      if (!nextSlot.dataset.clampReady) {
+        requestAnimationFrame(() => refreshClampsIn(nextSlot));
+      }
     }
 
     syncLogsBtnHighlight(nextKey);
@@ -6372,6 +6475,9 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
                 const allBtn = activeStageSlotEl.querySelector('[data-ev-filter="all"]');
                 if (allBtn) allBtn.click();
               }
+              const fold = rowEl.closest("details");
+              if (fold) fold.open = true;
+              rowEl.classList.add("is-open");
               rowEl.scrollIntoView({ behavior: "smooth", block: "center" });
               rowEl.classList.remove("is-flash");
               void rowEl.offsetWidth;
@@ -6380,6 +6486,35 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
           });
           return;
         }
+      }
+
+      const clampToggle = e.target.closest(".ed-clamp-toggle");
+      if (clampToggle) {
+        const box = clampToggle.closest(".ed-clampable");
+        if (box) {
+          box.classList.toggle("is-clamped");
+          clampToggle.textContent = box.classList.contains("is-clamped") ? "展开" : "收起";
+        }
+        return;
+      }
+
+      const card = e.target.closest(".arg-card.has-more");
+      if (card && !e.target.closest("a, button")) {
+        if (card.classList.contains("is-clamped")) {
+          card.classList.remove("is-clamped");
+        } else if (e.target.closest(".arg-summary")) {
+          card.classList.add("is-clamped");
+        }
+        if (activeStageSlotEl) {
+          activeStageSlotEl.querySelectorAll("[data-toggle-scope]").forEach((b) => b._sync && b._sync());
+        }
+        return;
+      }
+
+      const ledgerRow = e.target.closest(".ed-ledger-row.has-more");
+      if (ledgerRow && !e.target.closest("a")) {
+        ledgerRow.classList.toggle("is-open");
+        return;
       }
 
       const stepBtn = e.target.closest("[data-step-node]");
@@ -6483,6 +6618,7 @@ window.openPredictionReport = async function (predId, initialTab = "verdict") {
         isoWeek: state.currentPrediction.iso_week || state.currentPrediction.week_label || "",
         wasOpen: Boolean(curShell && !curShell.classList.contains("is-collapsed")),
         geometry: state._lastSubBranchGeometry || null,
+        lens: state._lastLensGeometry || null,
         macroScrollLeft: curRail ? curRail.scrollLeft : 0,
       };
     }
@@ -6507,6 +6643,14 @@ window.openPredictionReport = async function (predId, initialTab = "verdict") {
       const targetBtn = rail.querySelector(`[data-ver-id="${numId}"]`);
       if (targetBtn) {
         rail.querySelectorAll(".ed-macro-node").forEach((b) => b.classList.toggle("active", b === targetBtn));
+        const oldLens = rail.querySelector(".ed-rail-lens");
+        const orb = targetBtn.querySelector(".ed-dual-orb");
+        if (oldLens && orb) {
+          const lx = targetBtn.offsetLeft + orb.offsetLeft + orb.offsetWidth / 2;
+          const ly = targetBtn.offsetTop + orb.offsetTop + orb.offsetHeight / 2;
+          oldLens.style.transform = `translate3d(${lx}px, ${ly}px, 0)`;
+          state._lastLensGeometry = { x: lx, y: ly };
+        }
       }
     }
     const detailPred = _predDetailInflight.has(numId)
