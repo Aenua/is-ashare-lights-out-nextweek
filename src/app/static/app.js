@@ -930,6 +930,9 @@ window.selectStock = async function (symbol) {
       renderStockPredictionsUI();
       renderStockScoreboard(sb);
       klineChart.setPrediction(state.chartPrediction);
+      if (predictions[0]?.id > 0) {
+        setTimeout(() => prefetchPredictionDetail(predictions[0].id), 180);
+      }
     })
     .catch((err) => {
       if (state.selectedSymbol === symbol) showToast("加载推演记录失败：" + err.message);
@@ -3057,7 +3060,10 @@ function _bindPredGridResizeOnce() {
   ro.observe(gridEl);
 }
 
+let _cachedDemoPredictions601975 = null;
+
 function _getMultiWeekDemoPredictionsFor601975() {
+  if (_cachedDemoPredictions601975) return _cachedDemoPredictions601975;
   const weekSpecs = [
     {
       iso_week: "2026-W49",
@@ -3457,6 +3463,7 @@ function _getMultiWeekDemoPredictionsFor601975() {
       });
     }
   }
+  _cachedDemoPredictions601975 = allOut;
   return allOut;
 }
 
@@ -4266,6 +4273,7 @@ window.deletePrediction = async function (predId, fromReportView = false) {
   if (!ok) return;
   try {
     await api(`/api/predictions/${predId}`, { method: "DELETE" });
+    invalidatePredictionDetailCache();
     state.stockPredictions = (state.stockPredictions || []).filter((x) => Number(x.id) !== Number(predId));
     for (const [k, v] of Object.entries(state.activeWeekStackId || {})) {
       if (Number(v) === Number(predId)) delete state.activeWeekStackId[k];
@@ -5046,15 +5054,17 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
       ];
   const SUB_NODE_KEYS = new Set(SUB_REASONING_STEPS.map((s) => s.key));
 
-  const ICON_CHECK_NODE = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 20 9 4 6 12 2 12"/></svg>`;
-  const ICON_REVIEW_DONE = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
-  const ICON_REVIEW_PEND = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg>`;
+  const ICON_DEDUCE_NODE = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5L14.3 9.7L20.5 12L14.3 14.3L12 20.5L9.7 14.3L3.5 12L9.7 9.7Z"/></svg>`;
+  const ICON_CHECK_NODE = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M12 12L16.8 7.2"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/></svg>`;
+  const ICON_REVIEW_DONE = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="4.5" width="15" height="15" rx="4.2"/><path d="M8.8 12.2L11.1 14.5L15.5 9.8"/></svg>`;
+  const ICON_REVIEW_PEND = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="4.5" width="15" height="15" rx="4.2"/><line x1="8.8" y1="10.2" x2="15.2" y2="10.2"/><line x1="8.8" y1="13.8" x2="12.8" y2="13.8"/></svg>`;
 
+  const hasMultipleVersions = versionsAsc.length > 1;
   const macroPieces = [];
   if (isZeroTokenPreview) {
     macroPieces.push(`
       <button type="button" class="ed-macro-node active" data-macro-current="1" title="一手数据采集预览（0 Token）">
-        <span class="ed-step-circle">0</span>
+        <span class="ed-step-circle">${ICON_DEDUCE_NODE}</span>
         <span class="ed-step-txt">预览</span>
       </button>
     `);
@@ -5066,28 +5076,31 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
       const isCurrentVer = Number(v.id) === Number(p.id);
       const vTone = ratingClass(v.lights_rating);
       const dtShort = String(v.created_at || "").replace("T", " ").slice(5, 16);
+      const verLabelHtml = hasMultipleVersions ? `推演<em>v${v.version}</em>` : "推演";
       if (isCurrentVer) {
         macroPieces.push(`
           <button
             type="button"
-            class="ed-macro-node tone-${vTone}"
+            class="ed-macro-node kind-deduce tone-${vTone}"
             data-macro-current="1"
+            data-ver-id="${v.id}"
             title="v${v.version} 推演 · ${esc(v.lights_rating || "--")} (${esc(dtShort)})"
           >
-            <span class="ed-step-circle">v${v.version}</span>
-            <span class="ed-step-txt">推演</span>
+            <span class="ed-step-circle">${ICON_DEDUCE_NODE}</span>
+            <span class="ed-step-txt">${verLabelHtml}</span>
           </button>
         `);
       } else {
         macroPieces.push(`
           <button
             type="button"
-            class="ed-macro-node tone-${vTone}"
+            class="ed-macro-node kind-deduce tone-${vTone}"
+            data-ver-id="${v.id}"
             onclick="openPredictionReport(${v.id}, 'verdict_only')"
             title="切换至 v${v.version} 推演 · ${esc(v.lights_rating || "--")} (${esc(dtShort)})"
           >
-            <span class="ed-step-circle">v${v.version}</span>
-            <span class="ed-step-txt">推演</span>
+            <span class="ed-step-circle">${ICON_DEDUCE_NODE}</span>
+            <span class="ed-step-txt">${verLabelHtml}</span>
           </button>
         `);
       }
@@ -5096,7 +5109,7 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
       if (vChecks.length > 0) {
         const gKey = `checks_${v.id}`;
         const hasWarn = vChecks.some((c) => c.recommend_revision || String(c.severity || "").toUpperCase() !== "NORMAL");
-        const countBadge = vChecks.length > 1 ? `<i class="ed-circle-badge">${vChecks.length}</i>` : "";
+        const checkLabelHtml = vChecks.length > 1 ? `快检<em>·${vChecks.length}</em>` : "快检";
         macroPieces.push(`<span class="ed-macro-conn" aria-hidden="true"></span>`);
         macroPieces.push(`
           <button
@@ -5105,8 +5118,8 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
             data-macro-node="${gKey}"
             title="v${v.version} 推演后的周中快检（共 ${vChecks.length} 次）"
           >
-            <span class="ed-step-circle">${ICON_CHECK_NODE}${countBadge}</span>
-            <span class="ed-step-txt">快检</span>
+            <span class="ed-step-circle">${ICON_CHECK_NODE}</span>
+            <span class="ed-step-txt">${checkLabelHtml}</span>
           </button>
         `);
       }
@@ -6001,34 +6014,70 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
   const subBarEl = bodyEl.querySelector("#ed-subnode-bar");
   const stageEl = bodyEl.querySelector("#ed-node-stage");
 
-  const centerActiveMacroInRail = () => {
-    if (!macroRailEl) return;
+  let lastCenteredMacroEl = null;
+  const centerActiveMacroInRail = (forceInstant = false) => {
+    if (!macroRailEl || macroRailEl.scrollWidth <= macroRailEl.clientWidth + 4) return;
     const activeBtn = macroRailEl.querySelector(".ed-macro-node.active");
-    if (!activeBtn) return;
+    if (!activeBtn || activeBtn === lastCenteredMacroEl) return;
+    lastCenteredMacroEl = activeBtn;
     const targetLeft = activeBtn.offsetLeft - (macroRailEl.clientWidth - activeBtn.offsetWidth) / 2;
-    macroRailEl.scrollTo({ left: Math.max(0, targetLeft), behavior: "smooth" });
+    macroRailEl.scrollTo({ left: Math.max(0, targetLeft), behavior: forceInstant ? "auto" : "smooth" });
   };
 
-  const bindGatherFilters = () => {
-    if (!stageEl) return;
-    const filterBar = stageEl.querySelector("#ed-gather-filters");
+  const bindGatherFiltersIn = (scopeRoot) => {
+    if (!scopeRoot) return;
+    const filterBar = scopeRoot.querySelector("#ed-gather-filters");
     if (!filterBar) return;
     filterBar.addEventListener("click", (e) => {
       const pill = e.target.closest("[data-ev-filter]");
       if (!pill) return;
       const filterKey = pill.dataset.evFilter;
       filterBar.querySelectorAll(".ed-filter-pill").forEach((b) => b.classList.toggle("active", b === pill));
-      stageEl.querySelectorAll(".ed-ledger-row[data-ev-bucket]").forEach((row) => {
+      scopeRoot.querySelectorAll(".ed-ledger-row[data-ev-bucket]").forEach((row) => {
         row.style.display = filterKey === "all" || row.dataset.evBucket === filterKey ? "" : "none";
       });
-      stageEl.querySelectorAll("[data-ev-section]").forEach((sec) => {
+      scopeRoot.querySelectorAll("[data-ev-section]").forEach((sec) => {
         const visibleRows = sec.querySelectorAll('.ed-ledger-row[data-ev-bucket]:not([style*="display: none"])');
         sec.style.display = visibleRows.length > 0 ? "" : "none";
       });
     });
   };
 
-  const activateNode = (nextKey, smoothScrollTop = false) => {
+  // Keep-Alive Stage DOM Cache: build each stage DOM once, then switch in <1ms via hidden toggle
+  const stageSlotCache = new Map();
+  let activeStageSlotEl = null;
+
+  const getOrMountStageSlot = (key, animateIn = false) => {
+    let slot = stageSlotCache.get(key);
+    if (!slot) {
+      slot = document.createElement("div");
+      slot.className = "ed-stage-slot";
+      slot.dataset.stageKey = key;
+      slot.hidden = true;
+      slot.innerHTML = renderNodeStageHtml(key);
+      bindToggleAllIn(slot);
+      bindGatherFiltersIn(slot);
+      if (stageEl) stageEl.appendChild(slot);
+      stageSlotCache.set(key, slot);
+    }
+    slot.classList.toggle("is-entering", Boolean(animateIn));
+    return slot;
+  };
+
+  if (actionsEl) {
+    renderReportPageActions(p);
+  }
+
+  const syncLogsBtnHighlight = (nodeKey) => {
+    const logsBtn = document.getElementById("btn-report-runlogs");
+    if (!logsBtn) return;
+    const isLogs = nodeKey === "__logs__";
+    logsBtn.classList.toggle("active-log", isLogs);
+    logsBtn.setAttribute("data-tip", isLogs ? "返回报告节点" : "运行日志");
+  };
+
+  const activateNode = (nextKey, resetScrollTop = false) => {
+    const didChange = state.reportActiveNode !== nextKey || !activeStageSlotEl;
     state.reportActiveNode = nextKey;
     if (nextKey !== "__logs__") {
       state.reportPrevNode = nextKey;
@@ -6055,18 +6104,22 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
       });
     }
 
-    if (stageEl) {
-      stageEl.innerHTML = renderNodeStageHtml(nextKey);
-      bindToggleAllIn(stageEl);
-      bindGatherFilters();
+    if (stageEl && didChange) {
+      const nextSlot = getOrMountStageSlot(nextKey, resetScrollTop);
+      if (activeStageSlotEl && activeStageSlotEl !== nextSlot) {
+        activeStageSlotEl.hidden = true;
+        activeStageSlotEl.classList.remove("is-entering");
+      }
+      nextSlot.hidden = false;
+      activeStageSlotEl = nextSlot;
     }
-    if (actionsEl) {
-      renderReportPageActions(p);
+
+    syncLogsBtnHighlight(nextKey);
+
+    if (resetScrollTop && canvas && canvas.scrollTop > 0) {
+      canvas.scrollTop = 0;
     }
-    requestAnimationFrame(centerActiveMacroInRail);
-    if (smoothScrollTop && canvas) {
-      canvas.scrollTo({ top: 0, behavior: "smooth" });
-    }
+    requestAnimationFrame(() => centerActiveMacroInRail(!resetScrollTop));
   };
 
   window._switchActiveReportNode = activateNode;
@@ -6114,8 +6167,8 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
           requestAnimationFrame(() => {
             const rowEl = document.getElementById(domId);
             if (rowEl) {
-              if (rowEl.style.display === "none") {
-                const allBtn = stageEl.querySelector('[data-ev-filter="all"]');
+              if (rowEl.style.display === "none" && activeStageSlotEl) {
+                const allBtn = activeStageSlotEl.querySelector('[data-ev-filter="all"]');
                 if (allBtn) allBtn.click();
               }
               rowEl.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -6146,7 +6199,63 @@ function renderPredictionReportPage(p, initialTab = "verdict") {
   if (canvas) {
     canvas.scrollTop = 0;
   }
-  requestAnimationFrame(centerActiveMacroInRail);
+  requestAnimationFrame(() => centerActiveMacroInRail(true));
+
+  // Background idle pre-warm: pre-build remaining stage DOM slots & prefetch sibling week versions
+  // so any subsequent node/version click switches instantaneously (<1ms)
+  const renderToken = Symbol("reportRender");
+  state._activeReportRenderToken = renderToken;
+  const idleSched = window.requestIdleCallback || ((cb) => setTimeout(cb, 32));
+
+  const prewarmKeys = [
+    ...SUB_REASONING_STEPS.map((s) => s.key),
+    ...Array.from(checkGroupByKey.keys()),
+    ...(isZeroTokenPreview ? [] : ["review"]),
+  ].filter((k) => k !== initialNodeKey);
+
+  const warmNextStage = () => {
+    if (state._activeReportRenderToken !== renderToken || reportView.style.display === "none") return;
+    const nextK = prewarmKeys.shift();
+    if (!nextK) {
+      // After local DOM slots are pre-warmed, silently prefetch uncached sibling versions in this week
+      for (const sib of versionsAsc) {
+        const sibId = Number(sib.id);
+        if (sibId > 0 && sibId !== Number(p.id)) {
+          prefetchPredictionDetail(sibId);
+        }
+      }
+      return;
+    }
+    if (!stageSlotCache.has(nextK)) {
+      getOrMountStageSlot(nextK, false);
+    }
+    idleSched(warmNextStage);
+  };
+  setTimeout(() => idleSched(warmNextStage), 70);
+}
+
+const _predDetailCache = new Map();
+const _predDetailInflight = new Map();
+
+function invalidatePredictionDetailCache() {
+  _predDetailCache.clear();
+  _predDetailInflight.clear();
+}
+
+function prefetchPredictionDetail(predId) {
+  const numId = Number(predId);
+  if (!(numId > 0) || _predDetailCache.has(numId) || _predDetailInflight.has(numId)) return;
+  const p = api(`/api/predictions/${numId}`)
+    .then((res) => {
+      if (res?.prediction) _predDetailCache.set(numId, res.prediction);
+      return res?.prediction || null;
+    })
+    .catch(() => null)
+    .finally(() => {
+      _predDetailInflight.delete(numId);
+    });
+  _predDetailInflight.set(numId, p);
+  return p;
 }
 
 window.toggleReportRunLogsView = function () {
@@ -6161,16 +6270,35 @@ window.toggleReportRunLogsView = function () {
 window.openPredictionReport = async function (predId, initialTab = "verdict") {
   try {
     state.viewingLiveDebate = null;
-    if (Number(predId) < 0) {
-      const demoItem = _getMultiWeekDemoPredictionsFor601975().find((x) => Number(x.id) === Number(predId));
+    const numId = Number(predId);
+    if (numId < 0) {
+      const demoItem = _getMultiWeekDemoPredictionsFor601975().find((x) => Number(x.id) === numId);
       if (demoItem) {
         state.currentPrediction = demoItem;
         renderPredictionReportPage(demoItem, initialTab);
       }
       return;
     }
-    const detail = await api(`/api/predictions/${predId}`);
-    state.currentPrediction = detail.prediction;
+    if (_predDetailCache.has(numId)) {
+      const cached = _predDetailCache.get(numId);
+      state.currentPrediction = cached;
+      renderPredictionReportPage(cached, initialTab);
+      return;
+    }
+    // Immediate visual highlight on clicked version circle before network round-trip finishes
+    const rail = document.getElementById("ed-macro-rail");
+    if (rail) {
+      const targetBtn = rail.querySelector(`[data-ver-id="${numId}"]`);
+      if (targetBtn) {
+        rail.querySelectorAll(".ed-macro-node").forEach((b) => b.classList.toggle("active", b === targetBtn));
+      }
+    }
+    const detailPred = _predDetailInflight.has(numId)
+      ? await _predDetailInflight.get(numId)
+      : (await api(`/api/predictions/${numId}`))?.prediction;
+    if (!detailPred) throw new Error("未获取到推演详情");
+    _predDetailCache.set(numId, detailPred);
+    state.currentPrediction = detailPred;
     renderPredictionReportPage(state.currentPrediction, initialTab);
   } catch (err) {
     showToast("加载推演报告失败：" + err.message);
@@ -6250,6 +6378,7 @@ async function _completeDebateUIFromPrediction(run, finishedPred) {
     state.currentPrediction = finishedPred;
   }
   showToast("本周推演完成并已存档！");
+  invalidatePredictionDetailCache();
 
   await new Promise((r) => setTimeout(r, 750));
   state.activeDebate = null;
@@ -6539,6 +6668,7 @@ async function startDebateForSelected() {
           state.chartPrediction = finishedPred;
           state.currentPrediction = finishedPred;
           showToast("本周推演完成并已存档！");
+  invalidatePredictionDetailCache();
 
           await new Promise((r) => setTimeout(r, 750));
           state.activeDebate = null;
@@ -7058,6 +7188,7 @@ window.triggerMidweekCheck = async function (predId) {
       method: "POST",
       body: JSON.stringify({ user_note: note }),
     });
+    invalidatePredictionDetailCache();
     if (targetSymbol) {
       const predList = await api(`/api/predictions?symbol=${targetSymbol}&limit=30`);
       const items = predList.items || [];
@@ -7108,6 +7239,7 @@ window.triggerMidweekRevision = async function (predId) {
   showToast("正在生成深度修正版...");
   try {
     const res = await api(`/api/tracking/revise/${predId}`, { method: "POST", body: JSON.stringify({ user_note: note }) });
+    invalidatePredictionDetailCache();
     showToast(`已生成深度修正版 v${res.prediction.version}`);
     await Promise.all([loadWatchlist(true), loadUsageSummary()]);
     if (res.prediction?.id) {
@@ -7126,6 +7258,7 @@ window.triggerWeeklyReview = async function (predId) {
   showToast("正在拉取真实周 K 并生成周末复盘...");
   try {
     const res = await api(`/api/reviews/${predId}`, { method: "POST", body: JSON.stringify({}) });
+    invalidatePredictionDetailCache();
     showToast(`周末复盘完成！沉淀 ${res.review.lessons.length} 条记忆`);
     if (state.selectedSymbol) {
       const [predList, sb] = await Promise.all([
