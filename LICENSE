@@ -1,21 +1,201 @@
-MIT License
+Is A-Share Lights-Out Next Week? (is-ashare-lights-out-nextweek)
+Copyright (c) 2026 Aenua. All rights reserved.
 
-Copyright (c) 2026 Aenua
+================================================================================
+LICENSE SUMMARY / 许可协议概要（中英对照）
+================================================================================
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+This software is licensed under the Apache License, Version 2.0, subject to the
+Commons Clause License Condition v1.0 and Additional Commercial & Branding Terms
+set forth below ("License"):
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. Free Personal, Academic & Non-Commercial Use:
+   You are free to use, modify, and run this software locally or privately for
+   personal investment research, academic study, and non-commercial purposes
+   (including Bring-Your-Own-Key usage).
+2. Strictly No Unauthorized Commercial Sale or Paid Hosted Service:
+   Without prior written authorization from the Copyright Holder (Aenua), you
+   MAY NOT sell this software or derivative works, distribute paid installers,
+   bundle it into paid courses/communities/advisory services, or operate a
+   commercial SaaS / paid API / credit-recharge service based on this software.
+3. Attribution & Brand Integrity:
+   Redistributions of source or binary forms must retain original copyright
+   notices, attribution, and this License intact, and may not misrepresent the
+   origin or branding of the software.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+本软件采用「Apache License 2.0 + Commons Clause 商业限制附加条款」双重约束授权：
+1. 个人与非商业免费使用：允许个人投资者、开发者与学术研究免费下载、本地运行（含自备
+   API Key）、阅读与修改源码，以及非营利性质的技术交流与分享。
+2. 严禁未经授权的商业化售卖与付费托管：未经著作权人（Aenua）事先书面许可，任何个人或
+   机构不得将本软件或其衍生版本用于商业售卖（包括但不限于售卖安装包/激活码、搭建付费
+   Web SaaS 或算力充值服务、捆绑付费社群/课程/投顾变现等商业用途）。
+3. 署名与品牌保护：任何源码或二进制形式的分发必须完整保留本版权声明与许可协议，不得抹除
+   原作者署名或冒用本项目品牌进行商业推广。
+（注：原始著作权人 Aenua 保留本软件及闭源衍生版本的全部排他性商业化权利。）
+
+================================================================================
+COMMONS CLAUSE LICENSE CONDITION v1.0 & COMMERCIAL RESTRICTION
+================================================================================
+
+The Software is provided to you by the Licensor under the License, as defined
+below, subject to the following condition.
+
+Without limiting other conditions in the License, the grant of rights under the
+License will not include, and the License does not grant to you, the right to
+Sell the Software.
+
+For purposes of the foregoing, "Sell" means practicing any or all of the rights
+granted to you under the License to provide to third parties, for a fee or
+other consideration (including without limitation fees for hosting or
+consulting/support services related to the Software, credit/token recharge
+services, paid binary packaging, or commercial subscription bundling), a
+product or service whose value derives, entirely or substantially, from the
+functionality of the Software. Any license notice or attribution required by
+the License must also include this Commons Clause License Condition notice.
+
+Software: is-ashare-lights-out-nextweek (and all constituent source, prompts,
+          and documentation in this repository).
+License: Apache License, Version 2.0.
+Licensor: Aenua.
+
+================================================================================
+                         Apache License
+                   Version 2.0, January 2004
+                http://www.apache.org/licenses/
+================================================================================
+
+TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+1. Definitions.
+
+   "License" shall mean the terms and conditions for use, reproduction,
+   and distribution as defined by Sections 1 through 9 of this document.
+
+   "Licensor" shall mean the copyright owner or entity authorized by
+   the copyright owner that is granting the License.
+
+   "Legal Entity" shall mean the union of the acting entity and all
+   other entities that control, are controlled by, or are under common
+   control with that entity. For the purposes of this definition,
+   "control" means (i) the power, direct or indirect, to cause the
+   direction or management of such entity, whether by contract or
+   otherwise, or (ii) ownership of fifty percent (50%) or more of the
+   outstanding shares, or (iii) beneficial ownership of such entity.
+
+   "You" (or "Your") shall mean an individual or Legal Entity
+   exercising permissions granted by this License.
+
+   "Source" form shall mean the preferred form for making modifications,
+   including but not limited to software source code, documentation
+   source, and configuration files.
+
+   "Object" form shall mean any form resulting from mechanical
+   transformation or translation of a Source form, including but
+   not limited to compiled object code, generated documentation,
+   and conversions to other media types.
+
+   "Work" shall mean the work of authorship, whether in Source or
+   Object form, made available under the License, as indicated by a
+   copyright notice that is included in or attached to the work.
+
+   "Derivative Works" shall mean any work, whether in Source or Object
+   form, that is based on (or derived from) the Work and for which the
+   editorial revisions, annotations, elaborations, or other modifications
+   represent, as a whole, an original work of authorship. For the purposes
+   of this License, Derivative Works shall not include works that remain
+   separable from, or merely link (or bind by name) to the interfaces of,
+   the Work and Derivative Works thereof.
+
+   "Contribution" shall mean any work of authorship, including
+   the original version of the Work and any modifications or additions
+   to that Work or Derivative Works thereof, that is intentionally
+   submitted to Licensor for inclusion in the Work by the copyright owner
+   or by an individual or Legal Entity authorized to submit on behalf of
+   the copyright owner.
+
+   "Contributor" shall mean Licensor and any individual or Legal Entity
+   on behalf of whom a Contribution has been received by Licensor and
+   subsequently incorporated within the Work.
+
+2. Grant of Copyright License. Subject to the terms and conditions of
+   this License (and the Commons Clause License Condition above), each
+   Contributor hereby grants to You a perpetual, worldwide, non-exclusive,
+   no-charge, royalty-free, irrevocable copyright license to reproduce,
+   prepare Derivative Works of, publicly display, publicly perform,
+   sublicense, and distribute the Work and such Derivative Works in Source
+   or Object form for non-commercial purposes.
+
+3. Grant of Patent License. Subject to the terms and conditions of
+   this License (and the Commons Clause License Condition above), each
+   Contributor hereby grants to You a perpetual, worldwide, non-exclusive,
+   no-charge, royalty-free, irrevocable (except as stated in this section)
+   patent license to make, have made, use, offer to sell, sell, import,
+   and otherwise transfer the Work, where such license applies only to
+   those patent claims licensable by such Contributor that are necessarily
+   infringed by their Contribution(s) alone or by combination of their
+   Contribution(s) with the Work to which such Contribution(s) was
+   submitted.
+
+4. Redistribution. You may reproduce and distribute copies of the
+   Work or Derivative Works thereof in any medium, with or without
+   modifications, and in Source or Object form, provided that You
+   meet the following conditions:
+
+   (a) You must give any other recipients of the Work or
+       Derivative Works a copy of this License (including the Commons
+       Clause License Condition); and
+
+   (b) You must cause any modified files to carry prominent notices
+       stating that You changed the files; and
+
+   (c) You must retain, in the Source form of any Derivative Works
+       that You distribute, all copyright, patent, trademark, and
+       attribution notices from the Source form of the Work,
+       excluding those notices that do not pertain to any part of
+       the Derivative Works; and
+
+   (d) If the Work includes a "NOTICE" text file as part of its
+       distribution, then any Derivative Works that You distribute must
+       include a readable copy of the attribution notices contained
+       within such NOTICE file.
+
+5. Submission of Contributions. Unless You explicitly state otherwise,
+   any Contribution intentionally submitted for inclusion in the Work
+   by You to the Licensor shall be under the terms and conditions of
+   this License, without any additional terms or conditions.
+
+6. Trademarks. This License does not grant permission to use the trade
+   names, trademarks, service marks, or product names of the Licensor,
+   except as required for reasonable and customary use in describing the
+   origin of the Work and reproducing the content of the NOTICE file.
+
+7. Disclaimer of Warranty. Unless required by applicable law or
+   agreed to in writing, Licensor provides the Work (and each
+   Contributor provides its Contributions) on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+   implied, including, without limitation, any warranties or conditions
+   of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+   PARTICULAR PURPOSE. You are solely responsible for determining the
+   appropriateness of using or redistributing the Work and assume any
+   risks associated with Your exercise of permissions under this License.
+
+8. Limitation of Liability. In no event and under no legal theory,
+   whether in tort (including negligence), contract, or otherwise,
+   unless required by applicable law (such as deliberate and grossly
+   negligent acts) or agreed to in writing, shall any Contributor be
+   liable to You for damages, including any direct, indirect, special,
+   incidental, or consequential damages of any character arising as a
+   result of this License or out of the use or inability to use the
+   Work (including but not limited to damages for loss of goodwill,
+   work stoppage, computer failure or malfunction, or any and all
+   other commercial damages or losses), even if such Contributor
+   has been advised of the possibility of such damages.
+
+9. Accepting Warranty or Additional Liability. While redistributing
+   the Work or Derivative Works thereof, You may choose to offer,
+   and charge a fee for, acceptance of support, warranty, indemnity,
+   or other liability obligations and/or rights consistent with this
+   License, subject strictly to the Commons Clause non-commercial
+   restriction above.
+
+END OF TERMS AND CONDITIONS

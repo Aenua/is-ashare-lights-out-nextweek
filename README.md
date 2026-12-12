@@ -220,7 +220,9 @@ node --check src\app\static\app.js
 .\.venv\Scripts\python.exe -m pytest -v
 ```
 
-### Disclaimer
+### License & Disclaimer
+
+- **License**: Released under **[Apache-2.0 with Commons Clause (Non-Commercial Condition)](LICENSE)**. Personal, academic, and internal non-commercial use (including Bring-Your-Own-Key local execution and source modification) is completely free; unauthorized commercial sale, paid packaging, or commercial SaaS / credit-hosting distribution is strictly prohibited without prior written consent from `Aenua`.
 
 > This software is intended solely for personal trading-logic archival, primary financial data analysis, and multi-agent research experimentation. It does not constitute investment advice or any guarantee of financial return. Securities markets entail inherent risk; all investment decisions are made independently at the user's own responsibility.
 
@@ -442,6 +444,8 @@ node --check src\app\static\app.js
 
 首次启动后点击右上角「⚙（模型和费用）」填写 API Key（保存时自动连通性校验）。默认统一 Gemini 架构仅需一枚 Gemini API Key 即可驱动全链路（`gemini-4-carbon` 负责两轮盲测辩论、中立争议审计、终审与周末复盘；`gemini-4-neon` 负责 Google 降噪外搜与周中 `T+1` 纪律快检），同时兼容 `DeepSeek`、`博查`、`Tavily`、`Serper` 及各类 OpenAI 兼容接口。
 
-### 免责声明
+### 开源许可与免责声明
+
+- **许可协议**：本项目采用 **[Apache-2.0 + Commons Clause 商业限制附加条款](LICENSE)** 授权。个人自用（含自备 API Key 本地运行）、学习研究与非营利修改分享完全免费；未经著作权人（`Aenua`）事先书面授权，严禁将本软件或其衍生作品用于商业售卖、付费安装包分发、商业算力充值托管或捆绑付费社群/课程变现。
 
 > 本项目仅作个人交易逻辑留档、官方一手数据分析与多智能体对抗研究之用，不构成任何证券投资建议或收益承诺。市场有风险，决策须审慎，投资者应独立判断并自担全部风险。
