@@ -3999,6 +3999,92 @@ function formatReadableProseHtml(rawText, evLookup = null) {
   return paragraphs.map((p) => `<p class="ed-prose-p">${renderInlineTokens(p)}</p>`).join("");
 }
 
+function renderInlineMarkdown(raw) {
+  let s = esc(raw);
+  s = s.replace(/`([^`\n]+)`/g, '<code class="ed-md-code">$1</code>');
+  s = s.replace(/\*\*([^*\n]+?)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/__([^_\n]+?)__/g, "<strong>$1</strong>");
+  s = s.replace(/(?<!\*)\*([^*\n]+?)\*(?!\*)/g, "<em>$1</em>");
+  return s;
+}
+
+function renderSimpleMarkdownHtml(rawText) {
+  const text = String(rawText || "").replace(/\r\n?/g, "\n").trim();
+  if (!text) return '<p class="ed-md-p">暂无复盘正文</p>';
+
+  const lines = text.split("\n");
+  const blocks = [];
+  let listType = null;
+  let listItems = [];
+  let paraLines = [];
+
+  const flushPara = () => {
+    if (!paraLines.length) return;
+    blocks.push(`<p class="ed-md-p">${paraLines.map((l) => renderInlineMarkdown(l)).join("<br />")}</p>`);
+    paraLines = [];
+  };
+  const flushList = () => {
+    if (!listItems.length) return;
+    const tag = listType === "ol" ? "ol" : "ul";
+    blocks.push(`<${tag} class="ed-md-list">${listItems.map((it) => `<li>${renderInlineMarkdown(it)}</li>`).join("")}</${tag}>`);
+    listItems = [];
+    listType = null;
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      flushPara();
+      flushList();
+      continue;
+    }
+    if (/^([-*_])\1{2,}$/.test(line)) {
+      flushPara();
+      flushList();
+      blocks.push('<hr class="ed-md-hr" />');
+      continue;
+    }
+    const hMatch = line.match(/^(#{1,4})\s+(.+)$/);
+    if (hMatch) {
+      flushPara();
+      flushList();
+      const lvl = hMatch[1].length;
+      const cls = lvl <= 2 ? "ed-md-h ed-md-h2" : "ed-md-h ed-md-h3";
+      blocks.push(`<h4 class="${cls}">${renderInlineMarkdown(hMatch[2].trim())}</h4>`);
+      continue;
+    }
+    const qMatch = line.match(/^>\s*(.+)$/);
+    if (qMatch) {
+      flushPara();
+      flushList();
+      blocks.push(`<blockquote class="ed-md-quote">${renderInlineMarkdown(qMatch[1].trim())}</blockquote>`);
+      continue;
+    }
+    const ulMatch = line.match(/^[-*•]\s+(.+)$/);
+    if (ulMatch) {
+      flushPara();
+      if (listType && listType !== "ul") flushList();
+      listType = "ul";
+      listItems.push(ulMatch[1].trim());
+      continue;
+    }
+    const olMatch = line.match(/^\d+[.)、]\s+(.+)$/);
+    if (olMatch) {
+      flushPara();
+      if (listType && listType !== "ol") flushList();
+      listType = "ol";
+      listItems.push(olMatch[1].trim());
+      continue;
+    }
+    flushList();
+    paraLines.push(line);
+  }
+  flushPara();
+  flushList();
+
+  return blocks.join("");
+}
+
 function splitRationaleIntoClaims(rawText) {
   const txt = stripDisclaimerNoise(rawText);
   if (!txt) return [];
@@ -5662,7 +5748,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
             <span class="ed-side-title">实盘归因复盘</span>
             <span class="ed-meta-stat">${esc(p.week_label || "")} · ${esc(p.lights_rating || "--")}</span>
           </div>
-          ${clampBlock(`<div class="prose-pre">${esc(rev.review_markdown || "暂无复盘正文")}</div>`, 8)}
+          ${clampBlock(`<div class="ed-md-body">${renderSimpleMarkdownHtml(rev.review_markdown)}</div>`, 12)}
         </div>
 
         ${
@@ -5675,7 +5761,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
                       (ls, idx) => `<div class="ed-ledger-row">
                         <span class="ed-ledger-id">经验${idx + 1}</span>
                         <span class="ed-ledger-cat">反思记忆</span>
-                        <div class="ed-ledger-txt">${esc(ls)}</div>
+                        <div class="ed-ledger-txt">${renderInlineMarkdown(ls)}</div>
                       </div>`
                     )
                     .join("")}
