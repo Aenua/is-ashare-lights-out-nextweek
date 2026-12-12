@@ -1162,8 +1162,6 @@ function renderStockScoreboard(sb) {
     memArea.style.display = "none";
     return;
   }
-  const activeCount = mems.filter((m) => m.active).length;
-  const metaTxt = activeCount === mems.length ? `${mems.length} 条` : `${activeCount}/${mems.length} 条生效`;
   const isOpen = Boolean(state.selectedSymbol && state.memoriesOpenForSymbol === state.selectedSymbol);
   const rowsHtml = mems
     .map((m) => {
@@ -1208,12 +1206,8 @@ function renderStockScoreboard(sb) {
   memArea.style.display = "block";
   memArea.innerHTML = `
     <details class="stock-memories-fold" id="stock-memories-fold" ${isOpen ? "open" : ""}>
-      <summary class="stock-memories-summary">
-        <span class="stock-memories-title">记忆</span>
-        <span class="stock-memories-meta">
-          <span>${esc(metaTxt)}</span>
-          <svg class="stock-memories-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
-        </span>
+      <summary class="stock-memories-summary" aria-label="展开查看记忆">
+        <svg class="stock-memories-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
       </summary>
       <div class="stock-memories-list">${rowsHtml}</div>
     </details>
