@@ -2585,7 +2585,8 @@ _MACRO_TELEGRAPH_KWS = (
     "纳斯达克", "纳指", "道指", "标普500", "费城半导体",
 )
 _NOISE_TELEGRAPH_KWS = (
-    "地震", "暴雨", "强降雨", "台风", "降雪", "天气", "气象", "车祸", "火灾", "溺水", "足球", "篮球", "演唱会",
+    "地震", "暴雨", "强降雨", "台风", "降雪", "暴雪", "雨雪", "冰冻", "高速公路路段",
+    "天气", "气象", "车祸", "火灾", "溺水", "足球", "篮球", "演唱会",
     "英国30年期", "英国10年期", "日本国债", "伊朗经济",
 )
 _OTHER_COMPANY_FLASH_RE = re.compile(r"^【?[^】\s：:]{2,14}(?:（\d{5,6}\.[A-Z]{2}）|\(\d{5,6}\.[A-Z]{2}\))?[：:]")
@@ -2598,6 +2599,7 @@ def _filter_telegraph_for_stock(
     max_items: int = 6,
 ) -> list[dict[str, Any]]:
     """Keep only macro/market-wide or stock/industry-relevant telegraph flashes; drop local/irrelevant noise."""
+    direct_name = (stock_name or "").strip()
     clean_kws = [
         k.strip().rstrip("ⅠⅡⅢ123")
         for k in ([stock_name] + stock_keywords)
@@ -2614,7 +2616,8 @@ def _filter_telegraph_for_stock(
         sig = re.sub(r"[\s\W_]+", "", text.lower())[:28]
         if sig in seen:
             continue
-        is_stock_rel = any(kw in text for kw in clean_kws)
+        is_direct_stock = bool(direct_name and direct_name in text)
+        is_stock_rel = is_direct_stock or any(kw in text for kw in clean_kws)
         # Drop single-company corporate flashes (e.g. "【中国船舶租赁：拟购买船舶...9918万美元】") unrelated to this stock
         if not is_stock_rel and (
             ".HK）" in text
@@ -2625,7 +2628,8 @@ def _filter_telegraph_for_stock(
         is_macro = any(kw in text for kw in _MACRO_TELEGRAPH_KWS) or (
             "财政部" in text and "美国财政部" not in text
         )
-        is_noise = any(kw in text for kw in _NOISE_TELEGRAPH_KWS) and not is_stock_rel
+        # Weather/traffic/sports noise should not slip through merely because a ministry name (e.g. "交通运输部") hit a generic board tag
+        is_noise = any(kw in text for kw in _NOISE_TELEGRAPH_KWS) and not is_direct_stock
         if is_noise or (not is_stock_rel and not is_macro):
             continue
         seen.add(sig)
@@ -2847,10 +2851,12 @@ async def build_stock_evidence_packet(
         )
     if profile_res.get("status") == "ok":
         d = profile_res["data"]
+        reg_val = str(d.get("region") or "").strip()
+        reg_suffix = f"（{reg_val}）" if reg_val and reg_val not in {"--", "-", "None"} else ""
         _add_ev(
             "F",
             "基本面概况",
-            f"所属行业 {d.get('industry')}（{d.get('region')}），ROE={d.get('roe_pct')}%，"
+            f"所属行业 {d.get('industry')}{reg_suffix}，ROE={d.get('roe_pct')}%，"
             f"毛利率={d.get('gross_margin_pct')}%，净利率={d.get('net_margin_pct')}%，"
             f"营收同比={d.get('revenue_yoy_pct')}%，净利润同比={d.get('net_profit_yoy_pct')}%。",
             "em_stock_info",
@@ -3340,12 +3346,32 @@ async def build_stock_evidence_packet(
         if m_parts:
             _add_ev("M", "宏观利率与PMI景气", "；".join(m_parts) + "。", "em_macro_rates_pmi", mr.get("rates_date", ""))
 
-    # Announcements, News & Relevance-Filtered Telegraph
+    # Announcements, News (cross-deduplicated against announcement mirror reposts) & Relevance-Filtered Telegraph
+    def _ann_event_core(raw_title: str) -> str:
+        t = str(raw_title or "").strip()
+        for tok in filter(None, [resolved_name, norm.code]):
+            t = t.replace(tok, "")
+        t = re.sub(r"(?:股份有限公司|有限公司|股份|关于|完成|的公告|公告)$", "", t)
+        t = re.sub(r"(?:股份有限公司|有限公司|关于|的公告|公告)", "", t)
+        return re.sub(r"[\s\W_]+", "", t.lower())
+
+    ann_cores: list[str] = []
     for ann in (ann_res.get("items") or [])[:8]:
         flag = "【风险关注】" if ann.get("is_risk_flag") else ""
         _add_ev("A", "公司公告", f"{flag}[{ann['category']}] {ann['title']}", "em_announcements", ann["date"])
-    for news in (news_res.get("items") or [])[:8]:
+        ac = _ann_event_core(ann.get("title") or "")
+        if len(ac) >= 6:
+            ann_cores.append(ac)
+
+    added_news = 0
+    for news in news_res.get("items") or []:
+        if added_news >= 8:
+            break
+        nc = _ann_event_core(news.get("title") or "")
+        if len(nc) >= 6 and any(nc == ac or (len(nc) >= 8 and (nc in ac or ac in nc)) for ac in ann_cores):
+            continue
         _add_ev("N", "个股资讯", f"{news['title']} — {news['snippet']}", news["source"], news["date"])
+        added_news += 1
     stock_rel_kws = [
         str((profile_res.get("data") or {}).get("industry") or ""),
         str((org_res.get("consensus") or {}).get("industry_board") or ""),

@@ -1264,10 +1264,15 @@ def test_gemini_search_provider_wiring_and_anti_spam_routing() -> None:
 
     prov = _collect_provenance_sources(
         merged_r1,
-        extra_grounding_sources=[{"title": "sseinfo.com", "url": "https://vertexaisearch.cloud.google.com/grounding/1"}],
+        extra_grounding_sources=[
+            {"title": "sseinfo.com", "url": "https://vertexaisearch.cloud.google.com/grounding/1"},
+            {"title": "youtube.com", "url": "https://vertexaisearch.cloud.google.com/grounding/yt"},
+            {"title": "UKMTO Official Maritime Advisory #12", "url": "https://vertexaisearch.cloud.google.com/grounding/ukmto"},
+        ],
     )
-    assert any("Google溯源" in x["title"] and x["url"].startswith("https://") for x in prov)
-    assert any("[权威一手]" in x["title"] for x in prov)
+    assert any("[权威一手]" in x["title"] and x["url"] == "https://vertexaisearch.cloud.google.com/grounding/1" for x in prov)
+    assert any("UKMTO Official Maritime Advisory" in x["title"] for x in prov)
+    assert not any("youtube.com" in x["title"] for x in prov)
 
 
 def test_pseudo_concept_filter_and_multi_stock_table_news_drop() -> None:
@@ -2458,3 +2463,120 @@ def test_scientific_memory_loop_checklist_isolation_falsification_and_ttl_decay(
     m3_after = next(m for m in sb_after["memories"] if m["id"] == m3_id)
     assert m3_after["active"] == 1
     assert m3_after["expires_at"] > "2027-01-15"
+
+
+def test_w51_audit_regressions_r2_macro_keep_tiering_and_dedupe() -> None:
+    from src.data.market_intel import _filter_telegraph_for_stock
+    from src.debate.engine import (
+        TokenTracker,
+        _classify_web_source_tier,
+        _collect_provenance_sources,
+        _dedupe_web_items,
+        _run_round2_dispute_research,
+    )
+    from src.llm.clients import GeminiSearchClient, LLMResponse
+
+    # 1. Source authority tiering: ministries, gov procurement, official reports -> Tier 0; industry data -> Tier 1; UGC -> Tier 2
+    assert _classify_web_source_tier("", site="水利部")[1] == "权威一手"
+    assert _classify_web_source_tier("", site="中国政府采购网/天眼查")[1] == "权威一手"
+    assert _classify_web_source_tier("", site="珠海市工业和信息化局")[1] == "权威一手"
+    assert _classify_web_source_tier("", site="高德红外2026年三季报")[1] == "权威一手"
+    assert _classify_web_source_tier("", site="招商南油官网")[1] == "权威一手"
+    assert _classify_web_source_tier("", site="UKMTO / JMIC")[1] == "权威一手"
+    assert _classify_web_source_tier("", site="Scorpio Tankers公告 / Signal Ocean")[1] == "主流财经"
+    assert _classify_web_source_tier("", site="百川盈孚")[1] == "主流财经"
+    assert _classify_web_source_tier("", site="搜狐网（低空新途）")[1] == "一般网媒/需甄别软文"
+
+    # 2. Near-duplicate 4-gram dedupe drops same-day multi-angle e-Interactive MAZU duplicate ([G1] vs [G4] on 688522)
+    dup_items = [
+        {
+            "title": "上证e互动澄清：未供货妈祖系统且车载雷达未投产",
+            "date": "2026-11-13",
+            "site": "上证e互动/格隆汇",
+            "snippet": "2026年11月13日，纳睿雷达在上证e互动集中澄清：一是公司暂未向中国气象局“妈祖（MAZU）”系统提供产品及推广服务，海外拓展成效尚无法预估；二是77GHz车载雷达尚未投产。",
+            "url": "",
+        },
+        {
+            "title": "澄清暂未供货气象局妈祖系统且海外无生效订单",
+            "date": "2026-11-13",
+            "site": "上证e互动",
+            "snippet": "2026年11月13日，纳睿雷达在上证e互动明确回应称，公司暂未向中国气象局“妈祖（MAZU）”全民早期预警系统提供产品及推广服务，海外尚未签署生效合同订单。",
+            "url": "",
+        },
+    ]
+    deduped = _dedupe_web_items(
+        dup_items,
+        seen_urls=set(),
+        seen_titles=set(),
+        stock_name="纳睿雷达",
+        code="688522",
+    )
+    assert len(deduped) == 1
+
+    # 3. Round-2 dispute follow-up keeps international maritime/macro verifications (e.g. UKMTO Hormuz) & bills search calls accurately
+    gs = GeminiSearchClient(api_key="test-key", model="gemini-4-neon")
+
+    async def _fake_r2_gen(system_prompt: str, user_prompt: str, **kwargs):
+        prose_and_json = (
+            "- UKMTO 12月13日通报：暂未收到霍尔木兹海峡5艘油轮同时触雷的独立证实（来源：UKMTO）。\n"
+            "```json\n"
+            '{"items": [{"title": "UKMTO暂未证实霍尔木兹5艘油轮触雷传闻", "date": "2026-12-13", "site": "UKMTO", '
+            '"snippet": "截至12月13日晚，英国海事贸易行动办公室(UKMTO)未发布5艘油轮触水雷起火的独立核实通报。", "url": ""}]}\n'
+            "```"
+        )
+        # Simulate real prompt_tokens > 0 even if groundingMetadata were empty on one call
+        return LLMResponse(
+            text=prose_and_json,
+            provider="gemini",
+            model="gemini-4-neon",
+            prompt_tokens=930,
+            completion_tokens=1200,
+            total_tokens=2130,
+            web_search_requests=0,
+            grounding_sources=[
+                {"title": "ukmto.org", "url": "https://vertexaisearch.cloud.google.com/grounding/ukmto1"},
+                {"title": "kurdistan24.net", "url": "https://vertexaisearch.cloud.google.com/grounding/k24"},
+                {"title": "youtube.com", "url": "https://vertexaisearch.cloud.google.com/grounding/yt"},
+            ],
+        )
+
+    gs.client.generate = _fake_r2_gen  # type: ignore[method-assign]
+    tr = TokenTracker()
+    fw, r2_calls, _ = asyncio.run(
+        _run_round2_dispute_research(
+            gs,
+            "招商南油",
+            "601975",
+            {"followup_queries": ["2026年12月12日至13日霍尔木兹海峡油轮触雷起火UKMTO或JMIC核实进展"]},
+            set(),
+            set(),
+            industry="航运港口",
+            tracker=tr,
+        )
+    )
+    assert r2_calls == 1
+    assert len(fw) == 1
+    assert fw[0]["source_tier"] == "权威一手"
+    assert fw[0]["url"] == "https://vertexaisearch.cloud.google.com/grounding/ukmto1"
+
+    prov_r2 = _collect_provenance_sources(fw, extra_grounding_sources=gs.last_r2_grounding_sources, include_dim_label=True)
+    assert len(prov_r2) == 1
+    assert "kurdistan24.net" not in prov_r2[0]["title"]
+
+    # 4. Telegraph weather/highway snowstorm noise dropped even when ministry name ("交通运输部") hits board keyword ("交通运输")
+    snow_tels = [
+        {
+            "time": "2026-12-13 21:58",
+            "title": "黄淮江汉江淮等地有低温雨雪冰冻 多条高速公路路段受影响",
+            "content": "中国气象局与交通运输部联合发布全国主要公路气象预报，陕西、四川等地部分地区有大到暴雪。",
+        },
+        {
+            "time": "2026-12-13 23:40",
+            "title": "A股后市怎么走？六大机构最新研判",
+            "content": "本周A股市场整体呈区间震荡走势。",
+        },
+    ]
+    kept_tels = _filter_telegraph_for_stock(snow_tels, stock_name="招商南油", stock_keywords=["交通运输", "航运港口"])
+    assert len(kept_tels) == 1
+    assert "A股后市" in kept_tels[0]["title"]
+

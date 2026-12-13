@@ -653,6 +653,15 @@ _SITE_DOMAIN_HINTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("同花顺",), ("10jqka.com.cn",)),
     (("雪球",), ("xueqiu.com",)),
     (("经济参考报",), ("jjckb.cn",)),
+    (("水利部",), ("mwr.gov.cn",)),
+    (("工信部", "工业和信息化"), ("miit.gov.cn", "gdii.gd.gov.cn", "zhuhai.gov.cn")),
+    (("商务部",), ("mofcom.gov.cn",)),
+    (("中国政府采购网", "政府采购"), ("ccgp.gov.cn",)),
+    (("天眼查",), ("tianyancha.com",)),
+    (("格隆汇",), ("gelonghui.com",)),
+    (("国际船舶网",), ("eworldship.com",)),
+    (("百川盈孚",), ("baiinfo.com",)),
+    (("ukmto",), ("ukmto.org",)),
     (("路透", "reuters"), ("reuters.com",)),
     (("彭博", "bloomberg"), ("bloomberg.com",)),
 )
@@ -668,10 +677,13 @@ _GEMINI_SEARCH_SYSTEM = (
     "1. 先自主判断当下真正决定该股定价的 1~2 个核心博弈变量（不同行业差异极大：如军工看资产注入/航展/交付，航运看运价/红海，半导体看海外算力/管制，消费看批价/库存），据此自由设计多轮搜索关键词并顺藤摸瓜深挖；\n"
     "2. 时间窗以近 14~30 天最新进展为优先，但若存在仍在持续发酵的重大中期变量（如近 90 天内的并购重组/资产注入/大客户认证/产能落地/行业周期拐点），允许破格收录并清晰标明日期；\n"
     "3. 鼓励跨界联想与海外交叉验证（如控股集团/子公司动向、上证e互动/深交所互动易回复、海外竞品财报、国际大宗/运价与外媒权威报道）。\n"
-    "严格只输出一个合法 JSON 对象（不要在 JSON 外写多余文字）：\n"
+    "【输出格式要求（保留 Google Search 原文溯源）】：\n"
+    "先用 2~4 行极简自然语言逐条简述检索核实到的核心事实与来源媒体（以便系统挂载 Google Search 原文溯源链接），随后换行在 ```json 代码块中输出合法 JSON 对象：\n"
+    "```json\n"
     '{"items": [{"title": "简明事实标题(25字内)", "date": "YYYY-MM-DD", "site": "来源媒体或官方平台名", '
     '"snippet": "150字内纯硬事实摘要(含具体日期/主体/核心数字与因果背景)", "url": "若确知真实原文URL则填否则留空字符串", '
-    '"bucket": "bull|bear|shared"}]}'
+    '"bucket": "bull|bear|shared"}]}\n'
+    "```"
 )
 
 
@@ -812,8 +824,11 @@ class GeminiSearchClient:
                 json_mode=False,
                 timeout=timeout,
             )
+            parsed = self._parse_items(resp, default_bucket="shared", limit=count)
+            if parsed and resp.web_search_requests == 0:
+                resp.web_search_requests = 1
             self.collected_responses.append(resp)
-            return self._parse_items(resp, default_bucket="shared", limit=count)
+            return parsed
         except Exception as exc:
             logger.warning("Gemini search failed for %r: %s", query, _format_exc(exc))
             return []
@@ -903,6 +918,8 @@ class GeminiSearchClient:
                     seen_gs.add(u)
                     grounding_sources.append(gs)
             parsed_items = self._parse_items(res, default_bucket=def_bucket, limit=lim)
+            if parsed_items and res.web_search_requests == 0:
+                res.web_search_requests = 1
             for it in parsed_items:
                 it["dim_label"] = dim_label
                 if def_bucket == "bear":
@@ -983,6 +1000,8 @@ class GeminiSearchClient:
                     seen_gs.add(u)
                     grounding_sources.append(gs)
             items = self._parse_items(res, default_bucket="shared", limit=3)
+            if items and res.web_search_requests == 0:
+                res.web_search_requests = 1
             for it in items:
                 it["dim_label"] = lbl
             all_items.extend(items)

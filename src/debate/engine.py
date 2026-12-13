@@ -39,6 +39,7 @@ from src.llm.clients import (
     GeminiClient,
     GeminiSearchClient,
     LLMResponse,
+    _match_grounding_url,
     build_clients_from_settings,
     extract_json_object,
 )
@@ -536,28 +537,60 @@ def _classify_web_source_tier(url: str, site: str = "") -> tuple[int, str]:
     if host and any(host == d or host.endswith("." + d) for d in _MAINSTREAM_FIN_DOMAINS):
         return 1, "主流财经"
     site_l = (site or "").strip().lower()
+    is_ugc_portal = any(
+        k in site_l
+        for k in ("股吧", "财富号", "雪球", "自媒体", "百家号", "网易号", "搜狐号", "知乎", "微博", "抖音")
+    )
     if any(
         k in site_l
         for k in (
             "巨潮", "上交所", "上海证券交易所", "深交所", "深圳证券交易所", "北交所", "北京证券交易所",
             "证监会", "互动易", "上证e互动", "e互动",
             "海关总署", "发改委", "工信部", "商务部", "财政部", "统计局", "央行", "中国人民银行", "国资委",
-            "ustr", "美国贸易代表", "sec", "imo", "国际海事组织", "baltic exchange", "波罗的海交易所",
-            "opec", "eia", "美联储",
+            "水利部", "科技部", "交通运输部", "自然资源部", "生态环境部", "国防部", "住建部", "农业农村部",
+            "应急管理部", "国家能源局", "国家医保局", "药监局", "外管局", "金融监管总局",
+            "工信局", "工业和信息化", "发改局", "科技创新局", "海事局", "气象局",
+            "中国政府采购网", "政府采购", "公共资源交易", "全国公共资源",
+            "ustr", "美国贸易代表", "sec", "imo", "国际海事组织", "ukmto", "jmic",
+            "baltic exchange", "波罗的海交易所", "opec", "eia", "iea", "imf", "美联储",
         )
     ):
+        return 0, "权威一手"
+    if not is_ugc_portal and any(
+        k in site_l
+        for k in ("三季报", "半年报", "中报", "一季报", "年报", "季报", "招股书", "官网")
+    ):
+        return 0, "权威一手"
+    if not is_ugc_portal and "公告" in site_l:
+        if any(p in site_l for p in ("新浪", "搜狐", "网易", "腾讯", "东方财富", "signal ocean", "天眼查")):
+            return 1, "主流财经"
         return 0, "权威一手"
     if any(
         k in site_l
         for k in (
             "财联社", "证券时报", "中国证券报", "上海证券报", "证券日报", "第一财经", "财新",
             "每日经济新闻", "21世纪经济报道", "21财经", "南方财经", "界面新闻", "澎湃",
-            "人民日报", "新华社", "央视", "经济日报", "联合早报", "南华早报",
+            "人民日报", "新华社", "新华网", "央视", "经济日报", "经济参考报", "联合早报", "南华早报",
             "路透", "reuters", "彭博", "bloomberg", "wsj", "financial times", "gibson", "clarksons", "克拉克森",
+            "signal ocean", "s&p global", "bimco", "百川盈孚", "上海有色", "smm", "我的钢铁", "mysteel",
         )
     ):
         return 1, "主流财经"
     return 2, "一般网媒/需甄别软文"
+
+
+_BARE_DOMAIN_TITLE_RE = re.compile(r"^[a-z0-9-]+(?:\.[a-z0-9-]+)+$", re.IGNORECASE)
+
+
+def _web_fact_ngrams(text: str, stock_name: str = "", code: str = "", n: int = 3) -> set[str]:
+    s = str(text or "").strip()
+    for tok in filter(None, [(stock_name or "").strip(), (code or "").strip()]):
+        s = s.replace(tok, "")
+    s = re.sub(r"(?:上证e互动|深交所互动易|互动易|在互动平台表示|发布公告称|公告称|明确回应称|回复投资者称|集中澄清)", "", s)
+    norm = re.sub(r"[\s\W_]+", "", s.lower())[:140]
+    if len(norm) < n:
+        return {norm} if norm else set()
+    return {norm[i : i + n] for i in range(len(norm) - n + 1)}
 
 
 def _dedupe_web_items(
@@ -570,16 +603,19 @@ def _dedupe_web_items(
     industry: str = "",
     allow_industry: bool = False,
     seen_snippets: set[str] | None = None,
+    seen_grams: list[tuple[str, set[str]]] | None = None,
 ) -> list[dict[str, str]]:
     ranked_out: list[tuple[int, dict[str, str]]] = []
     check_rel = bool(stock_name or code)
     snip_set = seen_snippets if seen_snippets is not None else set()
+    gram_list = seen_grams if seen_grams is not None else []
     for raw in items or []:
         if not isinstance(raw, dict):
             continue
         title = str(raw.get("title") or "").strip()
         snippet = str(raw.get("snippet") or "").strip()
         url = str(raw.get("url") or "").strip()
+        item_date = str(raw.get("date") or "").strip()[:10]
         if not title and not url:
             continue
         if _is_web_robo_spam(title, snippet, stock_name=stock_name):
@@ -598,6 +634,21 @@ def _dedupe_web_items(
             or (len(s_key) >= 18 and s_key in snip_set)
         ):
             continue
+        combined_grams = _web_fact_ngrams(f"{title} {snippet}", stock_name=stock_name, code=code, n=3)
+        is_near_dup = False
+        if len(combined_grams) >= 10:
+            for prev_date, prev_g in gram_list:
+                inter = len(combined_grams & prev_g)
+                union = len(combined_grams | prev_g)
+                smaller = min(len(combined_grams), len(prev_g))
+                same_day = bool(item_date and prev_date and item_date == prev_date)
+                jaccard_ok = union > 0 and (inter / union) >= (0.24 if same_day else 0.45)
+                subset_ok = same_day and smaller > 0 and (inter / smaller) >= 0.36
+                if jaccard_ok or subset_ok:
+                    is_near_dup = True
+                    break
+        if is_near_dup:
+            continue
         if url:
             seen_urls.add(url)
         if t_key:
@@ -606,6 +657,8 @@ def _dedupe_web_items(
             seen_titles.add(ev_key)
         if len(s_key) >= 18:
             snip_set.add(s_key)
+        if len(combined_grams) >= 10:
+            gram_list.append((item_date, combined_grams))
         tier_rank, tier_label = _classify_web_source_tier(url, site=str(raw.get("site") or ""))
         entry = dict(raw)
         entry["source_tier"] = tier_label
@@ -672,12 +725,18 @@ def _collect_provenance_sources(
     extra_grounding_sources: list[dict[str, str]] | None = None,
     include_dim_label: bool = False,
 ) -> list[dict[str, str]]:
-    """Build clean source citations combining structured web items with verified Gemini grounding redirect URLs."""
+    """Build clean source citations, backfilling missing item URLs from grounding chunks while suppressing bare-domain noise cards."""
     out: list[dict[str, str]] = []
     seen_urls: set[str] = set()
     seen_titles: set[str] = set()
+    gs_pool = list(extra_grounding_sources or [])
     for x in web_items or []:
         u = str(x.get("url") or "").strip()
+        if not u and gs_pool:
+            matched_u = _match_grounding_url(str(x.get("site") or ""), gs_pool)
+            if matched_u:
+                u = matched_u
+                x["url"] = matched_u
         raw_t = str(x.get("title") or u).strip()
         if not raw_t:
             continue
@@ -693,15 +752,27 @@ def _collect_provenance_sources(
         if include_dim_label:
             rec["dim_label"] = str(x.get("dim_label") or "争议核查")
         out.append(rec)
-    for gs in extra_grounding_sources or []:
+    has_structured = len(out) > 0
+    seen_bare_domains: set[str] = set()
+    for gs in gs_pool:
         u = str(gs.get("url") or "").strip()
         t = str(gs.get("title") or u).strip()
-        if u and u not in seen_urls:
-            seen_urls.add(u)
-            rec = {"title": f"[Google溯源] {t}", "url": u}
-            if include_dim_label:
-                rec["dim_label"] = "溯源原文"
-            out.append(rec)
+        if not u or u in seen_urls:
+            continue
+        is_bare_domain = bool(_BARE_DOMAIN_TITLE_RE.match(t)) or t == u
+        # Suppress uninformative bare-domain grounding cards (e.g. youtube.com, sohu.com) when structured items already exist
+        if has_structured and is_bare_domain:
+            continue
+        if is_bare_domain:
+            dom_k = t.lower()
+            if dom_k in seen_bare_domains:
+                continue
+            seen_bare_domains.add(dom_k)
+        seen_urls.add(u)
+        rec = {"title": f"[Google溯源] {t}", "url": u}
+        if include_dim_label:
+            rec["dim_label"] = "溯源原文"
+        out.append(rec)
     return out
 
 
@@ -723,6 +794,7 @@ async def _run_round1_web_research(
     seen_urls: set[str] = set()
     seen_titles: set[str] = set()
     seen_snippets: set[str] = set()
+    seen_grams: list[tuple[str, set[str]]] = []
     for ann_t in existing_ann_titles or []:
         ev_k = _canonical_event_key(ann_t, stock_name=stock_name, code=code)
         if len(ev_k) >= 8:
@@ -756,6 +828,7 @@ async def _run_round1_web_research(
                 industry=ind_str,
                 allow_industry=allow_ind,
                 seen_snippets=seen_snippets,
+                seen_grams=seen_grams,
             )
             if not cleaned_one and allow_ind:
                 # Industry macro/policy items may discuss the sector chain (e.g., C919/航展) without repeating the exact board label
@@ -767,6 +840,7 @@ async def _run_round1_web_research(
                     stock_name="",
                     code="",
                     seen_snippets=seen_snippets,
+                    seen_grams=seen_grams,
                 )
             for c_it in cleaned_one:
                 bucket = str(c_it.get("bucket") or "shared").lower()
@@ -941,15 +1015,34 @@ async def _run_round2_dispute_research(
         if tracker is not None:
             for resp in g_res.get("responses") or []:
                 tracker.add("gemini_search_r2", resp)
-        cleaned = _dedupe_web_items(
-            g_res.get("items") or [],
-            seen_urls,
-            seen_titles,
-            stock_name=stock_name,
-            code=code,
-            industry=ind_str,
-            allow_industry=True,
-        )
+        r2_snips: set[str] = set()
+        r2_grams: list[tuple[str, set[str]]] = []
+        cleaned: list[dict[str, str]] = []
+        for it in g_res.get("items") or []:
+            cleaned_one = _dedupe_web_items(
+                [it],
+                seen_urls,
+                seen_titles,
+                stock_name=stock_name,
+                code=code,
+                industry=ind_str,
+                allow_industry=True,
+                seen_snippets=r2_snips,
+                seen_grams=r2_grams,
+            )
+            if not cleaned_one:
+                # Judge R1 targeted follow-ups frequently verify macro/maritime/commodity/sector events
+                # (e.g., UKMTO Strait of Hormuz advisories or TC7 freight indices) that omit the A-share stock/board name
+                cleaned_one = _dedupe_web_items(
+                    [it],
+                    seen_urls,
+                    seen_titles,
+                    stock_name="",
+                    code="",
+                    seen_snippets=r2_snips,
+                    seen_grams=r2_grams,
+                )
+            cleaned.extend(cleaned_one)
         return cleaned[:8], int(g_res.get("calls") or 0), list(g_res.get("logs") or [])
 
     raw_lists = await asyncio.gather(
