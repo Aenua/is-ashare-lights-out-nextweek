@@ -29,8 +29,7 @@ from src.llm.clients import (
 
 CN_TZ = timezone(timedelta(hours=8))
 
-WEEKLY_REVIEW_SCHEMA_BLOCK = """严格只输出一个合法 JSON 对象（不要在 JSON 外写多余解释）：
-{
+_WEEKLY_REVIEW_JSON_BODY = """{
   "bull_score": 0到100整数,
   "bear_score": 0到100整数,
   "judge_score": 0到100整数,
@@ -62,6 +61,15 @@ WEEKLY_REVIEW_SCHEMA_BLOCK = """严格只输出一个合法 JSON 对象（不要
     }
   ]
 }"""
+
+WEEKLY_REVIEW_SCHEMA_BLOCK = f"严格只输出一个合法 JSON 对象（不要在 JSON 外写多余解释）：\n{_WEEKLY_REVIEW_JSON_BODY}"
+
+WEEKLY_REVIEW_GROUNDED_SCHEMA_BLOCK = (
+    "输出格式要求（保留 Google Search 原文溯源链接）：\n"
+    "若本次发起了 Google Search 联网查证，请先用 1~3 行极简自然语言简述检索核实到的核心事实与来源媒体（以便系统挂载原文溯源链接），"
+    "随后换行在 ```json 代码块中输出以下合法 JSON 对象（未发起联网时可直接输出 JSON 代码块）：\n"
+    f"```json\n{_WEEKLY_REVIEW_JSON_BODY}\n```"
+)
 
 WEEKLY_REVIEW_SYSTEM = f"""你是【A股量化投研复盘教练】。
 本自然周交易已经结束，你将拿到完整的**开卷实盘档案**：
@@ -104,6 +112,14 @@ def _normalize_fact_core(text: str, stock_name: str = "", code: str = "") -> str
     return re.sub(r"[\s\W_]+", "", s.lower())
 
 
+def _extract_numeric_tokens(text: str, code: str = "") -> frozenset[str]:
+    """Extract normalized Arabic numbers (excluding the stock code) so distinct numerical disclosures never collide."""
+    cleaned = re.sub(r"(?<=\d)[,，](?=\d)", "", str(text or ""))
+    if code:
+        cleaned = cleaned.replace(code.strip(), " ")
+    return frozenset(re.findall(r"\d+(?:\.\d+)?", cleaned))
+
+
 def _char_ngrams(norm_text: str, n: int = 4) -> set[str]:
     if len(norm_text) < n:
         return {norm_text} if norm_text else set()
@@ -114,45 +130,56 @@ def _is_near_duplicate_fact(
     title: str,
     snippet: str,
     seen_title_cores: set[str],
-    seen_snip_grams: list[set[str]],
+    seen_snip_grams: list[Any],
     stock_name: str = "",
     code: str = "",
 ) -> bool:
-    """Check title-core equality or >=0.45 4-gram overlap on snippet so multi-media reposts don't flood facts."""
+    """Collapse identical multi-media reposts without dropping templated disclosures that carry different numbers."""
     t_core = _normalize_fact_core(title, stock_name=stock_name, code=code)[:28]
     if not t_core:
         return True
     if t_core in seen_title_cores:
         return True
-    for ex_t in seen_title_cores:
-        if len(t_core) >= 10 and len(ex_t) >= 10 and (t_core in ex_t or ex_t in t_core):
-            return True
 
+    s_nums = _extract_numeric_tokens(f"{title} {snippet}", code=code)
     s_core = _normalize_fact_core(snippet, stock_name=stock_name, code=code)[:110]
     s_grams = _char_ngrams(s_core, 4) if len(s_core) >= 14 else set()
     if len(s_grams) >= 6:
-        for prev_g in seen_snip_grams:
+        for prev_entry in seen_snip_grams:
+            if isinstance(prev_entry, tuple):
+                prev_g, prev_nums = prev_entry
+            else:
+                prev_g, prev_nums = prev_entry, frozenset()
+            # Deterministic numerical guard: different numbers (e.g. Nov 30 142,300 holders vs Dec 10 128,500 holders) are NEVER duplicates!
+            if s_nums and prev_nums and s_nums != prev_nums:
+                continue
             inter = len(s_grams & prev_g)
             union = len(s_grams | prev_g)
-            if union > 0 and (inter / union) >= 0.45:
+            if union > 0 and (inter / union) >= 0.50:
                 return True
 
     seen_title_cores.add(t_core)
     if len(s_grams) >= 6:
-        seen_snip_grams.append(s_grams)
+        seen_snip_grams.append((s_grams, s_nums))
     return False
 
 
-def build_weekly_review_system_prompt(prompt_overrides: dict[str, str] | None = None) -> str:
+def build_weekly_review_system_prompt(
+    prompt_overrides: dict[str, str] | None = None,
+    use_google_search: bool = False,
+) -> str:
     from src.prompts_registry import get_custom_instruction
 
+    schema_blk = WEEKLY_REVIEW_GROUNDED_SCHEMA_BLOCK if use_google_search else WEEKLY_REVIEW_SCHEMA_BLOCK
     custom = get_custom_instruction("weekly_review", prompt_overrides)
     if not custom:
+        if use_google_search:
+            return WEEKLY_REVIEW_SYSTEM.replace(WEEKLY_REVIEW_SCHEMA_BLOCK, schema_blk)
         return WEEKLY_REVIEW_SYSTEM
     return f"""【角色：A股量化投研复盘教练】
 {custom}
 
-{WEEKLY_REVIEW_SCHEMA_BLOCK}"""
+{schema_blk}"""
 
 
 def resolve_benchmark_for_symbol(symbol: str) -> tuple[str, str]:
@@ -1220,7 +1247,9 @@ async def run_weekly_review(
         ensure_ascii=False,
     )
 
-    rev_sys_prompt = build_weekly_review_system_prompt(prompt_overrides)
+    rev_sys_prompt = build_weekly_review_system_prompt(
+        prompt_overrides, use_google_search=use_main_google_search
+    )
     resp = await gemini_client.generate(
         system_prompt=rev_sys_prompt,
         user_prompt=review_prompt,
@@ -1249,12 +1278,16 @@ async def run_weekly_review(
         for f in intraweek_facts
         if isinstance(f, dict) and f.get("title")
     } - {""}
-    seen_wv_snip_grams: list[set[str]] = [
-        _char_ngrams(_normalize_fact_core(str(f.get("snippet") or ""), stock_name=name, code=code)[:110], 4)
+    seen_wv_snip_grams: list[Any] = [
+        (
+            _char_ngrams(_normalize_fact_core(str(f.get("snippet") or ""), stock_name=name, code=code)[:110], 4),
+            _extract_numeric_tokens(f"{f.get('title') or ''} {f.get('snippet') or ''}", code=code),
+        )
         for f in intraweek_facts
         if isinstance(f, dict) and f.get("kind") != "公司公告" and len(str(f.get("snippet") or "")) >= 14
     ]
     used_gs_urls = {str(f.get("url") or "").strip() for f in intraweek_facts if isinstance(f, dict) and f.get("url")}
+    assigned_wv_gs_urls: set[str] = set(used_gs_urls)
 
     def _wv_date_in_window(dt_str: str) -> bool:
         m_dt = re.search(r"(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})", str(dt_str or ""))
@@ -1284,7 +1317,7 @@ async def run_weekly_review(
         w_dom = str(wv.get("domain") or "").strip()
         w_url = str(wv.get("url") or "").strip()
         if not w_url or not w_url.startswith(("http://", "https://")):
-            w_url = _match_grounding_url(w_site, resp_gs, domain=w_dom)
+            w_url = _match_grounding_url(w_site, resp_gs, domain=w_dom, prefer_unused=assigned_wv_gs_urls)
         if w_url:
             used_gs_urls.add(w_url)
         intraweek_facts.append(

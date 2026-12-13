@@ -152,6 +152,21 @@ def build_unstructured_texts_block(
     return "\n".join(lines)
 
 
+def _format_web_source_tail(item: dict[str, Any]) -> str:
+    """Render clear `(来源:..., 域名:..., URL:...)` provenance so reasoning LLMs see the true domain behind opaque grounding redirects."""
+    site = str(item.get("site") or "").strip()
+    dom = str(item.get("domain") or "").strip()
+    url = str(item.get("url") or "").strip()
+    parts: list[str] = []
+    if site:
+        parts.append(f"来源:{site}")
+    if dom and dom.lower() != site.lower():
+        parts.append(f"域名:{dom}")
+    if url:
+        parts.append(f"URL:{url}")
+    return f" ({', '.join(parts)})" if parts else ""
+
+
 def build_shared_dossier_prefix(
     packet: dict[str, Any],
     fact_sheet: dict[str, Any],
@@ -190,9 +205,7 @@ def build_shared_dossier_prefix(
         for idx, item in enumerate(r1_web_items, start=1):
             tier = f"[{item['source_tier']}] " if item.get("source_tier") else ""
             dim = f"[{item['dim_label']}] " if item.get("dim_label") else ""
-            site = item.get("site") or ""
-            url = item.get("url") or ""
-            src_tail = f" (来源:{site}" + (f", URL:{url}" if url else "") + ")" if (site or url) else ""
+            src_tail = _format_web_source_tail(item)
             w_lines.append(
                 f"[G{idx}] {tier}{dim}({item.get('date', '')}) {item.get('title', '')} — {item.get('snippet', '')}{src_tail}"
             )
@@ -537,8 +550,8 @@ def build_dispute_fact_check_prompts(
     )
     cit_txt = f"\n\n{(citation_audit or {}).get('prompt_block', '')}" if (citation_audit or {}).get("prompt_block") else ""
     if followup_web_items:
-        followup_txt = "\n\n【第2轮定向检索到的相关资料（附原始出处与溯源URL，请结合信源机构客观裁量公信力）】\n" + "\n".join(
-            f"- [追证{i}] {('[' + x['source_tier'] + '] ') if x.get('source_tier') else ''}({x.get('date','')}) {x.get('title','')}: {x.get('snippet','')} (来源:{x.get('site','')}, URL:{x.get('url','')})"
+        followup_txt = "\n\n【第2轮定向检索到的相关资料（附原始出处、真实域名与溯源URL，请结合信源机构客观裁量公信力）】\n" + "\n".join(
+            f"- [追证{i}] {('[' + x['source_tier'] + '] ') if x.get('source_tier') else ''}({x.get('date','')}) {x.get('title','')}: {x.get('snippet','')}{_format_web_source_tail(x)}"
             for i, x in enumerate(followup_web_items, start=1)
         )
     else:
@@ -604,8 +617,8 @@ def build_round2_rebuttal_prompts(
     )
     followup_txt = ""
     if followup_web_items:
-        followup_txt = "\n\n【第2轮针对裁判争议焦点的追加查证资料】\n" + "\n".join(
-            f"- [追证{i}] [{x.get('dim_label','争议核查')}] ({x.get('date','')}) {x.get('title','')}: {x.get('snippet','')} [{x.get('url','')}]"
+        followup_txt = "\n\n【第2轮针对裁判争议焦点的追加查证资料（附原始出处与真实域名）】\n" + "\n".join(
+            f"- [追证{i}] [{x.get('dim_label','争议核查')}] ({x.get('date','')}) {x.get('title','')}: {x.get('snippet','')}{_format_web_source_tail(x)}"
             for i, x in enumerate(followup_web_items, start=1)
         )
     audit_parts: list[str] = []
@@ -683,8 +696,8 @@ def build_judge_r2_verdict_prompts(
     )
     followup_txt = ""
     if followup_web_items:
-        followup_txt = "\n\n【第2轮针对争议焦点的追加核查证据】\n" + "\n".join(
-            f"- [追证{i}] [{x.get('dim_label','争议核查')}] ({x.get('date','')}) {x.get('title','')}: {x.get('snippet','')} [{x.get('url','')}]"
+        followup_txt = "\n\n【第2轮针对争议焦点的追加核查证据（附原始出处与真实域名）】\n" + "\n".join(
+            f"- [追证{i}] [{x.get('dim_label','争议核查')}] ({x.get('date','')}) {x.get('title','')}: {x.get('snippet','')}{_format_web_source_tail(x)}"
             for i, x in enumerate(followup_web_items, start=1)
         )
     fact_parts: list[str] = []

@@ -688,38 +688,81 @@ _GEMINI_SEARCH_SYSTEM = (
 )
 
 
-def _match_grounding_url(site: str, grounding_sources: list[dict[str, str]], domain: str = "") -> str:
-    """Match an item's domain or media name to a real Gemini grounding chunk URI without fabricating mismatched URLs."""
+def _match_grounding_source(
+    site: str,
+    grounding_sources: list[dict[str, str]],
+    domain: str = "",
+    prefer_unused: set[str] | None = None,
+) -> tuple[str, str]:
+    """Match an item's domain or media name to a real Gemini grounding chunk `(url, matched_domain)`.
+
+    When `prefer_unused` is provided and multiple chunks belong to the same domain (e.g. two
+    distinct replies on `sseinfo.com` or `cls.cn`), assigns unused chunk URIs first before
+    reusing an already-assigned URI.
+    """
     if not grounding_sources:
-        return ""
+        return "", ""
+    candidates: list[tuple[str, str]] = []
+    seen_cands: set[str] = set()
+
+    def _add_cand(g_url: str, g_title: str) -> None:
+        if g_url and g_url not in seen_cands:
+            seen_cands.add(g_url)
+            clean_t = g_title.strip().lower().lstrip("www.")
+            inferred_dom = clean_t if ("." in clean_t and " " not in clean_t and not clean_t.startswith("http")) else ""
+            candidates.append((g_url, inferred_dom))
+
     dom_l = (domain or "").strip().lower().lstrip("www.")
     if dom_l and "." in dom_l:
         for gs in grounding_sources:
-            g_title = str(gs.get("title") or "").strip().lower().lstrip("www.")
+            g_title_raw = str(gs.get("title") or "").strip()
+            g_title = g_title_raw.lower().lstrip("www.")
             g_url = str(gs.get("url") or "").strip()
-            if g_url and (dom_l == g_title or dom_l in g_title or g_title in dom_l or dom_l in g_url.lower()):
-                return g_url
+            if g_url and (dom_l == g_title or dom_l in g_title or (g_title and g_title in dom_l) or dom_l in g_url.lower()):
+                _add_cand(g_url, g_title_raw)
+
     site_l = (site or "").strip().lower()
-    if not site_l:
-        return ""
-    for kws, domains in _SITE_DOMAIN_HINTS:
-        if any(k in site_l for k in kws):
-            for gs in grounding_sources:
-                g_title = str(gs.get("title") or "").lower()
-                g_url = str(gs.get("url") or "").strip()
-                if g_url and any(d in g_title for d in domains):
-                    return g_url
-    for gs in grounding_sources:
-        g_title = str(gs.get("title") or "").strip().lower()
-        g_url = str(gs.get("url") or "").strip()
-        if not g_url or not g_title:
-            continue
-        if g_title in site_l or site_l in g_title:
-            return g_url
-        g_stem = g_title.split(".")[0].strip()
-        if len(g_stem) >= 3 and g_stem not in {"www", "news", "finance", "stock", "wap", "app"} and g_stem in site_l:
-            return g_url
-    return ""
+    if site_l:
+        for kws, domains in _SITE_DOMAIN_HINTS:
+            if any(k in site_l for k in kws):
+                for gs in grounding_sources:
+                    g_title_raw = str(gs.get("title") or "").strip()
+                    g_title = g_title_raw.lower()
+                    g_url = str(gs.get("url") or "").strip()
+                    if g_url and any(d in g_title for d in domains):
+                        _add_cand(g_url, g_title_raw)
+        for gs in grounding_sources:
+            g_title_raw = str(gs.get("title") or "").strip()
+            g_title = g_title_raw.lower()
+            g_url = str(gs.get("url") or "").strip()
+            if not g_url or not g_title:
+                continue
+            if g_title in site_l or site_l in g_title:
+                _add_cand(g_url, g_title_raw)
+                continue
+            g_stem = g_title.split(".")[0].strip()
+            if len(g_stem) >= 3 and g_stem not in {"www", "news", "finance", "stock", "wap", "app"} and g_stem in site_l:
+                _add_cand(g_url, g_title_raw)
+
+    if not candidates:
+        return "", ""
+    if prefer_unused is not None:
+        for c_url, c_dom in candidates:
+            if c_url not in prefer_unused:
+                prefer_unused.add(c_url)
+                return c_url, c_dom
+    return candidates[0]
+
+
+def _match_grounding_url(
+    site: str,
+    grounding_sources: list[dict[str, str]],
+    domain: str = "",
+    prefer_unused: set[str] | None = None,
+) -> str:
+    """Match an item's domain or media name to a real Gemini grounding chunk URI without fabricating mismatched URLs."""
+    url, _ = _match_grounding_source(site, grounding_sources, domain=domain, prefer_unused=prefer_unused)
+    return url
 
 
 class GeminiSearchClient:
@@ -774,6 +817,7 @@ class GeminiSearchClient:
         if not isinstance(raw_items, list):
             return []
         out: list[dict[str, str]] = []
+        used_chunk_urls: set[str] = set()
         for it in raw_items:
             if not isinstance(it, dict):
                 continue
@@ -785,7 +829,11 @@ class GeminiSearchClient:
             domain = str(it.get("domain") or "").strip()
             url = str(it.get("url") or "").strip()
             if not url or not url.startswith(("http://", "https://")):
-                url = _match_grounding_url(site, resp.grounding_sources, domain=domain)
+                url, matched_dom = _match_grounding_source(
+                    site, resp.grounding_sources, domain=domain, prefer_unused=used_chunk_urls
+                )
+                if not domain and matched_dom:
+                    domain = matched_dom
             bucket = str(it.get("bucket") or default_bucket).strip().lower()
             if bucket not in {"bull", "bear", "shared"}:
                 bucket = default_bucket

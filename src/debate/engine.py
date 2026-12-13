@@ -403,6 +403,10 @@ def _normalize_title_key(title: str) -> str:
 _BARE_DOMAIN_TITLE_RE = re.compile(r"^[a-z0-9-]+(?:\.[a-z0-9-]+)+$", re.IGNORECASE)
 
 
+def _is_grounding_redirect_url(url: str) -> bool:
+    return "vertexaisearch.cloud.google.com/grounding" in (url or "").lower()
+
+
 def _dedupe_web_items(
     items: list[dict[str, str]],
     seen_urls: set[str],
@@ -413,6 +417,9 @@ def _dedupe_web_items(
 
     Zero keyword cropping and zero static media-tier stickers: semantic relevance,
     event deduplication, and source authority evaluation belong 100% to the LLM.
+    Note: One Google Search grounding page (e.g. an official `sseinfo.com` Q&A list)
+    can legitimately yield multiple distinct facts with different titles, so backfilled
+    grounding redirect URIs never drop a distinct-titled fact.
     """
     out: list[dict[str, str]] = []
     for raw in items or []:
@@ -423,7 +430,10 @@ def _dedupe_web_items(
         if not title and not url:
             continue
         t_key = _normalize_title_key(title)
-        if (url and url in seen_urls) or (t_key and t_key in seen_titles):
+        is_grounding_u = _is_grounding_redirect_url(url)
+        if t_key and t_key in seen_titles:
+            continue
+        if url and not (is_grounding_u and t_key) and url in seen_urls:
             continue
         if url:
             seen_urls.add(url)
@@ -453,6 +463,7 @@ async def curate_unstructured_dossier(
     r1_web_items: list[dict[str, str]],
     tracker: TokenTracker | None = None,
     stage_name: str = "dossier_curation",
+    custom_focus: str = "",
 ) -> list[dict[str, str]]:
     """Semantically curate [N] news, [W] telegraph, and [G] web items by index using the fast LLM (zero text rewrite)."""
     raw_news = list(packet.get("raw_stock_news") or [])
@@ -472,21 +483,26 @@ async def curate_unstructured_dossier(
         if ev.get("source") == "em_announcements"
     ]
     biz_lines = [
-        str(ev.get("text") or "")[:180]
+        str(ev.get("text") or "")[:200]
         for ev in base_evs
         if ev.get("source") in {"em_stock_info", "em_main_business", "em_core_themes"}
     ]
+    profile_biz = str((packet.get("profile") or {}).get("main_business") or "").strip()[:160]
+    if profile_biz and not any(profile_biz[:24] in ln for ln in biz_lines):
+        biz_lines.insert(0, f"主营：{profile_biz}")
 
     prompt_parts = [
         f"标的：{packet.get('name', '')} ({packet.get('symbol', '')})",
         "公司主营与题材：\n" + ("\n".join(biz_lines) if biz_lines else "无"),
         "已知官方公告（勿在资讯/检索中重复保留同一公告转述）：\n" + ("\n".join(ann_lines) if ann_lines else "无"),
     ]
+    if custom_focus and custom_focus.strip():
+        prompt_parts.append(f"用户特别关注点（与此相关的资讯/电报/检索须优先保留）：{custom_focus.strip()[:100]}")
     if raw_news:
         prompt_parts.append(
             "候选个股资讯 N：\n"
             + "\n".join(
-                f"[{i}] ({n.get('date', '')} | {n.get('source', '')}) {n.get('title', '')} — {str(n.get('snippet', ''))[:120]}"
+                f"[{i}] ({n.get('date', '')} | {n.get('source', '')}) {n.get('title', '')} — {str(n.get('snippet', ''))[:220]}"
                 for i, n in enumerate(raw_news)
             )
         )
@@ -494,7 +510,7 @@ async def curate_unstructured_dossier(
         prompt_parts.append(
             "候选 7x24 电报 W：\n"
             + "\n".join(
-                f"[{i}] ({t.get('time', '')}) {t.get('title', '')} {str(t.get('content', ''))[:120]}".strip()
+                f"[{i}] ({t.get('time', '')}) {t.get('title', '')} {str(t.get('content', ''))[:220]}".strip()
                 for i, t in enumerate(raw_tels)
             )
         )
@@ -502,10 +518,14 @@ async def curate_unstructured_dossier(
         prompt_parts.append(
             "候选联网检索 G：\n"
             + "\n".join(
-                f"[{i}] ({w.get('date', '')} | {w.get('site', '')}) {w.get('title', '')} — {str(w.get('snippet', ''))[:130]}"
+                f"[{i}] ({w.get('date', '')} | {w.get('site', '')}) {w.get('title', '')} — {str(w.get('snippet', ''))[:220]}"
                 for i, w in enumerate(web_list)
             )
         )
+
+    chat_kwargs: dict[str, Any] = {"timeout": 45.0}
+    if isinstance(cleaning_client, GeminiClient):
+        chat_kwargs["thinking_budget"] = 512
 
     try:
         resp = await cleaning_client.chat(
@@ -513,6 +533,7 @@ async def curate_unstructured_dossier(
             user_prompt="\n\n".join(prompt_parts),
             temperature=0.0,
             json_mode=True,
+            **chat_kwargs,
         )
         if tracker is not None:
             tracker.add(stage_name, resp)
@@ -620,7 +641,12 @@ def _merge_r1_web_for_shared_dossier(
     combined: list[dict[str, str]] = []
     seen_keys: set[str] = set()
     for item in list(shared_web or []) + list(bull_web or []) + list(bear_web or []):
-        k = (str(item.get("url") or "").strip() or _normalize_title_key(str(item.get("title") or ""))).lower()
+        u = str(item.get("url") or "").strip()
+        t_norm = _normalize_title_key(str(item.get("title") or ""))
+        if _is_grounding_redirect_url(u) and t_norm:
+            k = f"{u.lower()}::{t_norm}"
+        else:
+            k = (u or t_norm).lower()
         if not k or k in seen_keys:
             continue
         seen_keys.add(k)
@@ -636,15 +662,19 @@ def _collect_provenance_sources(
     """Build clean source citations, backfilling missing item URLs from grounding chunks while suppressing bare-domain noise cards."""
     out: list[dict[str, str]] = []
     seen_urls: set[str] = set()
+    assigned_gs_urls: set[str] = set()
     seen_titles: set[str] = set()
     gs_pool = list(extra_grounding_sources or [])
     for x in web_items or []:
         u = str(x.get("url") or "").strip()
+        if u:
+            assigned_gs_urls.add(u)
         if not u and gs_pool:
             matched_u = _match_grounding_url(
                 str(x.get("site") or ""),
                 gs_pool,
                 domain=str(x.get("domain") or ""),
+                prefer_unused=assigned_gs_urls,
             )
             if matched_u:
                 u = matched_u
@@ -655,7 +685,8 @@ def _collect_provenance_sources(
         tier = f"[{x['source_tier']}] " if x.get("source_tier") else ""
         site = f"（{x['site']}）" if x.get("site") and x["site"] not in raw_t else ""
         label_t = f"{tier}{raw_t}{site}"
-        if (u and u in seen_urls) or (label_t in seen_titles):
+        is_grounding_u = _is_grounding_redirect_url(u)
+        if label_t in seen_titles or (u and not is_grounding_u and u in seen_urls):
             continue
         if u:
             seen_urls.add(u)
@@ -807,9 +838,9 @@ def _extract_dispute_queries(
             q = re.sub(r"\s+", " ", q)
             if not q:
                 return
-            if clean_stock and clean_stock not in q and code not in q:
-                q = f"{clean_stock} {q}"
-            q_final = q[:85].strip()
+            # Preserve Judge R1's exact natural verification question (macro/maritime/supply-chain queries must NOT be polluted
+            # by forcibly prepending the Chinese stock name, as `research_dispute_round2` already passes the stock context separately)
+            q_final = q[:110].strip()
         else:
             q = re.sub(r"[，。！？；：、“”‘’\"'（）()【】\[\]]+", " ", str(raw_q or "")).strip()
             q = re.sub(r"\s+", " ", q)
@@ -1098,7 +1129,11 @@ async def run_weekly_debate(
     r1_grounding = list(getattr(bocha_client, "last_r1_grounding_sources", []) or [])
     if all_r1_web and r1_grounding:
         _collect_provenance_sources(all_r1_web, extra_grounding_sources=r1_grounding)
-    all_r1_web = await curate_unstructured_dossier(deepseek_client, packet, all_r1_web, tracker=tracker)
+    if (packet.get("raw_stock_news") or packet.get("raw_telegraph") or all_r1_web) and getattr(deepseek_client, "api_key", ""):
+        await emit("bocha_r1_done", f"正在通过轻量模型 ({deepseek_client.model}) 对资讯/电报/检索做无损下标去重策展...", None)
+    all_r1_web = await curate_unstructured_dossier(
+        deepseek_client, packet, all_r1_web, tracker=tracker, custom_focus=custom_focus
+    )
 
     failed_sources = [k for k, v in (packet.get("sources_status") or {}).items() if v == "failed"]
     degraded_note = (

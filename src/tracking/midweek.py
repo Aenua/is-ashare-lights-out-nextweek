@@ -37,20 +37,28 @@ ACTION_SPECS: dict[str, dict[str, str]] = {
     "PAUSE_AND_REVISE": {"label": "逻辑生变 · 暂停操作先重推", "tone": "danger"},
 }
 
-LIGHT_CHECK_SCHEMA_BLOCK = """严格只输出一个合法 JSON 对象（不要在 JSON 外写多余解释）：
-{
+_LIGHT_CHECK_JSON_BODY = """{
   "severity": "NORMAL | WARNING | BLACK_SWAN",
   "trigger_hit": true或false,
   "recommend_revision": true或false(仅在触发证伪线或突发重大基本面/政策变化时为 true),
   "summary": "100~180字客观结论：当前走势与预期偏差、是否需要警惕或修正（勿含个人持仓成本）",
   "matched_events": ["命中的关键新事件或价位突破说明，没有则写空数组"],
   "web_verifications": [
-    {"date": "YYYY-MM-DD", "title": "联网求证核实的关键增量事实标题(无新增联网核实可写空数组)", "snippet": "120字内纯硬事实摘要", "site": "来源媒体或官方平台"}
+    {"date": "YYYY-MM-DD", "title": "联网求证核实的关键增量事实标题(无新增联网核实可写空数组)", "snippet": "120字内纯硬事实摘要", "site": "来源媒体或官方平台", "domain": "来源网站主域名如 sseinfo.com / cls.cn（未知留空）"}
   ],
   "action_code": "严格7选1：HOLD_WAIT | EMPTY_WAIT | WATCH_BUY | PARTIAL_TAKE_PROFIT | DEFENSIVE_TRIM | T1_LOCKED_HOLD | PAUSE_AND_REVISE",
   "matched_playbook": "命中的原预案分支名称（如：核心操作思路 / 突破压力位应对 / 跌破支撑风控 / 缩量震荡处理 / 证伪风控暂停）",
   "action_detail": "50~110字可执行纪律提示：结合当前现价所处支撑/压力区间、原预案对应条款以及用户持仓/T+1可卖股数给出克制应对建议"
 }"""
+
+LIGHT_CHECK_SCHEMA_BLOCK = f"严格只输出一个合法 JSON 对象（不要在 JSON 外写多余解释）：\n{_LIGHT_CHECK_JSON_BODY}"
+
+LIGHT_CHECK_GROUNDED_SCHEMA_BLOCK = (
+    "输出格式要求（保留 Google Search 原文溯源链接）：\n"
+    "若本次发起了 Google Search 联网查证，请先用 1~3 行极简自然语言简述检索核实到的核心事实与来源媒体（以便系统挂载原文溯源链接），"
+    "随后换行在 ```json 代码块中输出以下合法 JSON 对象（未发起联网时可直接输出 JSON 代码块）：\n"
+    f"```json\n{_LIGHT_CHECK_JSON_BODY}\n```"
+)
 
 LIGHT_CHECK_SYSTEM = f"""你是 A 股周中轻量巡检员与原预案纪律执行官。
 你的任务是：
@@ -65,16 +73,22 @@ LIGHT_CHECK_SYSTEM = f"""你是 A 股周中轻量巡检员与原预案纪律执�
 {LIGHT_CHECK_SCHEMA_BLOCK}"""
 
 
-def build_light_check_system_prompt(prompt_overrides: dict[str, str] | None = None) -> str:
+def build_light_check_system_prompt(
+    prompt_overrides: dict[str, str] | None = None,
+    use_google_search: bool = False,
+) -> str:
     from src.prompts_registry import get_custom_instruction
 
+    schema_blk = LIGHT_CHECK_GROUNDED_SCHEMA_BLOCK if use_google_search else LIGHT_CHECK_SCHEMA_BLOCK
     custom = get_custom_instruction("midweek_check", prompt_overrides)
     if not custom:
+        if use_google_search:
+            return LIGHT_CHECK_SYSTEM.replace(LIGHT_CHECK_SCHEMA_BLOCK, schema_blk)
         return LIGHT_CHECK_SYSTEM
     return f"""【角色：A股周中轻量巡检员】
 {custom}
 {SAFETY_RULE}
-{LIGHT_CHECK_SCHEMA_BLOCK}"""
+{schema_blk}"""
 
 
 def _resolve_quote_trade_date(quote: dict[str, Any] | None, as_of_date: str | None = None) -> str:
@@ -500,7 +514,7 @@ async def run_midweek_light_check(
         ensure_ascii=False,
     )
 
-    sys_prompt = build_light_check_system_prompt(prompt_overrides)
+    sys_prompt = build_light_check_system_prompt(prompt_overrides, use_google_search=use_direct_gemini_search)
     if use_direct_gemini_search:
         resp = await deepseek_client.generate(
             system_prompt=sys_prompt,
@@ -576,13 +590,15 @@ async def run_midweek_light_check(
         )
 
     resp_gs = getattr(resp, "grounding_sources", []) or []
+    assigned_mw_gs_urls: set[str] = set()
     added_wv = 0
     for wv in (parsed.get("web_verifications") or [])[:6]:
         if isinstance(wv, dict) and str(wv.get("title") or "").strip():
             w_site = str(wv.get("site") or "Google Search").strip()
+            w_dom = str(wv.get("domain") or "").strip()
             w_url = str(wv.get("url") or "").strip()
             if not w_url or not w_url.startswith(("http://", "https://")):
-                w_url = _match_grounding_url(w_site, resp_gs)
+                w_url = _match_grounding_url(w_site, resp_gs, domain=w_dom, prefer_unused=assigned_mw_gs_urls)
             _push_material(
                 "联网检索",
                 wv.get("title") or "",

@@ -2547,3 +2547,129 @@ def test_w51_audit_regressions_r2_macro_keep_tiering_and_dedupe() -> None:
     assert len(kept_tels) == 1
     assert "A股后市" in kept_tels[0]
 
+
+def test_audit_6_boundary_fixes_same_domain_grounding_r2_domain_and_numeric_dedupe() -> None:
+    from src.debate.engine import (
+        _collect_provenance_sources,
+        _dedupe_web_items,
+        _extract_dispute_queries,
+        _merge_r1_web_for_shared_dossier,
+        curate_unstructured_dossier,
+    )
+    from src.debate.prompts import (
+        build_dispute_fact_check_prompts,
+        build_judge_r2_verdict_prompts,
+        build_round2_rebuttal_prompts,
+        build_shared_dossier_prefix,
+    )
+    from src.llm.clients import GeminiSearchClient, LLMResponse
+    from src.tracking.midweek import build_light_check_system_prompt
+    from src.tracking.review import _is_near_duplicate_fact, build_weekly_review_system_prompt
+
+    # Fix 1: Multiple distinct facts from the same official domain (sseinfo.com) rotate across grounding chunks
+    #        AND never collide/drop each other even when sharing one grounding redirect URI
+    gs_cli = GeminiSearchClient(api_key="test-key", model="gemini-4-neon")
+    two_chunk_resp = LLMResponse(
+        text=(
+            "```json\n"
+            '{"items": ['
+            '{"title": "上证e互动回应：暂未供货妈祖系统", "date": "2026-11-13", "site": "上证e互动", "domain": "sseinfo.com", "snippet": "暂未向妈祖系统供货。", "url": ""},'
+            '{"title": "上证e互动回应：上半年回款同比增2.75亿元", "date": "2026-11-27", "site": "上证e互动", "domain": "sseinfo.com", "snippet": "上半年销售回款明显改善。", "url": ""},'
+            '{"title": "上证e互动回应：77GHz车载雷达尚未投产", "date": "2026-11-28", "site": "上证e互动", "domain": "sseinfo.com", "snippet": "车载雷达处于研发阶段。", "url": ""}'
+            "]}\n```"
+        ),
+        provider="gemini",
+        model="gemini-4-neon",
+        grounding_sources=[
+            {"title": "sseinfo.com", "url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/chunkA"},
+            {"title": "sseinfo.com", "url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/chunkB"},
+        ],
+    )
+    parsed_items = gs_cli._parse_items(two_chunk_resp, default_bucket="shared", limit=6)
+    assert len(parsed_items) == 3
+    assert parsed_items[0]["url"].endswith("/chunkA")
+    assert parsed_items[1]["url"].endswith("/chunkB")
+    assert parsed_items[2]["url"].endswith("/chunkA")  # Reuses chunkA when only 2 chunks exist, without dropping item 3!
+
+    deduped = _dedupe_web_items(parsed_items, seen_urls=set(), seen_titles=set())
+    assert len(deduped) == 3
+    merged = _merge_r1_web_for_shared_dossier(deduped[:2], [deduped[2]], [])
+    assert len(merged) == 3
+    prov = _collect_provenance_sources(merged, extra_grounding_sources=two_chunk_resp.grounding_sources)
+    assert len(prov) == 3
+
+    # Fix 2: Explicit `(来源:..., 域名:...)` exposed behind opaque grounding redirect URLs across R1 & R2 prompts
+    pkt = _mock_packet()
+    r2_items = [
+        {
+            "title": "UKMTO暂未证实霍尔木兹油轮触雷传闻",
+            "date": "2026-12-13",
+            "site": "UKMTO",
+            "domain": "ukmto.org",
+            "snippet": "未收到5艘油轮触雷起火的独立核实通报。",
+            "url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/opaque123",
+            "dim_label": "海事核查",
+        }
+    ]
+    shared_p = build_shared_dossier_prefix(pkt, {"hard_facts": []}, r1_web_items=r2_items)
+    _, fc_u = build_dispute_fact_check_prompts(pkt, {}, {"key_disputes": []}, followup_web_items=r2_items, shared_prefix=shared_p)
+    _, b2_u = build_round2_rebuttal_prompts("bull", pkt, {}, {}, {}, {"key_disputes": []}, "2026-W51", followup_web_items=r2_items, shared_prefix=shared_p)
+    _, j2_u = build_judge_r2_verdict_prompts(pkt, {}, {}, {}, {"key_disputes": []}, {}, {}, "2026-W51", followup_web_items=r2_items, shared_prefix=shared_p)
+    for txt in (shared_p, fc_u, b2_u, j2_u):
+        assert "来源:UKMTO" in txt and "域名:ukmto.org" in txt
+
+    # Fix 3: Review & midweek direct Google Search prompts preserve groundingMetadata via brief prose + ```json block,
+    #        while non-search json_mode=True keeps pure JSON instruction
+    assert "```json" in build_weekly_review_system_prompt(use_google_search=True)
+    assert "```json" not in build_weekly_review_system_prompt(use_google_search=False)
+    assert "```json" in build_light_check_system_prompt(use_google_search=True)
+    assert "```json" not in build_light_check_system_prompt(use_google_search=False)
+
+    # Fix 4: Macro / maritime R2 queries are NOT polluted by forcibly prepending Chinese stock name in GeminiSearch mode
+    hormuz_q = "2026年12月12日至13日霍尔木兹海峡油轮触雷起火UKMTO或JMIC核实进展"
+    q_gm = _extract_dispute_queries("招商南油", "601975", {"followup_queries": [hormuz_q]}, preserve_natural_query=True)
+    q_kw = _extract_dispute_queries("招商南油", "601975", {"followup_queries": ["批价 动销"]}, preserve_natural_query=False)
+    assert q_gm[0][1] == hormuz_q
+    assert q_kw[0][1].startswith("招商南油 ")
+
+    # Fix 5: `curate_unstructured_dossier` forwards `custom_focus` so user-specified focus topics are visible to curator
+    ds_spy = MockDeepSeek()
+    focus_pkt = {
+        "symbol": "601975",
+        "name": "招商南油",
+        "evidence_items": [],
+        "raw_telegraph": [{"time": "2026-12-13 20:00", "title": "霍尔木兹航线保费异动", "content": "海事战争险费率小幅上调"}],
+    }
+    asyncio.run(curate_unstructured_dossier(ds_spy, focus_pkt, [], custom_focus="关注霍尔木兹海峡战争险费率"))
+    assert "关注霍尔木兹海峡战争险费率" in ds_spy.prompts[-1]
+
+    # Fix 6: `review._is_near_duplicate_fact` NEVER drops templated disclosures with different numbers (e.g. holder counts)
+    seen_t: set[str] = set()
+    seen_g: list = []
+    assert _is_near_duplicate_fact(
+        "中兵红箭：截至11月30日公司股东人数为142,300户",
+        "中兵红箭(000519)12月2日在互动平台表示，截至2026年11月30日公司股东人数为142,300户。",
+        seen_t,
+        seen_g,
+        stock_name="中兵红箭",
+        code="000519",
+    ) is False
+    assert _is_near_duplicate_fact(
+        "中兵红箭：截至12月10日公司股东人数为128,500户",
+        "中兵红箭(000519)12月12日在互动平台表示，截至2026年12月10日公司股东人数为128,500户。",
+        seen_t,
+        seen_g,
+        stock_name="中兵红箭",
+        code="000519",
+    ) is False
+    # Identical multi-media repost with identical numbers IS still collapsed
+    assert _is_near_duplicate_fact(
+        "【互动快讯】中兵红箭披露12月10日股东户数",
+        "中兵红箭12月12日在互动平台表示，截至2026年12月10日公司股东人数为128500户。",
+        seen_t,
+        seen_g,
+        stock_name="中兵红箭",
+        code="000519",
+    ) is True
+
+
