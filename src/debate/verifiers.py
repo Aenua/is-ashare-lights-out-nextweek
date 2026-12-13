@@ -20,53 +20,6 @@ VALID_DIRECTIONS = ("UP", "DOWN", "SIDEWAYS")
 
 _EVIDENCE_ID_RE = re.compile(r"\b(MEM\d+|[QTCFRMANWG]\d+|WEB\d+)\b|追证(\d+)")
 _AIM_PRICE_RE = re.compile(r"(?:目标价|成交价)\s*([0-9]+(?:\.[0-9]+)?)\s*元")
-_EXPLICIT_RISK_TAGS = (
-    "【风险关注】",
-    "【应收账款高增警惕】",
-    "【高商誉减值风险】",
-    "[减持]",
-    "[风险提示]",
-)
-_SEVERE_RISK_TERMS = (
-    "立案",
-    "问询函",
-    "监管函",
-    "警示函",
-    "退市风险",
-    "实施退市",
-    "其他风险警示",
-    "被冻结",
-    "司法冻结",
-    "轮候冻结",
-    "债务违约",
-    "逾期未还",
-    "业绩预亏",
-    "由盈转亏",
-)
-_R_CATEGORY_RISK_WORDS = ("减持", "解禁", "质押", "亏损", "违约", "冻结")
-_BENIGN_NEGATIONS = (
-    "近期无",
-    "暂无",
-    "无披露",
-    "无新披露",
-    "无5%以上",
-    "无高管",
-    "无限售",
-    "无股权质押",
-    "无质押",
-    "无违规",
-    "无重大诉讼",
-    "无减持",
-    "未减持",
-    "不减持",
-    "终止减持",
-    "未发生",
-    "不存在",
-    "扭亏",
-    "减亏",
-    "亏损收窄",
-    "坏账损失",
-)
 
 
 def _to_float(val: Any) -> float | None:
@@ -179,12 +132,10 @@ def build_deterministic_dossier_audit(
         snap_parts.append(f"获利盘 {chips['profit_ratio_pct']}%")
     snap_parts.append(vol_anchor["summary_line"])
 
-    risk_red_flags: list[str] = []
     anomaly_warnings: list[str] = []
 
     for ev in packet.get("evidence_items") or []:
         ev_id = str(ev.get("id") or "")
-        cat = str(ev.get("category") or "")
         txt = str(ev.get("text") or "")
 
         if "除权前未复权价" in txt:
@@ -197,19 +148,6 @@ def build_deterministic_dossier_audit(
                     anomaly_warnings.append(
                         f"[{ev_id}] 提及价格 {val} 元偏离当前现价({last_price}元)逾1倍，疑似旧除权口径或极端值，禁止盲目当作短期目标价"
                     )
-
-        # Extract genuine hard risk items while avoiding false positives on "无披露的高管增减持" / "承诺不减持" / "同比扭亏"
-        has_explicit_tag = any(tag in txt for tag in _EXPLICIT_RISK_TAGS)
-        is_benign_negated = (not has_explicit_tag) and any(neg in txt for neg in _BENIGN_NEGATIONS)
-        if not is_benign_negated:
-            is_hard_risk = (
-                has_explicit_tag
-                or any(term in txt for term in _SEVERE_RISK_TERMS)
-                or (ev_id.startswith("R") and any(w in txt for w in _R_CATEGORY_RISK_WORDS))
-            )
-            if is_hard_risk:
-                short_txt = txt[:96] + ("..." if len(txt) > 96 else "")
-                risk_red_flags.append(f"[{ev_id}/{cat}] {short_txt}")
 
     for idx, w in enumerate(r1_web_items or [], start=1):
         w_txt = f"{w.get('title', '')} {w.get('snippet', '')}"
@@ -234,7 +172,7 @@ def build_deterministic_dossier_audit(
         "market_mood": "",
         "volatility_anchor": vol_anchor,
         "hard_facts": [],
-        "risk_red_flags": risk_red_flags[:10],
+        "risk_red_flags": [],
         "anomaly_warnings": anomaly_warnings[:8],
         "missing_data_notes": missing_notes,
     }

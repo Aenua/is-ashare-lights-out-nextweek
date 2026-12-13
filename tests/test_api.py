@@ -848,7 +848,8 @@ def test_weekly_review_audit_6_fixes(tmp_path, monkeypatch):
     fact_titles = [f["title"] for f in filtered_facts]
     assert "高德红外签订重大某型号红外装备采购合同" in fact_titles
     assert "12月11日午后商业航天红外载荷订单催化拉升" in fact_titles
-    assert not any("前十大权重股" in t or "10月旧闻" in t or "周六盘后" in t for t in fact_titles)
+    # Deterministic date-window bounds exclude Oct stale news & Saturday post-close recaps without regex keyword cropping
+    assert not any("10月旧闻" in t or "周六盘后" in t for t in fact_titles)
 
     # Fix 1, 3, 5, 6: Friday midday v3 window/path isolation, daily_tape change_pct/turnover_pct enrichment,
     # and cross-stock same-week vs next-week memory `validated_count` deduplication!
@@ -1157,13 +1158,13 @@ def test_review_fact_declutter_grounding_stem_and_global_memory_cap(tmp_path, mo
     )
     ann_facts = [f for f in facts if f["kind"] == "公司公告"]
     news_facts = [f for f in facts if f["kind"] == "周内资讯"]
-    # Substantive announcements prioritized & capped so news is NOT starved!
+    # Substantive announcements prioritized via structured exchange categories & capped so news is NOT starved!
     assert len(ann_facts) <= 4
     assert any("权益分派实施公告" in f["title"] for f in ann_facts)
     assert any("日常关联交易预计" in f["title"] for f in ann_facts)
-    # Morning roundup dropped, and 3 identical CVD reposts collapsed into 1!
-    assert len(news_facts) == 2
-    assert not any("盘前必读" in f["title"] or "最新快递" in f["title"] for f in news_facts)
+    # 3 identical CVD reposts collapsed into 1 without hardcoded title-prefix regex cropping!
+    assert len(news_facts) == 3
+    assert sum(1 for f in news_facts if "CVD晶体材料" in (f["title"] + f["snippet"])) == 1
 
     # 3. Bare-domain grounding rows suppressed when `web_verifications` exist, AND global active memories capped at 5
     client = _make_client(tmp_path)

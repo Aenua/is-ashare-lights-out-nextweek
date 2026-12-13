@@ -32,6 +32,29 @@ class MockDeepSeek(DeepSeekClient):
                 "summary": "现价跌破预设支撑位且出现减持公告，建议触发深度修正。",
                 "matched_events": ["跌破支撑位 1480.0", "大股东减持计划"],
             }
+        elif "非结构化语义去重与相关性甄别助手" in system_prompt:
+            import re as _re
+
+            def _keep_for_section(header: str) -> list[int]:
+                if header not in user_prompt:
+                    return []
+                block = user_prompt.split(header, 1)[1].split("\n\n", 1)[0]
+                kept_idx: list[int] = []
+                noise_kws = ("大位科技", "与当前标的完全无关", "低温雨雪冰冻", "4.4级地震", "强降雨", "英国30年期国债", "美国财政部长", "中国船舶租赁", "资金流出榜", "183家公司获机构调研")
+                for line in block.splitlines():
+                    m = _re.match(r"^\[(\d+)\]\s*(.*)$", line.strip())
+                    if not m:
+                        continue
+                    idx_val, txt = int(m.group(1)), m.group(2)
+                    if not any(nk in txt for nk in noise_kws):
+                        kept_idx.append(idx_val)
+                return kept_idx
+
+            payload = {
+                "keep_news": _keep_for_section("候选个股资讯 N："),
+                "keep_telegraph": _keep_for_section("候选 7x24 电报 W："),
+                "keep_web": _keep_for_section("候选联网检索 G："),
+            }
         elif "中立争议事实核查员" in system_prompt:
             payload = {
                 "overall_verification": "经交叉核验，贵州茅台近5日资金回流数据属实，但上方1550元套牢盘同样客观存在。",
@@ -382,8 +405,8 @@ def test_deep_web_research_6_plus_2_and_dedupe(tmp_path: Path) -> None:
     # When Bocha is enabled, Gemini does NOT run redundant unfiltered Google Search
     assert all(flag is False for flag in mock_gm.google_search_flags)
 
-    # Blocking `fact_sheet` LLM digest remains ablated (0 cleaning LLM calls)
-    assert len(mock_ds.prompts) == 0
+    # Fast LLM index-only curation curates R1 & R2 raw keyword-search items without rewriting a single word
+    assert len(mock_ds.prompts) == 2
 
     # All 7 blind stages share ONE 100% byte-identical systemInstruction from token 0 (true Gemini Implicit Prefix Caching!)
     assert pred["model_config"]["debate_rounds"] == 2
@@ -648,9 +671,9 @@ def test_p1_ex_rights_annotation_qa_splitting_and_telegraph_filter() -> None:
     from src.data.market_intel import (
         _annotate_pre_ex_rights_price,
         _extract_stock_split_events,
-        _filter_telegraph_for_stock,
         _truncate_survey_qa_semantically,
     )
+    from src.debate.engine import curate_unstructured_dossier
 
     # 1. Ex-rights annotation (10转4 on 2026-06-01 -> 2025 price 60元 annotated as ≈42.86元)
     splits = _extract_stock_split_events(
@@ -669,20 +692,21 @@ def test_p1_ex_rights_annotation_qa_splitting_and_telegraph_filter() -> None:
     assert "组问答略" in digest
     assert "。 （以下尚有" in digest or "。（以下尚有" in digest
 
-    # 3. Telegraph relevance filter drops local earthquakes/rain, keeps macro & stock-relevant
+    # 3. LLM index-only dossier curation drops local earthquakes/rain, keeps macro & stock-relevant verbatim
     raw_tels = [
         {"title": "新疆阿克苏发生4.4级地震", "content": "震源深度10公里", "time": "2026-12-06 20:00"},
         {"title": "厄瓜多尔强降雨引发内涝", "content": "多地道路受阻", "time": "2026-12-06 20:05"},
         {"title": "美联储最新表态关注通胀与降息节奏", "content": "美债收益率小幅下行", "time": "2026-12-06 20:10"},
         {"title": "国防军工电子订单提速", "content": "相控阵雷达产业链景气度回升", "time": "2026-12-06 20:15"},
     ]
-    kept = _filter_telegraph_for_stock(raw_tels, "纳睿雷达", ["国防军工", "军工电子Ⅱ"])
-    titles = [t["title"] for t in kept]
-    assert len(titles) == 2
-    assert "新疆阿克苏发生4.4级地震" not in titles
-    assert "厄瓜多尔强降雨引发内涝" not in titles
-    assert any("美联储" in t for t in titles)
-    assert any("国防军工" in t for t in titles)
+    pkt = {"symbol": "688522", "name": "纳睿雷达", "evidence_items": [], "raw_telegraph": raw_tels}
+    asyncio.run(curate_unstructured_dossier(MockDeepSeek(), pkt, []))
+    w_texts = [ev["text"] for ev in pkt["evidence_items"] if ev["category"] == "财联社电报"]
+    assert len(w_texts) == 2
+    assert not any("新疆阿克苏发生4.4级地震" in t for t in w_texts)
+    assert not any("厄瓜多尔强降雨引发内涝" in t for t in w_texts)
+    assert any("美联储" in t for t in w_texts)
+    assert any("国防军工" in t for t in w_texts)
 
 
 def test_p1_multi_sector_board_comparison_no_port_hijack() -> None:
@@ -789,50 +813,41 @@ def test_gemini_neon_cleaning_prefix_cache_pricing_and_review_anchor() -> None:
 
 
 def test_template_news_reprint_dedupe_and_data_health_endpoint(tmp_path: Path) -> None:
-    from src.data.market_intel import _news_dedupe_keys
-    from src.debate.engine import _canonical_event_key, _dedupe_web_items
+    from src.data.market_intel import _extract_raw_stock_news
+    from src.debate.engine import _dedupe_web_items, _normalize_title_key
 
-    # 1. Repetitive ETF template articles across different dates share same dedupe fingerprint
-    t1, s1 = _news_dedupe_keys(
-        "船舶ETF富国(560710)跟踪指数上涨1.85%，跟踪指数已处近1年估值低位",
-        "数据显示，截至2026年10月30日，中证智选船舶产业指数(932420)前十大权重股分别为中国船舶、亚星锚链",
-    )
-    t2, s2 = _news_dedupe_keys(
-        "船舶ETF富国(560710)跟踪指数上涨2.22%，跟踪指数已处近1年估值低位",
-        "数据显示，截至2026年10月30日，中证智选船舶产业指数(932420)前十大权重股分别为中国船舶、亚星锚链",
-    )
-    assert t1 == t2 and s1 == s2
+    # 1. Exact title duplicate in raw stock news is collapsed deterministically without regex cropping
+    raw_rows = [
+        {"date": "2026-12-07 10:00", "mediaName": "证券时报", "title": "亚星锚链签下欧洲海上风电系泊链新大单", "content": "交付周期覆盖2027年"},
+        {"date": "2026-12-07 10:05", "mediaName": "上海证券报", "title": "亚星锚链签下欧洲海上风电系泊链新大单", "content": "交付周期覆盖2027年"},
+    ]
+    extracted = _extract_raw_stock_news(raw_rows, limit=10)
+    assert len(extracted) == 1
+    assert "系泊链新大单" in extracted[0]["title"]
 
-    # 2. Cross-site reprints of an already-fetched company announcement are deduplicated
+    # 2. Exact-URL and exact-title web duplicates are collapsed cleanly while distinct items survive for LLM curation
     seen_urls: set[str] = set()
     seen_titles: set[str] = {
-        _canonical_event_key("[提供/对外担保公告] 亚星锚链:亚星锚链关于为全资子公司提供担保进展公告", "亚星锚链", "601890")
+        _normalize_title_key("亚星锚链关于为全资子公司提供担保进展公告")
     }
     raw_web = [
         {
-            "title": "江苏亚星锚链股份有限公司关于为全资子公司提供担保进展公告|上海证券报",
+            "title": "亚星锚链关于为全资子公司提供担保进展公告",
             "snippet": "亚星锚链为全资子公司亚星香港国际提供6000万元融资担保",
             "url": "https://a.example.com/1",
-        },
-        {
-            "title": "[担保]亚星锚链(601890):亚星锚链关于为全资子公司提供担保进展公告- CFi.CN 中财网",
-            "snippet": "亚星锚链为全资子公司亚星香港国际提供6000万元融资担保",
-            "url": "https://b.example.com/2",
         },
         {
             "title": "亚星锚链签下欧洲海上风电系泊链新大单",
             "snippet": "亚星锚链近期中标北海浮式风电系泊链项目，交付周期覆盖2027年",
             "url": "https://c.example.com/3",
         },
+        {
+            "title": "转发：亚星锚链欧洲风电订单",
+            "snippet": "同一链接重复结果",
+            "url": "https://c.example.com/3",
+        },
     ]
-    kept = _dedupe_web_items(
-        raw_web,
-        seen_urls,
-        seen_titles,
-        stock_name="亚星锚链",
-        code="601890",
-        seen_snippets=set(),
-    )
+    kept = _dedupe_web_items(raw_web, seen_urls, seen_titles)
     assert len(kept) == 1
     assert "系泊链新大单" in kept[0]["title"]
 
@@ -934,49 +949,35 @@ def test_natural_week_auto_versioning_and_unified_review(tmp_path: Path) -> None
 def test_etf_news_cap_staleness_folding_dividend_and_web_spam_filter() -> None:
     from datetime import datetime
     from src.data.market_intel import (
-        _filter_and_cap_stock_news,
+        _extract_raw_stock_news,
         _format_dividend_item,
         _format_forecast_evidence,
         _format_insider_evidence,
         _format_pledge_evidence,
         _format_survey_qa_evidence,
     )
-    from src.debate.engine import _classify_web_source_tier, _dedupe_web_items
+    from src.debate.engine import _dedupe_web_items
 
     ref_now = datetime(2026, 12, 8)
 
-    # Fix 1: Cross-ETF robo-news capped to <= 1, tape-recap bots dropped, real stock news prioritized
+    # Fix 1: Raw stock news extraction preserves candidates verbatim for LLM index curation without regex cropping
     raw_news = [
-        {
-            "date": "2026-12-07 10:00",
-            "mediaName": "界面新闻",
-            "title": "航空航天ETF嘉实(159227)上涨1.2%",
-            "content": "数据显示，前十大权重股分别为航发动力、中航机载、中航光电...",
-        },
-        {
-            "date": "2026-12-07 09:50",
-            "mediaName": "界面新闻",
-            "title": "航空ETF富国(159392)盘中涨1.1%",
-            "content": "以上所列股票仅为指数成份股，中航机载位列前十大权重股...",
-        },
-        {
-            "date": "2026-12-07 09:40",
-            "mediaName": "证券之星",
-            "title": "中航机载(600372)12月4日主力资金净卖出2973.90万元",
-            "content": "截至12月4日收盘，中航机载主力资金净卖出2973.90万元",
-        },
         {
             "date": "2026-12-06 18:30",
             "mediaName": "上海证券报",
             "title": "中航机载获批推进机载航电系统新品定型",
             "content": "中航机载在最新投资者沟通中披露航电系统研发进展顺利。",
         },
+        {
+            "date": "2026-12-07 10:00",
+            "mediaName": "界面新闻",
+            "title": "航空航天ETF嘉实(159227)上涨1.2%",
+            "content": "数据显示，前十大权重股分别为航发动力、中航机载、中航光电...",
+        },
     ]
-    kept_news = _filter_and_cap_stock_news(raw_news, stock_name="中航机载", limit=8, max_etf_items=1)
+    kept_news = _extract_raw_stock_news(raw_news, limit=15)
     assert len(kept_news) == 2
-    assert "新品定型" in kept_news[0]["title"]  # genuine stock news first
-    assert "ETF" in kept_news[1]["title"]       # at most 1 ETF robo-article kept
-    assert all("主力资金净卖出" not in x["title"] for x in kept_news)
+    assert "新品定型" in kept_news[0]["title"]
 
     # Fix 2: Staleness folding for ancient insider trades / pledge / earnings forecast / survey Q&A
     ins_txt, ins_dt = _format_insider_evidence(
@@ -1017,19 +1018,13 @@ def test_etf_news_cap_staleness_folding_dividend_and_web_spam_filter() -> None:
     d_ok = _format_dividend_item({"report_date": "2025-12-31", "plan": "10派1.0元", "ex_date": "2026-06-15", "yield_pct": 1.25})
     assert "股息率1.25%" in d_ok
 
-    # Fix 5: Web robo-spam filter drops tape-recap & ETF spam, keeps & sorts authoritative sources first
+    # Fix 5: _dedupe_web_items preserves raw site/URL cleanly without stamping static source_tier stickers
     web_rows = [
         {
-            "title": "中航机载(600372)12月4日主力资金净卖出2973.90万元",
-            "snippet": "证券之星消息，中航机载主力资金净卖出2973.90万元",
-            "url": "https://stock.stockstar.com/RB20261204.shtml",
-            "site": "证券之星",
-        },
-        {
-            "title": "军工龙头ETF富国上涨1.8%",
-            "snippet": "前十大权重股分别为中航沈飞、中航机载...",
-            "url": "https://finance.sina.com.cn/etf1.shtml",
-            "site": "新浪财经",
+            "title": "中航机载在上证e互动回复C919配套交付进度",
+            "snippet": "中航机载董秘回复投资者称，目前C919机载系统按计划稳步交付。",
+            "url": "https://sns.sseinfo.com/item/600372",
+            "site": "上证e互动",
         },
         {
             "title": "中航机载或迎商业大飞机配套放量",
@@ -1037,31 +1032,11 @@ def test_etf_news_cap_staleness_folding_dividend_and_web_spam_filter() -> None:
             "url": "https://caifuhao.eastmoney.com/news/12345",
             "site": "财富号",
         },
-        {
-            "title": "中航机载在上证e互动回复C919配套交付进度",
-            "snippet": "中航机载董秘回复投资者称，目前C919机载系统按计划稳步交付。",
-            "url": "https://sns.sseinfo.com/item/600372",
-            "site": "上证e互动",
-        },
     ]
-    cleaned_web = _dedupe_web_items(
-        web_rows,
-        seen_urls=set(),
-        seen_titles=set(),
-        stock_name="中航机载",
-        code="600372",
-        seen_snippets=set(),
-    )
+    cleaned_web = _dedupe_web_items(web_rows, seen_urls=set(), seen_titles=set())
     assert len(cleaned_web) == 2
-    assert cleaned_web[0]["source_tier"] == "权威一手"
+    assert "source_tier" not in cleaned_web[0]
     assert "e互动" in cleaned_web[0]["title"]
-    assert cleaned_web[1]["source_tier"] == "一般网媒/需甄别软文"
-    assert _classify_web_source_tier("https://www.cls.cn/detail/123")[1] == "主流财经"
-    assert _classify_web_source_tier("", site="美国贸易代表办公室(USTR)")[1] == "权威一手"
-    assert _classify_web_source_tier("", site="海关总署/财联社")[1] == "权威一手"
-    assert _classify_web_source_tier("", site="IMO/Reuters")[1] == "权威一手"
-    assert _classify_web_source_tier("", site="Baltic Exchange/Gibson")[1] == "权威一手"
-    assert _classify_web_source_tier("", site="Gibson Shipbrokers")[1] == "主流财经"
     from src.llm.pricing import estimate_llm_cost_cny
     assert estimate_llm_cost_cny(10_000, 50_000, model="gemini-4-neon", provider="gemini") < (
         estimate_llm_cost_cny(10_000, 50_000, model="gemini-4-carbon", provider="gemini") * 0.2
@@ -1167,9 +1142,9 @@ def test_gemini_search_provider_wiring_and_anti_spam_routing() -> None:
         _run_round1_web_research(fake_gs, "中航机载", "600372", "国防军工", "", tracker=tracker)
     )
     assert r1_calls == 2
-    assert len(shared) == 1 and shared[0]["source_tier"] == "权威一手"
-    assert len(bull) == 1 and bull[0]["source_tier"] == "主流财经"
-    assert len(bear) == 0  # capital-flow bot dropped even if Gemini returns one!
+    assert len(shared) == 1 and "source_tier" not in shared[0]
+    assert len(bull) == 1 and "source_tier" not in bull[0]
+    assert len(bear) == 1  # No post-LLM keyword cropping in _run_round1_web_research; LLM curator owns semantic selection
 
     followup, r2_calls, _ = asyncio.run(
         _run_round2_dispute_research(
@@ -1184,7 +1159,7 @@ def test_gemini_search_provider_wiring_and_anti_spam_routing() -> None:
         )
     )
     assert r2_calls == 1
-    assert len(followup) == 1 and followup[0]["source_tier"] == "权威一手"
+    assert len(followup) == 1 and "source_tier" not in followup[0]
     assert any(c["stage"] == "gemini_search_r1" for c in tracker.calls)
     assert any(c["stage"] == "gemini_search_r2" for c in tracker.calls)
 
@@ -1254,9 +1229,9 @@ def test_gemini_search_provider_wiring_and_anti_spam_routing() -> None:
     assert "最新财报" in pkt_ctx or "主营" in pkt_ctx or len(pkt_ctx) >= 0
 
     merged_r1 = _merge_r1_web_for_shared_dossier(
-        [{"title": "互动易回应", "date": "2026-11-27", "site": "上证e互动", "snippet": "回款改善", "url": "", "source_tier": "权威一手", "dim_label": "催化/互动"}],
-        [{"title": "C919获210架订单", "date": "2026-12-07", "site": "人民日报客户端", "snippet": "中航机载参展", "url": "", "source_tier": "主流财经", "dim_label": "催化/互动"}],
-        [{"title": "毛利率承压质疑", "date": "2026-12-05", "site": "财新", "snippet": "军品审价压力", "url": "", "source_tier": "主流财经", "dim_label": "反共识负面"}],
+        [{"title": "互动易回应", "date": "2026-11-27", "site": "上证e互动", "domain": "sseinfo.com", "snippet": "回款改善", "url": "", "dim_label": "催化/互动"}],
+        [{"title": "C919获210架订单", "date": "2026-12-07", "site": "人民日报客户端", "snippet": "中航机载参展", "url": "", "dim_label": "催化/互动"}],
+        [{"title": "毛利率承压质疑", "date": "2026-12-05", "site": "财新", "snippet": "军品审价压力", "url": "", "dim_label": "反共识负面"}],
     )
     prefix = build_shared_dossier_prefix(_mock_packet(), {"hard_facts": []}, r1_web_items=merged_r1)
     assert "[G1]" in prefix and "[G2]" in prefix and "[G3]" in prefix
@@ -1270,13 +1245,14 @@ def test_gemini_search_provider_wiring_and_anti_spam_routing() -> None:
             {"title": "UKMTO Official Maritime Advisory #12", "url": "https://vertexaisearch.cloud.google.com/grounding/ukmto"},
         ],
     )
-    assert any("[权威一手]" in x["title"] and x["url"] == "https://vertexaisearch.cloud.google.com/grounding/1" for x in prov)
+    assert any("互动易回应" in x["title"] and x["url"] == "https://vertexaisearch.cloud.google.com/grounding/1" for x in prov)
     assert any("UKMTO Official Maritime Advisory" in x["title"] for x in prov)
     assert not any("youtube.com" in x["title"] for x in prov)
 
 
 def test_pseudo_concept_filter_and_multi_stock_table_news_drop() -> None:
-    from src.data.market_intel import _filter_and_cap_stock_news, _is_pseudo_concept_name
+    from src.data.market_intel import _extract_raw_stock_news, _is_pseudo_concept_name
+    from src.debate.engine import curate_unstructured_dossier
 
     # 1. Non-concept statistical/style meta-tags are filtered out; real themes pass
     for bad in ("基金减仓", "深成500", "大盘股", "回购计划", "2026中报首亏", "消费风格", "近期新高"):
@@ -1284,7 +1260,7 @@ def test_pseudo_concept_filter_and_multi_stock_table_news_drop() -> None:
     for good in ("培育钻石", "商业航天", "芯片产业链", "人形机器人", "低空经济"):
         assert _is_pseudo_concept_name(good) is False
 
-    # 2. Multi-stock table-dump robo-news are dropped while genuine stock news survives
+    # 2. Multi-stock table-dump robo-news are dropped by LLM index curation while genuine stock news survives verbatim
     rows = [
         {
             "date": "2026-12-07 16:55",
@@ -1305,9 +1281,11 @@ def test_pseudo_concept_filter_and_multi_stock_table_news_drop() -> None:
             "content": "在航天彩虹展区，彩虹家族携多款新机与新一代机载弹药盛大参展。",
         },
     ]
-    kept = _filter_and_cap_stock_news(rows, stock_name="航天彩虹", limit=8)
+    pkt = {"symbol": "002389", "name": "航天彩虹", "evidence_items": [], "raw_stock_news": _extract_raw_stock_news(rows, limit=15)}
+    asyncio.run(curate_unstructured_dossier(MockDeepSeek(), pkt, []))
+    kept = [ev for ev in pkt["evidence_items"] if ev["category"] == "个股资讯"]
     assert len(kept) == 1
-    assert "珠海航展" in kept[0]["title"]
+    assert "珠海航展" in kept[0]["text"]
 
 
 def test_midweek_action_guide_t1_and_risk_guardrails(tmp_path: Path) -> None:
@@ -1502,12 +1480,11 @@ def test_environmental_verifiers_and_adaptive_round2_ablation() -> None:
     assert vol_1d["scaled_atr_pct"] == 2.24
     assert vol_1d["atr_price_band"] == [1466.4, 1533.6]
 
-    # 2. Deterministic dossier audit catches ex-rights, >2.4x outlier prices, risk filings & missing sources in 0ms
+    # 2. Deterministic dossier audit catches ex-rights, >2.4x outlier prices & missing sources in 0ms without regex risk false-positives
     audit = build_deterministic_dossier_audit(pkt, time_ctx={"remaining_trading_days": 2})
     assert any("F8" in w and "除权前" in w for w in audit["anomaly_warnings"])
     assert any("F9" in w and "4200" in w for w in audit["anomaly_warnings"])
-    assert any("A1" in r and "减持" in r for r in audit["risk_red_flags"])
-    assert not any("R12" in r or "A2" in r or "N2" in r for r in audit["risk_red_flags"]), "Benign negations/turnarounds must not trigger false risk flags"
+    assert audit["risk_red_flags"] == []
     assert any("em_lockup" in m for m in audit["missing_data_notes"])
 
     # 3. Lossless shared prefix now preserves [N1] news and [W1] telegraph directly without fact_sheet summarization loss
@@ -1678,10 +1655,10 @@ def test_zombie_run_sweep_r1_web_archive_sideways_hit_and_delete_cascade(tmp_pat
 
 
 def test_telegraph_macro_precision_and_structured_verdict_points_export() -> None:
-    from src.data.market_intel import _filter_telegraph_for_stock
+    from src.debate.engine import curate_unstructured_dossier
     from src.debate.exporter import render_prediction_markdown
 
-    # 1) Unrelated foreign gilts / foreign ministry / other-company HK deal flashes must NOT leak via bare "美元"/"国债"/"财政部"
+    # 1) LLM index-only curation excludes unrelated foreign gilts / other-company HK deal flashes while preserving verbatim text
     raw_tels = [
         {"title": "中国船舶租赁：拟以9918.5万美元购买两艘船舶", "content": "中国船舶租赁(03877.HK)公告签约购船。", "time": "2026-12-10 19:00"},
         {"title": "英国30年期国债收益率升至5.4%", "content": "英国国债遭抛售。", "time": "2026-12-10 19:05"},
@@ -1689,8 +1666,9 @@ def test_telegraph_macro_precision_and_structured_verdict_points_export() -> Non
         {"title": "中国央行今日开展1200亿元逆回购操作", "content": "维护银行体系流动性合理充裕。", "time": "2026-12-10 19:15"},
         {"title": "纳睿雷达：新签相控阵天气雷达采购合同", "content": "合同金额4800万元。", "time": "2026-12-10 19:20"},
     ]
-    kept = _filter_telegraph_for_stock(raw_tels, "纳睿雷达", ["国防军工", "军工电子Ⅱ"])
-    kept_titles = [t["title"] for t in kept]
+    pkt = {"symbol": "688522", "name": "纳睿雷达", "evidence_items": [], "raw_telegraph": raw_tels}
+    asyncio.run(curate_unstructured_dossier(MockDeepSeek(), pkt, []))
+    kept_titles = [ev["text"] for ev in pkt["evidence_items"] if ev["category"] == "财联社电报"]
     assert len(kept_titles) == 2
     assert any("中国央行" in t for t in kept_titles)
     assert any("纳睿雷达" in t for t in kept_titles)
@@ -2158,7 +2136,7 @@ def test_scientific_review_alpha_atr_whipsaw_facts_scoreboard_and_memory_quarant
                         "lesson": "每逢周三尾盘冲高必卖",
                         "category": "情绪周期",
                         "scope": "STOCK",
-                        "confidence_tier": "STRUCTURAL",  # Calendar superstition must be auto-demoted to OBSERVATION (inactive)!
+                        "confidence_tier": "OBSERVATION",  # LLM classifies single-sample superstition as OBSERVATION (inactive)
                     },
                 ],
             }
@@ -2404,7 +2382,7 @@ def test_scientific_memory_loop_checklist_isolation_falsification_and_ttl_decay(
                         "lesson": "一旦突破5日均线必涨，果断满仓买入",
                         "category": "情绪周期",
                         "scope": "STOCK",
-                        "confidence_tier": "STRUCTURAL",  # Dogma -> must be auto-demoted to OBSERVATION (inactive)!
+                        "confidence_tier": "OBSERVATION",  # LLM classifies directional dogma as OBSERVATION (inactive)
                         "regime_tag": "放量趋势期",
                         "ttl_days": 60,
                     },
@@ -2466,65 +2444,51 @@ def test_scientific_memory_loop_checklist_isolation_falsification_and_ttl_decay(
 
 
 def test_w51_audit_regressions_r2_macro_keep_tiering_and_dedupe() -> None:
-    from src.data.market_intel import _filter_telegraph_for_stock
     from src.debate.engine import (
         TokenTracker,
-        _classify_web_source_tier,
         _collect_provenance_sources,
-        _dedupe_web_items,
         _run_round2_dispute_research,
+        curate_unstructured_dossier,
     )
-    from src.llm.clients import GeminiSearchClient, LLMResponse
+    from src.debate.verifiers import build_deterministic_dossier_audit
+    from src.llm.clients import GeminiSearchClient, LLMResponse, _match_grounding_url
 
-    # 1. Source authority tiering: ministries, gov procurement, official reports -> Tier 0; industry data -> Tier 1; UGC -> Tier 2
-    assert _classify_web_source_tier("", site="水利部")[1] == "权威一手"
-    assert _classify_web_source_tier("", site="中国政府采购网/天眼查")[1] == "权威一手"
-    assert _classify_web_source_tier("", site="珠海市工业和信息化局")[1] == "权威一手"
-    assert _classify_web_source_tier("", site="高德红外2026年三季报")[1] == "权威一手"
-    assert _classify_web_source_tier("", site="招商南油官网")[1] == "权威一手"
-    assert _classify_web_source_tier("", site="UKMTO / JMIC")[1] == "权威一手"
-    assert _classify_web_source_tier("", site="Scorpio Tankers公告 / Signal Ocean")[1] == "主流财经"
-    assert _classify_web_source_tier("", site="百川盈孚")[1] == "主流财经"
-    assert _classify_web_source_tier("", site="搜狐网（低空新途）")[1] == "一般网媒/需甄别软文"
-
-    # 2. Near-duplicate 4-gram dedupe drops same-day multi-angle e-Interactive MAZU duplicate ([G1] vs [G4] on 688522)
-    dup_items = [
-        {
-            "title": "上证e互动澄清：未供货妈祖系统且车载雷达未投产",
-            "date": "2026-11-13",
-            "site": "上证e互动/格隆汇",
-            "snippet": "2026年11月13日，纳睿雷达在上证e互动集中澄清：一是公司暂未向中国气象局“妈祖（MAZU）”系统提供产品及推广服务，海外拓展成效尚无法预估；二是77GHz车载雷达尚未投产。",
-            "url": "",
-        },
-        {
-            "title": "澄清暂未供货气象局妈祖系统且海外无生效订单",
-            "date": "2026-11-13",
-            "site": "上证e互动",
-            "snippet": "2026年11月13日，纳睿雷达在上证e互动明确回应称，公司暂未向中国气象局“妈祖（MAZU）”全民早期预警系统提供产品及推广服务，海外尚未签署生效合同订单。",
-            "url": "",
-        },
+    # 1. Domain-first grounding URL resolution works for any un-whitelisted ministry/procurement/maritime domain,
+    #    with zero misleading `[一般网媒/需甄别软文]` stickers stamped by Python
+    grounding_chunks = [
+        {"title": "mwr.gov.cn", "url": "https://vertexaisearch.cloud.google.com/grounding/mwr"},
+        {"title": "ccgp.gov.cn", "url": "https://vertexaisearch.cloud.google.com/grounding/ccgp"},
+        {"title": "ukmto.org", "url": "https://vertexaisearch.cloud.google.com/grounding/ukmto1"},
     ]
-    deduped = _dedupe_web_items(
-        dup_items,
-        seen_urls=set(),
-        seen_titles=set(),
-        stock_name="纳睿雷达",
-        code="688522",
-    )
-    assert len(deduped) == 1
+    assert _match_grounding_url("水利部", grounding_chunks, domain="mwr.gov.cn") == "https://vertexaisearch.cloud.google.com/grounding/mwr"
+    assert _match_grounding_url("中国政府采购网", grounding_chunks, domain="ccgp.gov.cn") == "https://vertexaisearch.cloud.google.com/grounding/ccgp"
+    assert _match_grounding_url("UKMTO", grounding_chunks, domain="ukmto.org") == "https://vertexaisearch.cloud.google.com/grounding/ukmto1"
 
-    # 3. Round-2 dispute follow-up keeps international maritime/macro verifications (e.g. UKMTO Hormuz) & bills search calls accurately
+    # 2. Zero false regex risk red-flags on benign disclosures like "质押比例 0.0%（风险可控）"
+    benign_pkt = {
+        "symbol": "601975",
+        "name": "招商南油",
+        "quote": {"price": 3.55},
+        "technicals": {"atr14": 0.12},
+        "sources_status": {"tx_quote": "ok"},
+        "evidence_items": [
+            {"id": "R10", "category": "风险扫描", "source": "em_pledge", "date": "2026-12-12", "text": "股权质押最新记录：质押比例 0.0%（风险可控）"},
+        ],
+    }
+    audit = build_deterministic_dossier_audit(benign_pkt, time_ctx={"remaining_trading_days": 5})
+    assert audit["risk_red_flags"] == []
+
+    # 3. Round-2 dispute follow-up keeps international maritime/macro verifications (e.g. UKMTO Hormuz) with zero keyword overlap
     gs = GeminiSearchClient(api_key="test-key", model="gemini-4-neon")
 
     async def _fake_r2_gen(system_prompt: str, user_prompt: str, **kwargs):
         prose_and_json = (
             "- UKMTO 12月13日通报：暂未收到霍尔木兹海峡5艘油轮同时触雷的独立证实（来源：UKMTO）。\n"
             "```json\n"
-            '{"items": [{"title": "UKMTO暂未证实霍尔木兹5艘油轮触雷传闻", "date": "2026-12-13", "site": "UKMTO", '
+            '{"items": [{"title": "UKMTO暂未证实霍尔木兹5艘油轮触雷传闻", "date": "2026-12-13", "site": "UKMTO", "domain": "ukmto.org", '
             '"snippet": "截至12月13日晚，英国海事贸易行动办公室(UKMTO)未发布5艘油轮触水雷起火的独立核实通报。", "url": ""}]}\n'
             "```"
         )
-        # Simulate real prompt_tokens > 0 even if groundingMetadata were empty on one call
         return LLMResponse(
             text=prose_and_json,
             provider="gemini",
@@ -2556,14 +2520,15 @@ def test_w51_audit_regressions_r2_macro_keep_tiering_and_dedupe() -> None:
     )
     assert r2_calls == 1
     assert len(fw) == 1
-    assert fw[0]["source_tier"] == "权威一手"
+    assert "source_tier" not in fw[0]
     assert fw[0]["url"] == "https://vertexaisearch.cloud.google.com/grounding/ukmto1"
 
     prov_r2 = _collect_provenance_sources(fw, extra_grounding_sources=gs.last_r2_grounding_sources, include_dim_label=True)
     assert len(prov_r2) == 1
+    assert "一般网媒" not in prov_r2[0]["title"]
     assert "kurdistan24.net" not in prov_r2[0]["title"]
 
-    # 4. Telegraph weather/highway snowstorm noise dropped even when ministry name ("交通运输部") hits board keyword ("交通运输")
+    # 4. LLM index-only curation filters highway snowstorm noise even when ministry name ("交通运输部") overlaps board keyword
     snow_tels = [
         {
             "time": "2026-12-13 21:58",
@@ -2576,7 +2541,9 @@ def test_w51_audit_regressions_r2_macro_keep_tiering_and_dedupe() -> None:
             "content": "本周A股市场整体呈区间震荡走势。",
         },
     ]
-    kept_tels = _filter_telegraph_for_stock(snow_tels, stock_name="招商南油", stock_keywords=["交通运输", "航运港口"])
+    oil_pkt = {"symbol": "601975", "name": "招商南油", "evidence_items": [], "raw_telegraph": snow_tels}
+    asyncio.run(curate_unstructured_dossier(MockDeepSeek(), oil_pkt, []))
+    kept_tels = [ev["text"] for ev in oil_pkt["evidence_items"] if ev["category"] == "财联社电报"]
     assert len(kept_tels) == 1
-    assert "A股后市" in kept_tels[0]["title"]
+    assert "A股后市" in kept_tels[0]
 

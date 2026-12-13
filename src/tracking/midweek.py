@@ -8,7 +8,6 @@ from datetime import datetime
 from typing import Any
 
 from src.data.market_intel import (
-    _filter_telegraph_for_stock,
     build_stock_evidence_packet,
     fetch_cls_telegraph,
     fetch_stock_announcements,
@@ -418,13 +417,8 @@ async def run_midweek_light_check(
         )
         ann_items = ann_res.get("items") or []
         news_items = news_res.get("items") or []
-        stock_ind = str(((pred.get("data_packet") or {}).get("profile") or {}).get("industry") or "")
-        cls_items = _filter_telegraph_for_stock(
-            cls_res.get("items") or [],
-            stock_name=name,
-            stock_keywords=[stock_ind] if stock_ind else [],
-            max_items=6,
-        )
+        # Pass raw latest telegraph flashes directly to the LLM (`midweek_check`) for semantic relevance matching
+        cls_items = list(cls_res.get("items") or [])[:10]
         web_items = web_res or []
 
     base_price = ((pred.get("data_packet") or {}).get("quote") or {}).get("price") or (

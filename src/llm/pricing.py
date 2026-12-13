@@ -87,6 +87,8 @@ def estimate_search_cost_cny(calls: int, provider: str = "bocha") -> float:
 _CLEANING_STAGES = {
     "fact_sheet",
     "fact_sheet_json_fix",
+    "dossier_curation",
+    "r2_web_curation",
     "midweek_light_check",
     "midweek_web_search",
     "review_web_search",

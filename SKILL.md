@@ -87,9 +87,9 @@ Implemented in `infer_target_week_context` (`src/debate/engine.py`) and `build_d
 ```text
 [Step 1] build_stock_evidence_packet (45 primary feeds, async concurrent, domestic direct)
    │
-[Step 2] _run_round1_web_research (3-way parallel anti-advertorial search -> [G1..Gn])
+[Step 2] _run_round1_web_research + curate_unstructured_dossier (3-way parallel search + index-only LLM curation -> [N/W/G1..Gn])
    │
-[Step 3] build_deterministic_dossier_audit (0ms Python volatility/risk/ex-rights scan)
+[Step 3] build_deterministic_dossier_audit (0ms Python √(t/5) volatility & ex-rights/outlier math scan)
    │     + build_shared_dossier_prefix (100% lossless byte-identical systemInstruction)
    ▼
 [Step 4] bull_r1  ‖  bear_r1   (parallel, isolated, blind to holdings & memories)
@@ -137,7 +137,7 @@ Implemented in `infer_target_week_context` (`src/debate/engine.py`) and `build_d
    - Applies `memory_audits`:
      - `VALIDATED`: `validated_count += 1`, extends `expires_at` by `+60` days.
      - `FALSIFIED` / `EXPIRED`: `contradicted_count += 1`, immediately sets `active = 0` for stock-specific rules (and for global rules once `contradicted_count > validated_count`).
-   - Filters `lessons` (`0–2` max): any rule matching `_CALENDAR_SUPERSTITION_RE` (e.g., `"周三冲高回落"`, `"周五必跌"`) or `_DIRECTIONAL_DOGMA_RE` (e.g., `"一律看空"`, `"无脑买入"`) is demoted to `OBSERVATION` (`active = 0`). Rolling cap keeps at most `6` active stock-specific items.
+   - Persists `lessons` (`0–2` max): `STRUCTURAL` blind-spot checklist items enter `Judge R1/R2` (`active = 1`), while single-sample `OBSERVATION` notes stay quarantined (`active = 0`). Rolling cap keeps at most `6` active stock-specific items and `5` global items.
 
 ---
 

@@ -681,16 +681,26 @@ _GEMINI_SEARCH_SYSTEM = (
     "先用 2~4 行极简自然语言逐条简述检索核实到的核心事实与来源媒体（以便系统挂载 Google Search 原文溯源链接），随后换行在 ```json 代码块中输出合法 JSON 对象：\n"
     "```json\n"
     '{"items": [{"title": "简明事实标题(25字内)", "date": "YYYY-MM-DD", "site": "来源媒体或官方平台名", '
+    '"domain": "来源网站主域名如 sseinfo.com / ccgp.gov.cn / ukmto.org（未知留空）", '
     '"snippet": "150字内纯硬事实摘要(含具体日期/主体/核心数字与因果背景)", "url": "若确知真实原文URL则填否则留空字符串", '
     '"bucket": "bull|bear|shared"}]}\n'
     "```"
 )
 
 
-def _match_grounding_url(site: str, grounding_sources: list[dict[str, str]]) -> str:
-    """Match an item's media/platform name to a real Gemini grounding chunk URI without fabricating mismatched URLs."""
+def _match_grounding_url(site: str, grounding_sources: list[dict[str, str]], domain: str = "") -> str:
+    """Match an item's domain or media name to a real Gemini grounding chunk URI without fabricating mismatched URLs."""
+    if not grounding_sources:
+        return ""
+    dom_l = (domain or "").strip().lower().lstrip("www.")
+    if dom_l and "." in dom_l:
+        for gs in grounding_sources:
+            g_title = str(gs.get("title") or "").strip().lower().lstrip("www.")
+            g_url = str(gs.get("url") or "").strip()
+            if g_url and (dom_l == g_title or dom_l in g_title or g_title in dom_l or dom_l in g_url.lower()):
+                return g_url
     site_l = (site or "").strip().lower()
-    if not site_l or not grounding_sources:
+    if not site_l:
         return ""
     for kws, domains in _SITE_DOMAIN_HINTS:
         if any(k in site_l for k in kws):
@@ -772,9 +782,10 @@ class GeminiSearchClient:
             if not title or not snippet:
                 continue
             site = str(it.get("site") or "").strip()
+            domain = str(it.get("domain") or "").strip()
             url = str(it.get("url") or "").strip()
             if not url or not url.startswith(("http://", "https://")):
-                url = _match_grounding_url(site, resp.grounding_sources)
+                url = _match_grounding_url(site, resp.grounding_sources, domain=domain)
             bucket = str(it.get("bucket") or default_bucket).strip().lower()
             if bucket not in {"bull", "bear", "shared"}:
                 bucket = default_bucket
@@ -784,7 +795,8 @@ class GeminiSearchClient:
                     "snippet": snippet,
                     "url": url,
                     "date": str(it.get("date") or "").strip()[:10],
-                    "site": site or "Google检索",
+                    "site": site or domain or "Google检索",
+                    "domain": domain,
                     "bucket": bucket,
                 }
             )

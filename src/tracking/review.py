@@ -15,8 +15,6 @@ from src.data.kline import (
     fetch_tx_kline_async,
 )
 from src.data.market_intel import (
-    _is_etf_robo_news,
-    _is_tape_recap_robo_news,
     fetch_stock_announcements,
     fetch_stock_news,
 )
@@ -42,7 +40,8 @@ WEEKLY_REVIEW_SCHEMA_BLOCK = """严格只输出一个合法 JSON 对象（不要
       "date": "YYYY-MM-DD",
       "title": "主模型联网核实的周内催化/政策/异动事实标题（未发起联网或无新增外部事实时返回空数组[]）",
       "snippet": "120字内纯硬事实摘要（含具体日期、主体与核心因果）",
-      "site": "来源媒体或官方平台名"
+      "site": "来源媒体或官方平台名",
+      "domain": "来源网站主域名如 sseinfo.com / cls.cn（未知留空）"
     }
   ],
   "memory_audits": [
@@ -84,38 +83,13 @@ WEEKLY_REVIEW_SYSTEM = f"""你是【A股量化投研复盘教练】。
 
 {WEEKLY_REVIEW_SCHEMA_BLOCK}"""
 
-_CALENDAR_SUPERSTITION_RE = re.compile(
-    r"每逢?周[一二三四五]|逢周[一二三四五]必|周[一二三四五]固定|周[一二三四五]律例|周[一二三四五]必(?:跌|涨|卖|买)"
-)
-_DIRECTIONAL_DOGMA_RE = re.compile(
-    r"必涨|必跌|必定(?:上涨|下跌|回落|大涨|破位)|无脑(?:买|卖|追)|果断满仓|100%(?:上涨|下跌)"
-)
-_PROCEDURAL_ANN_RE = re.compile(
-    r"法律意见书|律师事务所|会议资料|网络投票提示|召开.*股东(?:大)?会的(?:通知|提示)|"
-    r"责任险|章程(?:修正案)?$|制度$|议事规则$|独立董事.*意见|核查意见|风险评估报告"
-)
-_ROUNDUP_DIGEST_TITLE_RE = re.compile(
-    r"盘前必读|早盘必读|午间必读|晚间公告|早间公告|公告精选|公告快递|最新快递|早知道|晚报|早报|互动易掘金"
-)
-_MULTI_COMPANY_COLON_RE = re.compile(r"(?:^|[\s　；;])[\*STA-Za-z\u4e00-\u9fa5]{2,6}：")
 _BARE_DOMAIN_RE = re.compile(r"^[a-z0-9-]+(?:\.[a-z0-9-]+)+$", re.IGNORECASE)
+_PROCEDURAL_CATEGORIES = frozenset({"法律意见书", "会议资料", "通知", "股东大会会议资料"})
 
 
-def _is_procedural_announcement(title: str) -> bool:
-    return bool(_PROCEDURAL_ANN_RE.search(str(title or "").strip()))
-
-
-def _is_digest_roundup_fluff(title: str, snippet: str, stock_name: str = "") -> bool:
-    """Filter multi-stock morning/evening roundup digests where the target stock is only listed in passing."""
-    t = str(title or "").strip()
-    s = str(snippet or "").strip()
-    clean_name = re.sub(r"^(\*?st|s\*st)", "", (stock_name or "").strip(), flags=re.IGNORECASE).strip()
-    name_in_title = bool(clean_name and clean_name in t)
-    if not name_in_title and _ROUNDUP_DIGEST_TITLE_RE.search(t):
-        return True
-    if not name_in_title and len(_MULTI_COMPANY_COLON_RE.findall(s)) >= 3:
-        return True
-    return False
+def _is_procedural_category(cat: str) -> bool:
+    c = str(cat or "").strip()
+    return any(p in c for p in _PROCEDURAL_CATEGORIES)
 
 
 def _normalize_fact_core(text: str, stock_name: str = "", code: str = "") -> str:
@@ -525,13 +499,6 @@ async def collect_intraweek_facts(
             return False
         return True
 
-    def _is_fluff(title: str, snippet: str) -> bool:
-        return (
-            _is_etf_robo_news(title, snippet, stock_name=name)
-            or _is_tape_recap_robo_news(title, snippet)
-            or _is_digest_roundup_fluff(title, snippet, stock_name=name)
-        )
-
     def _push(kind: str, title: str, snippet: str, dt_s: str, url: str = "", source: str = "", risk: bool = False) -> bool:
         t = str(title or "").strip()
         s = str(snippet or "").strip()
@@ -559,41 +526,37 @@ async def collect_intraweek_facts(
         )
         return True
 
-    # Separate quota for announcements (max 4 non-risk items, prioritizing substantive filings over procedural attachments)
+    # Separate quota for announcements (max 4 items, sorting structured exchange categories rather than title regexes)
     in_week_anns = [
         a for a in (ann_res.get("items") or []) if isinstance(a, dict) and _in_week(str(a.get("date") or "")[:10])
     ]
-    in_week_anns.sort(
-        key=lambda a: (
-            0 if a.get("is_risk_flag") else (2 if _is_procedural_announcement(a.get("title") or "") else 1)
-        )
-    )
+    in_week_anns.sort(key=lambda a: (1 if _is_procedural_category(a.get("category") or "") else 0))
     ann_added = 0
     for a in in_week_anns:
         a_title = str(a.get("title") or "")
-        is_risk = bool(a.get("is_risk_flag"))
-        if not is_risk and _is_procedural_announcement(a_title) and ann_added >= 2:
+        a_cat = str(a.get("category") or "")
+        if _is_procedural_category(a_cat) and ann_added >= 2:
             continue
-        if not is_risk and ann_added >= 4:
+        if ann_added >= 4:
             continue
         dt_s = str(a.get("date") or "")[:10]
         if _push(
             "公司公告",
             a_title,
-            a.get("category") or "交易所正式披露公告",
+            a_cat or "交易所正式披露公告",
             dt_s,
             source="东方财富公告",
-            risk=is_risk,
+            risk=bool(a.get("is_risk_flag")),
         ):
             ann_added += 1
 
-    # Independent quota for stock news (up to 5 distinct substantive items, never starved by procedural announcements)
+    # Independent quota for stock news (up to 6 distinct items; semantic attribution handled directly by weekly_review LLM)
     news_added = 0
     for n in (news_res.get("items") or []):
         dt_s = str(n.get("date") or n.get("time") or "")
         n_title = str(n.get("title") or "")
         n_snip = str(n.get("content") or n.get("snippet") or "")
-        if _in_week(dt_s) and not _is_fluff(n_title, n_snip):
+        if _in_week(dt_s):
             if _push(
                 "周内资讯",
                 n_title,
@@ -603,7 +566,7 @@ async def collect_intraweek_facts(
                 source=n.get("media") or n.get("source") or "个股资讯",
             ):
                 news_added += 1
-                if news_added >= 5:
+                if news_added >= 6:
                     break
 
     web_added = 0
@@ -613,7 +576,7 @@ async def collect_intraweek_facts(
         w_dt = str(w.get("date") or "")
         w_title = str(w.get("title") or "")
         w_snip = str(w.get("snippet") or "")
-        if not _in_week(w_dt) or _is_fluff(w_title, w_snip):
+        if not _in_week(w_dt):
             continue
         if _push(
             "联网核验",
@@ -880,10 +843,6 @@ def _normalize_and_filter_lessons(raw_lessons: Any, ref_date_str: str | None = N
             ttl_days = int(item.get("ttl_days") or default_ttl)
         except (TypeError, ValueError):
             ttl_days = default_ttl
-
-        # Auto-quarantine unconditioned weekday superstitions or directional dogma so single-week noise isn't auto-injected
-        if _CALENDAR_SUPERSTITION_RE.search(txt) or _DIRECTIONAL_DOGMA_RE.search(txt):
-            tier = "OBSERVATION"
 
         curated.append(
             {
@@ -1317,20 +1276,15 @@ async def run_weekly_review(
         w_dt = str(wv.get("date") or "").strip()[:16]
         if not t or not _wv_date_in_window(w_dt):
             continue
-        if (
-            _is_etf_robo_news(t, w_snip, stock_name=name)
-            or _is_tape_recap_robo_news(t, w_snip)
-            or _is_digest_roundup_fluff(t, w_snip, stock_name=name)
-        ):
-            continue
         if _is_near_duplicate_fact(
             t, w_snip, seen_wv_title_cores, seen_wv_snip_grams, stock_name=name, code=code
         ):
             continue
         w_site = str(wv.get("site") or "Google Search").strip()
+        w_dom = str(wv.get("domain") or "").strip()
         w_url = str(wv.get("url") or "").strip()
         if not w_url or not w_url.startswith(("http://", "https://")):
-            w_url = _match_grounding_url(w_site, resp_gs)
+            w_url = _match_grounding_url(w_site, resp_gs, domain=w_dom)
         if w_url:
             used_gs_urls.add(w_url)
         intraweek_facts.append(
@@ -2043,17 +1997,7 @@ async def repair_existing_reviews_deterministic(db: Database) -> dict[str, Any]:
                 if (review_after_date and d_iso <= review_after_date) or (week_end_date and d_iso > week_end_date):
                     continue
             if f_kind == "公司公告":
-                is_risk = bool(f.get("is_risk_flag"))
-                if not is_risk and _is_procedural_announcement(f_title) and rep_ann_cnt >= 2:
-                    continue
-                if not is_risk and rep_ann_cnt >= 4:
-                    continue
-            else:
-                if (
-                    _is_etf_robo_news(f_title, f_snip, stock_name=name)
-                    or _is_tape_recap_robo_news(f_title, f_snip)
-                    or _is_digest_roundup_fluff(f_title, f_snip, stock_name=name)
-                ):
+                if rep_ann_cnt >= 4:
                     continue
             if _is_near_duplicate_fact(
                 f_title,

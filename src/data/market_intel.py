@@ -1288,7 +1288,6 @@ async def fetch_stock_announcements(code: str, limit: int = 12) -> dict[str, Any
         "f_node": "0",
         "s_node": "0",
     }
-    red_flags = ("减持", "解禁", "问询", "警示", "立案", "处罚", "亏损", "质押", "诉讼", "终止", "ST")
     try:
         data = await _get_json(url, params=params, timeout=8.0)
         rows = ((data.get("data") or {}).get("list")) or []
@@ -1307,7 +1306,7 @@ async def fetch_stock_announcements(code: str, limit: int = 12) -> dict[str, Any
                     "date": dt_s,
                     "title": title,
                     "category": "/".join(filter(None, cols)),
-                    "is_risk_flag": any(kw in title for kw in red_flags),
+                    "is_risk_flag": False,
                 }
             )
             if len(items) >= limit:
@@ -1315,56 +1314,6 @@ async def fetch_stock_announcements(code: str, limit: int = 12) -> dict[str, Any
         return {"status": "ok", "source": "em_announcements", "items": items}
     except Exception as exc:
         return {"status": "failed", "source": "em_announcements", "items": [], "error": str(exc)}
-
-
-_ETF_ROBO_MARKERS = (
-    "前十大权重股",
-    "前十大重仓股",
-    "前十大成份股",
-    "前十大成分股",
-    "以上所列股票仅为指数成份股",
-    "以上所列股票仅为指数成分股",
-    "跟踪指数",
-    "成份股中",
-    "成分股中",
-    "标的指数成分股",
-    "标的指数成份股",
-    "布局行业轮动机会",
-    "一键布局",
-    "场外联接",
-    "联接基金",
-)
-
-_TAPE_RECAP_ROBO_RE = re.compile(
-    r"(主力资金净买入|主力资金净卖出|主力资金净流入|主力资金净流出|"
-    r"融资净买入|融资净偿还|融券净卖出|龙虎榜快报|龙虎榜数据|"
-    r"站上五日均线|跌破五日均线|盘中快速反弹|盘中快速回调|主力资金监控|"
-    r"资金流出榜|资金流入榜|附名单|附股|\d+家公司获机构调研|\d+股筹码连续.*集中)"
-)
-
-_A_SHARE_CODE_IN_TEXT_RE = re.compile(r"(?<!\d)(?:00|30|60|68)\d{4}(?!\d)")
-
-
-def _is_etf_robo_news(title: str, snippet: str, stock_name: str = "") -> bool:
-    """Detect automated ETF constituent/weighting robo-articles that only mention the stock in a top-10 list."""
-    t = (title or "").strip()
-    s = (snippet or "").strip()
-    hay = f"{t} {s}"
-    if any(m in hay for m in _ETF_ROBO_MARKERS):
-        return True
-    clean_name = re.sub(r"^(\*?st|s\*st)", "", (stock_name or "").strip(), flags=re.IGNORECASE).strip()
-    if "etf" in t.lower() and (not clean_name or clean_name not in t):
-        return True
-    return False
-
-
-def _is_tape_recap_robo_news(title: str, snippet: str = "") -> bool:
-    """Detect machine-generated intraday/capital-flow recap & multi-stock table-dump filler."""
-    if _TAPE_RECAP_ROBO_RE.search(title or ""):
-        return True
-    if snippet and len(set(_A_SHARE_CODE_IN_TEXT_RE.findall(snippet))) >= 3:
-        return True
-    return False
 
 
 def _months_since(date_str: str, ref_dt: datetime | None = None) -> float | None:
@@ -1451,69 +1400,40 @@ def _format_survey_qa_evidence(qa0: dict[str, Any], ref_dt: datetime | None = No
     )
 
 
-def _news_dedupe_keys(title: str, snippet: str) -> tuple[str, str]:
-    """Compute cross-date template title key & snippet fingerprint to drop repetitive ETF/reprint filler."""
-    t_no_num = re.sub(r"[\d.%+-]+", "", (title or "").lower())
-    t_clean = re.sub(r"(上涨|下跌|涨|跌|涨幅|跌幅|今日|最新|截至|年月日)", "", t_no_num)
-    t_key = re.sub(r"[\s\W_]+", "", t_clean)[:22]
-    s_no_num = re.sub(r"[\d.%+-]+", "", (snippet or "").lower())
-    s_key = re.sub(r"[\s\W_]+", "", s_no_num)[:28]
-    return t_key, s_key
-
-
-def _filter_and_cap_stock_news(
-    rows: list[dict[str, Any]],
-    stock_name: str = "",
-    limit: int = 12,
-    max_etf_items: int = 1,
-) -> list[dict[str, Any]]:
-    """Deduplicate news rows, drop tape-recap robo-filler, and cap cross-ETF constituent robo-articles to <= max_etf_items."""
-    primary_items: list[dict[str, Any]] = []
-    etf_items: list[dict[str, Any]] = []
-    seen_title_keys: set[str] = set()
-    seen_snippet_keys: set[str] = set()
+def _extract_raw_stock_news(rows: list[dict[str, Any]], limit: int = 15) -> list[dict[str, Any]]:
+    """Strip HTML highlight tags and exact duplicate titles; semantic relevance & anti-spam curation is delegated to the LLM."""
+    out: list[dict[str, Any]] = []
+    seen_titles: set[str] = set()
     for r in rows or []:
         title = str(r.get("title") or "").replace("<em>", "").replace("</em>", "").strip()
-        content = str(r.get("content") or r.get("snippet") or "").replace("<em>", "").replace("</em>", "").strip()[:220]
+        content = str(r.get("content") or r.get("snippet") or "").replace("<em>", "").replace("</em>", "").strip()[:240]
         dt_s = str(r.get("date") or "")[:16]
         if not title:
             continue
-        if _is_tape_recap_robo_news(title, content):
-            continue
-        t_key, s_key = _news_dedupe_keys(title, content)
-        if (t_key and t_key in seen_title_keys) or (len(s_key) >= 18 and s_key in seen_snippet_keys):
-            continue
-        is_etf = _is_etf_robo_news(title, content, stock_name=stock_name)
-        if is_etf and len(etf_items) >= max_etf_items:
+        t_key = re.sub(r"[\s\W_]+", "", title.lower())
+        if t_key and t_key in seen_titles:
             continue
         if t_key:
-            seen_title_keys.add(t_key)
-        if len(s_key) >= 18:
-            seen_snippet_keys.add(s_key)
-        entry = {
-            "date": dt_s,
-            "source": r.get("mediaName") or r.get("source") or "东财资讯",
-            "title": title,
-            "snippet": content,
-            "url": r.get("url") or "",
-        }
-        if is_etf:
-            etf_items.append(entry)
-        else:
-            primary_items.append(entry)
-            if len(primary_items) >= limit:
-                break
-    out = primary_items[:limit]
-    if len(out) < limit and etf_items:
-        out.extend(etf_items[: min(max_etf_items, limit - len(out))])
+            seen_titles.add(t_key)
+        out.append(
+            {
+                "date": dt_s,
+                "source": r.get("mediaName") or r.get("source") or "东财资讯",
+                "title": title,
+                "snippet": content,
+                "url": r.get("url") or "",
+            }
+        )
+        if len(out) >= limit:
+            break
     return out
 
 
-async def fetch_stock_news(code: str, name: str = "", limit: int = 12) -> dict[str, Any]:
-    """Fetch recent stock news via Eastmoney search/news API with template/reprint dedupe & ETF robo-news cap."""
+async def fetch_stock_news(code: str, name: str = "", limit: int = 15) -> dict[str, Any]:
+    """Fetch recent stock news via Eastmoney search/news API (lossless raw candidates for LLM curation)."""
     keyword = name.strip() or code
     url = "https://search-api-web.eastmoney.com/search/jsonp"
-    fetch_size = max(limit * 3, 36)
+    fetch_size = max(limit * 2, 24)
     inner = {
         "uid": "",
         "keyword": keyword,
@@ -1541,7 +1461,7 @@ async def fetch_stock_news(code: str, name: str = "", limit: int = 12) -> dict[s
             text = text[3:-1]
         data = json.loads(text)
         rows = ((data.get("result") or {}).get("cmsArticleWebOld")) or []
-        items = _filter_and_cap_stock_news(rows, stock_name=name, limit=limit, max_etf_items=1)
+        items = _extract_raw_stock_news(rows, limit=limit)
         return {"status": "ok", "source": "em_stock_news", "items": items}
     except Exception as exc:
         return {"status": "failed", "source": "em_stock_news", "items": [], "error": str(exc)}
@@ -2578,67 +2498,6 @@ def _annotate_pre_ex_rights_price(
     return f" [除权前未复权价，按{'/'.join(labels)}折算现口径≈{adj}元]"
 
 
-_MACRO_TELEGRAPH_KWS = (
-    "央行", "人民银行", "美联储", "降息", "加息", "降准", "LPR", "MLF", "社融", "PMI", "CPI", "PPI", "GDP",
-    "发改委", "证监会", "国务院", "国常会", "政治局", "关税", "离岸人民币", "在岸人民币", "人民币汇率", "美元指数", "美债", "中债", "特别国债",
-    "A股", "上证", "沪指", "深成指", "创业板", "科创50", "北向资金", "两融", "沪深两市成交",
-    "纳斯达克", "纳指", "道指", "标普500", "费城半导体",
-)
-_NOISE_TELEGRAPH_KWS = (
-    "地震", "暴雨", "强降雨", "台风", "降雪", "暴雪", "雨雪", "冰冻", "高速公路路段",
-    "天气", "气象", "车祸", "火灾", "溺水", "足球", "篮球", "演唱会",
-    "英国30年期", "英国10年期", "日本国债", "伊朗经济",
-)
-_OTHER_COMPANY_FLASH_RE = re.compile(r"^【?[^】\s：:]{2,14}(?:（\d{5,6}\.[A-Z]{2}）|\(\d{5,6}\.[A-Z]{2}\))?[：:]")
-
-
-def _filter_telegraph_for_stock(
-    items: list[dict[str, Any]],
-    stock_name: str,
-    stock_keywords: list[str],
-    max_items: int = 6,
-) -> list[dict[str, Any]]:
-    """Keep only macro/market-wide or stock/industry-relevant telegraph flashes; drop local/irrelevant noise."""
-    direct_name = (stock_name or "").strip()
-    clean_kws = [
-        k.strip().rstrip("ⅠⅡⅢ123")
-        for k in ([stock_name] + stock_keywords)
-        if k and len(k.strip().rstrip("ⅠⅡⅢ123")) >= 2
-    ]
-    # Deduplicate preserving order
-    clean_kws = list(dict.fromkeys(clean_kws))
-    out: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for tel in items or []:
-        text = f"{tel.get('title', '')} {tel.get('content', '')}".strip()
-        if not text:
-            continue
-        sig = re.sub(r"[\s\W_]+", "", text.lower())[:28]
-        if sig in seen:
-            continue
-        is_direct_stock = bool(direct_name and direct_name in text)
-        is_stock_rel = is_direct_stock or any(kw in text for kw in clean_kws)
-        # Drop single-company corporate flashes (e.g. "【中国船舶租赁：拟购买船舶...9918万美元】") unrelated to this stock
-        if not is_stock_rel and (
-            ".HK）" in text
-            or ".HK)" in text
-            or (_OTHER_COMPANY_FLASH_RE.match(text) and not any(g in text[:18] for g in ("央行", "证监会", "发改委", "国务院", "财政部", "商务部", "工信部", "统计局", "海关总署", "美联储")))
-        ):
-            continue
-        is_macro = any(kw in text for kw in _MACRO_TELEGRAPH_KWS) or (
-            "财政部" in text and "美国财政部" not in text
-        )
-        # Weather/traffic/sports noise should not slip through merely because a ministry name (e.g. "交通运输部") hit a generic board tag
-        is_noise = any(kw in text for kw in _NOISE_TELEGRAPH_KWS) and not is_direct_stock
-        if is_noise or (not is_stock_rel and not is_macro):
-            continue
-        seen.add(sig)
-        out.append(tel)
-        if len(out) >= max_items:
-            break
-    return out
-
-
 def _match_stock_comparison_boards(
     all_boards: list[dict[str, Any]],
     stock_boards: list[dict[str, Any]] | None = None,
@@ -3346,45 +3205,16 @@ async def build_stock_evidence_packet(
         if m_parts:
             _add_ev("M", "宏观利率与PMI景气", "；".join(m_parts) + "。", "em_macro_rates_pmi", mr.get("rates_date", ""))
 
-    # Announcements, News (cross-deduplicated against announcement mirror reposts) & Relevance-Filtered Telegraph
-    def _ann_event_core(raw_title: str) -> str:
-        t = str(raw_title or "").strip()
-        for tok in filter(None, [resolved_name, norm.code]):
-            t = t.replace(tok, "")
-        t = re.sub(r"(?:股份有限公司|有限公司|股份|关于|完成|的公告|公告)$", "", t)
-        t = re.sub(r"(?:股份有限公司|有限公司|关于|的公告|公告)", "", t)
-        return re.sub(r"[\s\W_]+", "", t.lower())
+    # Announcements, raw Stock News & raw Telegraph (curated semantically by LLM before debate)
+    raw_stock_news = list(news_res.get("items") or [])[:15]
+    raw_telegraph = list(market_ctx["cls_telegraph"].get("items") or [])[:20]
 
-    ann_cores: list[str] = []
     for ann in (ann_res.get("items") or [])[:8]:
-        flag = "【风险关注】" if ann.get("is_risk_flag") else ""
-        _add_ev("A", "公司公告", f"{flag}[{ann['category']}] {ann['title']}", "em_announcements", ann["date"])
-        ac = _ann_event_core(ann.get("title") or "")
-        if len(ac) >= 6:
-            ann_cores.append(ac)
-
-    added_news = 0
-    for news in news_res.get("items") or []:
-        if added_news >= 8:
-            break
-        nc = _ann_event_core(news.get("title") or "")
-        if len(nc) >= 6 and any(nc == ac or (len(nc) >= 8 and (nc in ac or ac in nc)) for ac in ann_cores):
-            continue
+        cat_lbl = f"[{ann['category']}] " if ann.get("category") else ""
+        _add_ev("A", "公司公告", f"{cat_lbl}{ann['title']}", "em_announcements", ann["date"])
+    for news in raw_stock_news[:8]:
         _add_ev("N", "个股资讯", f"{news['title']} — {news['snippet']}", news["source"], news["date"])
-        added_news += 1
-    stock_rel_kws = [
-        str((profile_res.get("data") or {}).get("industry") or ""),
-        str((org_res.get("consensus") or {}).get("industry_board") or ""),
-        *(sb["name"] for sb in (major_events_res.get("stock_boards") or [])[:4]),
-        *(str(th.get("board_name") or "") for th in (themes_res.get("items") or [])[:6]),
-    ]
-    filtered_tels = _filter_telegraph_for_stock(
-        market_ctx["cls_telegraph"].get("items") or [],
-        stock_name=resolved_name,
-        stock_keywords=stock_rel_kws,
-        max_items=6,
-    )
-    for tel in filtered_tels:
+    for tel in raw_telegraph[:6]:
         _add_ev("W", "财联社电报", f"{tel['title']} {tel['content']}".strip(), "cls_telegraph", tel["time"])
 
     # Source health summary
@@ -3450,6 +3280,8 @@ async def build_stock_evidence_packet(
         "fund_flow": fund_flow_res.get("summary") if fund_flow_res.get("status") == "ok" else None,
         "lockup": lockup_res,
         "market_context": market_ctx,
+        "raw_stock_news": raw_stock_news,
+        "raw_telegraph": raw_telegraph,
         "evidence_items": evidence_items,
         "review_checklist": memories,
         "applied_memory_ids": [int(m["id"]) for m in memories if m.get("id") is not None],

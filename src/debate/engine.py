@@ -11,11 +11,7 @@ from typing import Any, Awaitable, Callable
 
 from urllib.parse import urlparse
 
-from src.data.market_intel import (
-    _is_etf_robo_news,
-    _is_tape_recap_robo_news,
-    build_stock_evidence_packet,
-)
+from src.data.market_intel import build_stock_evidence_packet
 from src.data.symbols import normalize_a_share_symbol
 from src.db import Database, now_iso
 from src.debate.prompts import (
@@ -401,196 +397,10 @@ async def _call_json_gemini(
 
 
 def _normalize_title_key(title: str) -> str:
-    cleaned = re.sub(r"[\s\W_]+", "", (title or "").lower())
-    return cleaned[:24]
-
-
-def _canonical_event_key(title: str, stock_name: str = "", code: str = "") -> str:
-    """Strip media names, bracket tags, stock/company prefixes so cross-site reprints of the same announcement match."""
-    t = str(title or "").strip()
-    # Drop trailing media suffix like "|上海证券报", "- CFi.CN 中财网", "_股票频道_证券之星"
-    t = re.split(r"\s*[\|｜\-—_]\s*(?=.{2,24}$)", t)[0]
-    t = re.sub(r"^(\[[^\]]{1,16}\]|【[^】]{1,16}】)\s*", "", t)
-    t = re.sub(r"\([^)]*\)|（[^）]*）", "", t)
-    # Standard A-share announcement titles ("江苏XX股份有限公司关于...公告") anchor cleanly on "关于"
-    gy_idx = t.find("关于")
-    if 0 < gy_idx <= 20:
-        t = t[gy_idx:]
-    if stock_name:
-        t = t.replace(stock_name, "")
-    if code:
-        t = t.replace(code, "")
-    t = re.sub(r"(股份有限公司|有限公司|股份|集团|披露|公告称)", "", t)
-    cleaned = re.sub(r"[\s\W_]+", "", t.lower())
-    return cleaned[:20]
-
-
-def _snippet_fingerprint(snippet: str) -> str:
-    s = re.sub(r"[\d.%+-]+", "", (snippet or "").lower())
-    return re.sub(r"[\s\W_]+", "", s)[:26]
-
-
-def _is_web_item_relevant(
-    title: str,
-    snippet: str,
-    stock_name: str,
-    code: str,
-    industry: str = "",
-    allow_industry: bool = False,
-) -> bool:
-    """Filter out unrelated-stock noise from web search results."""
-    haystack = f"{title} {snippet}".lower()
-    clean_name = re.sub(r"^(\*?st|s\*st)", "", (stock_name or "").strip(), flags=re.IGNORECASE).strip().lower()
-    code_l = (code or "").strip().lower()
-
-    if clean_name and clean_name in haystack:
-        return True
-    if code_l and code_l in haystack:
-        return True
-    if allow_industry and industry:
-        ind_clean = industry.strip().lower()
-        if ind_clean and len(ind_clean) >= 2 and ind_clean in haystack:
-            return True
-    return False
-
-
-_WEB_CLICKBAIT_PR_MARKERS = (
-    "加微信",
-    "免费领牛股",
-    "诊股神器",
-    "内参资料",
-    "点击领取",
-    "主力建仓密码",
-    "涨停复制",
-    "股吧热帖汇总",
-    "风险提示：基金有风险",
-    "风险提示:基金有风险",
-)
-
-_AUTH_PRIMARY_DOMAINS = (
-    "cninfo.com.cn",
-    "sseinfo.com",
-    "sse.com.cn",
-    "szse.cn",
-    "bse.cn",
-    "csrc.gov.cn",
-    "gov.cn",
-    "hkexnews.hk",
-    "sec.gov",
-)
-
-_MAINSTREAM_FIN_DOMAINS = (
-    "cls.cn",
-    "stcn.com",
-    "cs.com.cn",
-    "cnstock.com",
-    "yicai.com",
-    "caixin.com",
-    "21jingji.com",
-    "jiemian.com",
-    "wallstreetcn.com",
-    "nbd.com.cn",
-    "eeo.com.cn",
-    "xinhuanet.com",
-    "news.cn",
-    "people.com.cn",
-    "reuters.com",
-    "bloomberg.com",
-    "ft.com",
-    "wsj.com",
-    "eastmoney.com",
-)
-
-_UGC_SOFT_SUBDOMAINS = (
-    "guba.eastmoney.com",
-    "caifuhao.eastmoney.com",
-    "wap.eastmoney.com/caifuhao",
-)
-
-
-def _is_web_robo_spam(title: str, snippet: str, stock_name: str = "") -> bool:
-    """Filter machine-generated tape/capital-flow recaps, ETF constituent soft-articles, and PR clickbait."""
-    t = (title or "").strip()
-    s = (snippet or "").strip()
-    hay = f"{t} {s}"
-    if any(m in hay for m in _WEB_CLICKBAIT_PR_MARKERS):
-        return True
-    if _is_tape_recap_robo_news(t, s):
-        return True
-    if _is_etf_robo_news(t, s, stock_name=stock_name):
-        return True
-    return False
-
-
-def _classify_web_source_tier(url: str, site: str = "") -> tuple[int, str]:
-    """Classify web search URLs into source reliability tiers so LLMs discount soft-articles/PR."""
-    u = (url or "").strip().lower()
-    host = ""
-    try:
-        host = (urlparse(u).netloc or "").lower().split(":")[0]
-    except Exception:
-        host = ""
-    if any(sub in u for sub in _UGC_SOFT_SUBDOMAINS):
-        return 2, "一般网媒/需甄别软文"
-    if host and any(host == d or host.endswith("." + d) for d in _AUTH_PRIMARY_DOMAINS):
-        return 0, "权威一手"
-    if host and any(host == d or host.endswith("." + d) for d in _MAINSTREAM_FIN_DOMAINS):
-        return 1, "主流财经"
-    site_l = (site or "").strip().lower()
-    is_ugc_portal = any(
-        k in site_l
-        for k in ("股吧", "财富号", "雪球", "自媒体", "百家号", "网易号", "搜狐号", "知乎", "微博", "抖音")
-    )
-    if any(
-        k in site_l
-        for k in (
-            "巨潮", "上交所", "上海证券交易所", "深交所", "深圳证券交易所", "北交所", "北京证券交易所",
-            "证监会", "互动易", "上证e互动", "e互动",
-            "海关总署", "发改委", "工信部", "商务部", "财政部", "统计局", "央行", "中国人民银行", "国资委",
-            "水利部", "科技部", "交通运输部", "自然资源部", "生态环境部", "国防部", "住建部", "农业农村部",
-            "应急管理部", "国家能源局", "国家医保局", "药监局", "外管局", "金融监管总局",
-            "工信局", "工业和信息化", "发改局", "科技创新局", "海事局", "气象局",
-            "中国政府采购网", "政府采购", "公共资源交易", "全国公共资源",
-            "ustr", "美国贸易代表", "sec", "imo", "国际海事组织", "ukmto", "jmic",
-            "baltic exchange", "波罗的海交易所", "opec", "eia", "iea", "imf", "美联储",
-        )
-    ):
-        return 0, "权威一手"
-    if not is_ugc_portal and any(
-        k in site_l
-        for k in ("三季报", "半年报", "中报", "一季报", "年报", "季报", "招股书", "官网")
-    ):
-        return 0, "权威一手"
-    if not is_ugc_portal and "公告" in site_l:
-        if any(p in site_l for p in ("新浪", "搜狐", "网易", "腾讯", "东方财富", "signal ocean", "天眼查")):
-            return 1, "主流财经"
-        return 0, "权威一手"
-    if any(
-        k in site_l
-        for k in (
-            "财联社", "证券时报", "中国证券报", "上海证券报", "证券日报", "第一财经", "财新",
-            "每日经济新闻", "21世纪经济报道", "21财经", "南方财经", "界面新闻", "澎湃",
-            "人民日报", "新华社", "新华网", "央视", "经济日报", "经济参考报", "联合早报", "南华早报",
-            "路透", "reuters", "彭博", "bloomberg", "wsj", "financial times", "gibson", "clarksons", "克拉克森",
-            "signal ocean", "s&p global", "bimco", "百川盈孚", "上海有色", "smm", "我的钢铁", "mysteel",
-        )
-    ):
-        return 1, "主流财经"
-    return 2, "一般网媒/需甄别软文"
+    return re.sub(r"[\s\W_]+", "", (title or "").lower())
 
 
 _BARE_DOMAIN_TITLE_RE = re.compile(r"^[a-z0-9-]+(?:\.[a-z0-9-]+)+$", re.IGNORECASE)
-
-
-def _web_fact_ngrams(text: str, stock_name: str = "", code: str = "", n: int = 3) -> set[str]:
-    s = str(text or "").strip()
-    for tok in filter(None, [(stock_name or "").strip(), (code or "").strip()]):
-        s = s.replace(tok, "")
-    s = re.sub(r"(?:上证e互动|深交所互动易|互动易|在互动平台表示|发布公告称|公告称|明确回应称|回复投资者称|集中澄清)", "", s)
-    norm = re.sub(r"[\s\W_]+", "", s.lower())[:140]
-    if len(norm) < n:
-        return {norm} if norm else set()
-    return {norm[i : i + n] for i in range(len(norm) - n + 1)}
 
 
 def _dedupe_web_items(
@@ -598,75 +408,175 @@ def _dedupe_web_items(
     seen_urls: set[str],
     seen_titles: set[str],
     dim_label: str = "",
-    stock_name: str = "",
-    code: str = "",
-    industry: str = "",
-    allow_industry: bool = False,
-    seen_snippets: set[str] | None = None,
-    seen_grams: list[tuple[str, set[str]]] | None = None,
 ) -> list[dict[str, str]]:
-    ranked_out: list[tuple[int, dict[str, str]]] = []
-    check_rel = bool(stock_name or code)
-    snip_set = seen_snippets if seen_snippets is not None else set()
-    gram_list = seen_grams if seen_grams is not None else []
+    """Pure exact-URL / exact-title structural deduplication.
+
+    Zero keyword cropping and zero static media-tier stickers: semantic relevance,
+    event deduplication, and source authority evaluation belong 100% to the LLM.
+    """
+    out: list[dict[str, str]] = []
     for raw in items or []:
         if not isinstance(raw, dict):
             continue
         title = str(raw.get("title") or "").strip()
-        snippet = str(raw.get("snippet") or "").strip()
         url = str(raw.get("url") or "").strip()
-        item_date = str(raw.get("date") or "").strip()[:10]
         if not title and not url:
             continue
-        if _is_web_robo_spam(title, snippet, stock_name=stock_name):
-            continue
-        if check_rel and not _is_web_item_relevant(
-            title, snippet, stock_name, code, industry=industry, allow_industry=allow_industry
-        ):
-            continue
         t_key = _normalize_title_key(title)
-        ev_key = _canonical_event_key(title, stock_name=stock_name, code=code)
-        s_key = _snippet_fingerprint(snippet)
-        if (
-            (url and url in seen_urls)
-            or (t_key and t_key in seen_titles)
-            or (len(ev_key) >= 8 and ev_key in seen_titles)
-            or (len(s_key) >= 18 and s_key in snip_set)
-        ):
-            continue
-        combined_grams = _web_fact_ngrams(f"{title} {snippet}", stock_name=stock_name, code=code, n=3)
-        is_near_dup = False
-        if len(combined_grams) >= 10:
-            for prev_date, prev_g in gram_list:
-                inter = len(combined_grams & prev_g)
-                union = len(combined_grams | prev_g)
-                smaller = min(len(combined_grams), len(prev_g))
-                same_day = bool(item_date and prev_date and item_date == prev_date)
-                jaccard_ok = union > 0 and (inter / union) >= (0.24 if same_day else 0.45)
-                subset_ok = same_day and smaller > 0 and (inter / smaller) >= 0.36
-                if jaccard_ok or subset_ok:
-                    is_near_dup = True
-                    break
-        if is_near_dup:
+        if (url and url in seen_urls) or (t_key and t_key in seen_titles):
             continue
         if url:
             seen_urls.add(url)
         if t_key:
             seen_titles.add(t_key)
-        if len(ev_key) >= 8:
-            seen_titles.add(ev_key)
-        if len(s_key) >= 18:
-            snip_set.add(s_key)
-        if len(combined_grams) >= 10:
-            gram_list.append((item_date, combined_grams))
-        tier_rank, tier_label = _classify_web_source_tier(url, site=str(raw.get("site") or ""))
         entry = dict(raw)
-        entry["source_tier"] = tier_label
         if dim_label:
             entry["dim_label"] = dim_label
-        ranked_out.append((tier_rank, entry))
-    ranked_out.sort(key=lambda pair: pair[0])
-    return [entry for _, entry in ranked_out]
+        out.append(entry)
+    return out
+
+
+_DOSSIER_CURATOR_SYSTEM = (
+    "你是 A 股投研卷宗的非结构化语义去重与相关性甄别助手。\n"
+    "【铁律：只输出保留项的整数下标 JSON，严禁改写或摘要任何原文！】\n"
+    "请结合该公司的真实主营业务、核心题材与已知官方公告，对以下三组原始候选条目做纯粹的语义筛选：\n"
+    "1. `keep_news`（从候选个股资讯 N 中挑出 0~8 条）：保留有实质经营/订单/产品/行业/治理信息的新闻；剔除①与已知官方公告内容完全重复的媒体转述通稿、②纯复述当日涨跌幅/主力资金流/融资融券的机器盘口快报、③仅在多股名单或 ETF 十大权重股里顺带一提本股的凑数稿。\n"
+    "2. `keep_telegraph`（从候选财联社 7x24 电报 W 中挑出 0~6 条）：保留①影响 A 股整体风险偏好与流动性的重大宏观/央行/监管/汇率/外盘电报，以及②对该公司的真实主营业务、上下游原材料、运价/产品价格或关联赛道有实质传导的电报；剔除与该公司商业逻辑无关的气象灾害、地方交通、体育娱乐或其他无关个股快讯。\n"
+    "3. `keep_web`（从联网检索 G 中剔除重复与垃圾）：**凡属独立的外部增量事实（包括未直接点名本股但影响其定价的海外产业链、海事/地缘、大宗原料、部委政策、竞品财报等）一律保留**！仅剔除：①与其他 G 条目或已知官方公告语义重复的同一事件（保留信息最完整/出处最权威的那一条）、②无具体事实的纯吹票广告或资金流复读机、③关键词搜索引擎误召回的与本标的及行业完全无关的其他个股杂讯。\n"
+    "严格只输出合法 JSON 对象：{\"keep_news\": [整数下标...], \"keep_telegraph\": [整数下标...], \"keep_web\": [整数下标...]}"
+)
+
+
+async def curate_unstructured_dossier(
+    cleaning_client: Any,
+    packet: dict[str, Any],
+    r1_web_items: list[dict[str, str]],
+    tracker: TokenTracker | None = None,
+    stage_name: str = "dossier_curation",
+) -> list[dict[str, str]]:
+    """Semantically curate [N] news, [W] telegraph, and [G] web items by index using the fast LLM (zero text rewrite)."""
+    raw_news = list(packet.get("raw_stock_news") or [])
+    raw_tels = list(packet.get("raw_telegraph") or [])
+    web_list = list(r1_web_items or [])
+
+    if not cleaning_client or not getattr(cleaning_client, "api_key", ""):
+        return web_list
+    if not raw_news and not raw_tels and not web_list:
+        return web_list
+
+    ev_items = list(packet.get("evidence_items") or [])
+    base_evs = [ev for ev in ev_items if ev.get("category") not in {"个股资讯", "财联社电报"}]
+    ann_lines = [
+        f"- ({ev.get('date', '')}) {ev.get('text', '')}"
+        for ev in base_evs
+        if ev.get("source") == "em_announcements"
+    ]
+    biz_lines = [
+        str(ev.get("text") or "")[:180]
+        for ev in base_evs
+        if ev.get("source") in {"em_stock_info", "em_main_business", "em_core_themes"}
+    ]
+
+    prompt_parts = [
+        f"标的：{packet.get('name', '')} ({packet.get('symbol', '')})",
+        "公司主营与题材：\n" + ("\n".join(biz_lines) if biz_lines else "无"),
+        "已知官方公告（勿在资讯/检索中重复保留同一公告转述）：\n" + ("\n".join(ann_lines) if ann_lines else "无"),
+    ]
+    if raw_news:
+        prompt_parts.append(
+            "候选个股资讯 N：\n"
+            + "\n".join(
+                f"[{i}] ({n.get('date', '')} | {n.get('source', '')}) {n.get('title', '')} — {str(n.get('snippet', ''))[:120]}"
+                for i, n in enumerate(raw_news)
+            )
+        )
+    if raw_tels:
+        prompt_parts.append(
+            "候选 7x24 电报 W：\n"
+            + "\n".join(
+                f"[{i}] ({t.get('time', '')}) {t.get('title', '')} {str(t.get('content', ''))[:120]}".strip()
+                for i, t in enumerate(raw_tels)
+            )
+        )
+    if web_list:
+        prompt_parts.append(
+            "候选联网检索 G：\n"
+            + "\n".join(
+                f"[{i}] ({w.get('date', '')} | {w.get('site', '')}) {w.get('title', '')} — {str(w.get('snippet', ''))[:130]}"
+                for i, w in enumerate(web_list)
+            )
+        )
+
+    try:
+        resp = await cleaning_client.chat(
+            system_prompt=_DOSSIER_CURATOR_SYSTEM,
+            user_prompt="\n\n".join(prompt_parts),
+            temperature=0.0,
+            json_mode=True,
+        )
+        if tracker is not None:
+            tracker.add(stage_name, resp)
+        parsed = extract_json_object(resp.text)
+    except Exception as exc:
+        logger.warning("LLM dossier curation skipped cleanly (using raw items): %s", exc)
+        return web_list
+
+    if not isinstance(parsed, dict) or not any(k in parsed for k in ("keep_news", "keep_telegraph", "keep_web")):
+        return web_list
+
+    def _pick_indices(raw_idx: Any, total: int, cap: int) -> list[int] | None:
+        if not isinstance(raw_idx, list):
+            return None
+        picked: list[int] = []
+        seen_i: set[int] = set()
+        for val in raw_idx:
+            try:
+                idx = int(val)
+            except (TypeError, ValueError):
+                continue
+            if 0 <= idx < total and idx not in seen_i:
+                seen_i.add(idx)
+                picked.append(idx)
+                if len(picked) >= cap:
+                    break
+        return picked
+
+    n_idx = _pick_indices(parsed.get("keep_news"), len(raw_news), 8)
+    w_idx = _pick_indices(parsed.get("keep_telegraph"), len(raw_tels), 6)
+    g_idx = _pick_indices(parsed.get("keep_web"), len(web_list), max(len(web_list), 1))
+
+    if raw_news or raw_tels:
+        selected_news = [raw_news[i] for i in n_idx] if n_idx is not None else raw_news[:8]
+        selected_tels = [raw_tels[i] for i in w_idx] if w_idx is not None else raw_tels[:6]
+        rebuilt = list(base_evs)
+        next_eid = len(rebuilt)
+        for n in selected_news:
+            next_eid += 1
+            rebuilt.append(
+                {
+                    "id": f"N{next_eid}",
+                    "category": "个股资讯",
+                    "source": n.get("source") or "东财资讯",
+                    "date": n.get("date") or "",
+                    "text": f"{n.get('title', '')} — {n.get('snippet', '')}",
+                }
+            )
+        for t in selected_tels:
+            next_eid += 1
+            rebuilt.append(
+                {
+                    "id": f"W{next_eid}",
+                    "category": "财联社电报",
+                    "source": "cls_telegraph",
+                    "date": t.get("time") or "",
+                    "text": f"{t.get('title', '')} {t.get('content', '')}".strip(),
+                }
+            )
+        packet["evidence_items"] = rebuilt
+
+    if g_idx is not None and web_list:
+        return [web_list[i] for i in g_idx]
+    return web_list
 
 
 def _build_packet_search_context(packet: dict[str, Any]) -> str:
@@ -706,17 +616,15 @@ def _merge_r1_web_for_shared_dossier(
     bull_web: list[dict[str, str]],
     bear_web: list[dict[str, str]],
 ) -> list[dict[str, str]]:
-    """Combine all Round-1 verified web items into one lossless, tier-sorted list for the shared dossier."""
-    tier_order = {"权威一手": 0, "主流财经": 1, "一般网媒/需甄别软文": 2}
+    """Combine all Round-1 external web items into one lossless list for the shared dossier."""
     combined: list[dict[str, str]] = []
     seen_keys: set[str] = set()
     for item in list(shared_web or []) + list(bull_web or []) + list(bear_web or []):
-        k = (str(item.get("url") or "").strip() or str(item.get("title") or "").strip()).lower()
+        k = (str(item.get("url") or "").strip() or _normalize_title_key(str(item.get("title") or ""))).lower()
         if not k or k in seen_keys:
             continue
         seen_keys.add(k)
         combined.append(item)
-    combined.sort(key=lambda x: tier_order.get(str(x.get("source_tier") or ""), 2))
     return combined
 
 
@@ -733,7 +641,11 @@ def _collect_provenance_sources(
     for x in web_items or []:
         u = str(x.get("url") or "").strip()
         if not u and gs_pool:
-            matched_u = _match_grounding_url(str(x.get("site") or ""), gs_pool)
+            matched_u = _match_grounding_url(
+                str(x.get("site") or ""),
+                gs_pool,
+                domain=str(x.get("domain") or ""),
+            )
             if matched_u:
                 u = matched_u
                 x["url"] = matched_u
@@ -760,7 +672,6 @@ def _collect_provenance_sources(
         if not u or u in seen_urls:
             continue
         is_bare_domain = bool(_BARE_DOMAIN_TITLE_RE.match(t)) or t == u
-        # Suppress uninformative bare-domain grounding cards (e.g. youtube.com, sohu.com) when structured items already exist
         if has_structured and is_bare_domain:
             continue
         if is_bare_domain:
@@ -786,19 +697,17 @@ async def _run_round1_web_research(
     tracker: TokenTracker | None = None,
     known_context: str = "",
 ) -> tuple[list[dict[str, str]], list[dict[str, str]], list[dict[str, str]], set[str], set[str], int, list[str]]:
-    """Run incremental web research (Gemini native Google Search or 4-dimension external search) with anti-spam filtering."""
+    """Run incremental web research without post-LLM keyword cropping or static media-tier stickers."""
     yr = str(datetime.now().year)
     focus_short = f" {custom_focus.strip()[:12]}" if custom_focus and custom_focus.strip() else ""
     ind_str = (industry or "").strip().rstrip("ⅠⅡⅢ123") or "行业"
 
     seen_urls: set[str] = set()
     seen_titles: set[str] = set()
-    seen_snippets: set[str] = set()
-    seen_grams: list[tuple[str, set[str]]] = []
     for ann_t in existing_ann_titles or []:
-        ev_k = _canonical_event_key(ann_t, stock_name=stock_name, code=code)
-        if len(ev_k) >= 8:
-            seen_titles.add(ev_k)
+        ak = _normalize_title_key(ann_t)
+        if ak:
+            seen_titles.add(ak)
     shared_web: list[dict[str, str]] = []
     bull_web: list[dict[str, str]] = []
     bear_web: list[dict[str, str]] = []
@@ -815,33 +724,13 @@ async def _run_round1_web_research(
         if tracker is not None:
             for resp in g_res.get("responses") or []:
                 tracker.add("gemini_search_r1", resp)
-        raw_items = g_res.get("items") or []
-        for it in raw_items:
-            allow_ind = bool(it.get("allow_industry"))
+        for it in g_res.get("items") or []:
             cleaned_one = _dedupe_web_items(
                 [it],
                 seen_urls,
                 seen_titles,
                 dim_label=str(it.get("dim_label") or ""),
-                stock_name=stock_name,
-                code=code,
-                industry=ind_str,
-                allow_industry=allow_ind,
-                seen_snippets=seen_snippets,
-                seen_grams=seen_grams,
             )
-            if not cleaned_one and allow_ind:
-                # Industry macro/policy items may discuss the sector chain (e.g., C919/航展) without repeating the exact board label
-                cleaned_one = _dedupe_web_items(
-                    [it],
-                    seen_urls,
-                    seen_titles,
-                    dim_label=str(it.get("dim_label") or ""),
-                    stock_name="",
-                    code="",
-                    seen_snippets=seen_snippets,
-                    seen_grams=seen_grams,
-                )
             for c_it in cleaned_one:
                 bucket = str(c_it.get("bucket") or "shared").lower()
                 if bucket == "bull":
@@ -854,36 +743,25 @@ async def _run_round1_web_research(
         return shared_web, bull_web, bear_web, seen_urls, seen_titles, int(g_res.get("calls") or 0), query_logs
 
     specs = [
-        ("突发催化订单", "bull", False, f"{stock_name} {yr} 订单 中标{focus_short}".strip()),
-        ("反共识与负面", "bear", False, f"{stock_name} {yr} 风险 质疑"),
-        ("互动易回复", "shared", False, f"{stock_name} 互动易 董秘 回复"),
-        ("行业政策动态", "shared", True, f"{ind_str} {yr} 行业 政策 景气{focus_short}".strip()),
+        ("突发催化订单", "bull", f"{stock_name} {yr} 订单 中标{focus_short}".strip()),
+        ("反共识与负面", "bear", f"{stock_name} {yr} 风险 质疑"),
+        ("互动易回复", "shared", f"{stock_name} 互动易 董秘 回复"),
+        ("行业政策动态", "shared", f"{ind_str} {yr} 行业 政策 景气{focus_short}".strip()),
     ]
 
     raw_lists = await asyncio.gather(
-        *(search_client.search(q, count=5) for _, _, _, q in specs),
+        *(search_client.search(q, count=5) for _, _, q in specs),
         return_exceptions=True,
     )
     total_calls = len(specs)
 
-    for (dim_label, bucket, allow_ind, q_str), res in zip(specs, raw_lists):
+    for (dim_label, bucket, q_str), res in zip(specs, raw_lists):
         if isinstance(res, Exception) or not isinstance(res, list):
             query_logs.append(f"[{dim_label}] `{q_str}` → 异常/0条")
             continue
         raw_cnt = len(res)
-        cleaned = _dedupe_web_items(
-            res,
-            seen_urls,
-            seen_titles,
-            dim_label=dim_label,
-            stock_name=stock_name,
-            code=code,
-            industry=ind_str,
-            allow_industry=allow_ind,
-            seen_snippets=seen_snippets,
-        )
-        dropped = max(0, raw_cnt - len(cleaned))
-        query_logs.append(f"[{dim_label}] `{q_str}` → 原始{raw_cnt}/保留{len(cleaned)}(滤除{dropped})")
+        cleaned = _dedupe_web_items(res, seen_urls, seen_titles, dim_label=dim_label)
+        query_logs.append(f"[{dim_label}] `{q_str}` → 原始{raw_cnt}/保留{len(cleaned)}")
         if bucket == "bull":
             bull_web.extend(cleaned)
         elif bucket == "bear":
@@ -893,31 +771,20 @@ async def _run_round1_web_research(
 
     if (len(shared_web) + len(bull_web) + len(bear_web)) == 0:
         fb_specs = [
-            ("降级补盲-标的", "shared", False, f"{stock_name} {yr} 最新"),
-            ("降级补盲-行业", "shared", True, f"{ind_str} {yr} 景气"),
+            ("降级补盲-标的", f"{stock_name} {yr} 最新"),
+            ("降级补盲-行业", f"{ind_str} {yr} 景气"),
         ]
         fb_lists = await asyncio.gather(
-            *(search_client.search(q, count=5) for _, _, _, q in fb_specs),
+            *(search_client.search(q, count=5) for _, q in fb_specs),
             return_exceptions=True,
         )
         total_calls += len(fb_specs)
-        for (dim_label, _, allow_ind, q_str), res in zip(fb_specs, fb_lists):
+        for (dim_label, q_str), res in zip(fb_specs, fb_lists):
             if isinstance(res, Exception) or not isinstance(res, list):
                 query_logs.append(f"[{dim_label}] `{q_str}` → 异常/0条")
                 continue
-            raw_cnt = len(res)
-            cleaned = _dedupe_web_items(
-                res,
-                seen_urls,
-                seen_titles,
-                dim_label=dim_label,
-                stock_name=stock_name,
-                code=code,
-                industry=ind_str,
-                allow_industry=allow_ind,
-                seen_snippets=seen_snippets,
-            )
-            query_logs.append(f"[{dim_label}] `{q_str}` → 原始{raw_cnt}/保留{len(cleaned)}")
+            cleaned = _dedupe_web_items(res, seen_urls, seen_titles, dim_label=dim_label)
+            query_logs.append(f"[{dim_label}] `{q_str}` → 原始{len(res)}/保留{len(cleaned)}")
             shared_web.extend(cleaned)
 
     return shared_web, bull_web, bear_web, seen_urls, seen_titles, total_calls, query_logs
@@ -1009,40 +876,12 @@ async def _run_round2_dispute_research(
     if not q_specs:
         return [], 0, []
 
-    ind_str = (industry or "").strip().rstrip("ⅠⅡⅢ123")
     if is_gemini_search:
         g_res = await search_client.research_dispute_round2(stock_name=stock_name, code=code, queries=q_specs)
         if tracker is not None:
             for resp in g_res.get("responses") or []:
                 tracker.add("gemini_search_r2", resp)
-        r2_snips: set[str] = set()
-        r2_grams: list[tuple[str, set[str]]] = []
-        cleaned: list[dict[str, str]] = []
-        for it in g_res.get("items") or []:
-            cleaned_one = _dedupe_web_items(
-                [it],
-                seen_urls,
-                seen_titles,
-                stock_name=stock_name,
-                code=code,
-                industry=ind_str,
-                allow_industry=True,
-                seen_snippets=r2_snips,
-                seen_grams=r2_grams,
-            )
-            if not cleaned_one:
-                # Judge R1 targeted follow-ups frequently verify macro/maritime/commodity/sector events
-                # (e.g., UKMTO Strait of Hormuz advisories or TC7 freight indices) that omit the A-share stock/board name
-                cleaned_one = _dedupe_web_items(
-                    [it],
-                    seen_urls,
-                    seen_titles,
-                    stock_name="",
-                    code="",
-                    seen_snippets=r2_snips,
-                    seen_grams=r2_grams,
-                )
-            cleaned.extend(cleaned_one)
+        cleaned = _dedupe_web_items(g_res.get("items") or [], seen_urls, seen_titles)
         return cleaned[:8], int(g_res.get("calls") or 0), list(g_res.get("logs") or [])
 
     raw_lists = await asyncio.gather(
@@ -1055,29 +894,8 @@ async def _run_round2_dispute_research(
         if isinstance(res, Exception) or not isinstance(res, list):
             q_logs.append(f"[{dim_label}] `{q_str}` → 异常/0条")
             continue
-        raw_cnt = len(res)
-        cleaned = _dedupe_web_items(
-            res,
-            seen_urls,
-            seen_titles,
-            dim_label=dim_label,
-            stock_name=stock_name,
-            code=code,
-            industry=ind_str,
-            allow_industry=False,
-        )
-        if not cleaned and raw_cnt > 0 and ind_str:
-            cleaned = _dedupe_web_items(
-                res,
-                seen_urls,
-                seen_titles,
-                dim_label=dim_label,
-                stock_name=stock_name,
-                code=code,
-                industry=ind_str,
-                allow_industry=True,
-            )[:2]
-        q_logs.append(f"[{dim_label}] `{q_str}` → 原始{raw_cnt}/保留{len(cleaned)}(滤除{max(0, raw_cnt - len(cleaned))})")
+        cleaned = _dedupe_web_items(res, seen_urls, seen_titles, dim_label=dim_label)
+        q_logs.append(f"[{dim_label}] `{q_str}` → 原始{len(res)}/保留{len(cleaned)}")
         followup.extend(cleaned)
     return followup[:6], len(q_specs), q_logs
 
@@ -1274,10 +1092,13 @@ async def run_weekly_debate(
             None,
         )
 
-    # Unify ALL verified Round-1 web evidence into one lossless, tier-sorted shared pool [G1..Gn]
-    # so Bull R1, Bear R1, Judge R1, Fact-Check, Bull R2, Bear R2 & Judge R2 see 100% identical external facts!
+    # Unify ALL verified Round-1 web evidence into one lossless shared pool [G1..Gn],
+    # backfill real grounding URLs, and let the fast LLM semantically curate [N]/[W]/[G] by index (zero text loss!)
     all_r1_web = _merge_r1_web_for_shared_dossier(bocha_shared, bocha_bull, bocha_bear)
     r1_grounding = list(getattr(bocha_client, "last_r1_grounding_sources", []) or [])
+    if all_r1_web and r1_grounding:
+        _collect_provenance_sources(all_r1_web, extra_grounding_sources=r1_grounding)
+    all_r1_web = await curate_unstructured_dossier(deepseek_client, packet, all_r1_web, tracker=tracker)
 
     failed_sources = [k for k, v in (packet.get("sources_status") or {}).items() if v == "failed"]
     degraded_note = (
@@ -1413,6 +1234,19 @@ async def run_weekly_debate(
                 tracker.add_search(calls=r2_calls, provider=search_provider_name)
             if r2_qlogs:
                 await emit("bocha_followup", f"第 2 轮追证明细：{'；'.join(r2_qlogs)}", None)
+            if not is_gemini_s and followup_web:
+                r2_ctx_pkt = {
+                    "symbol": code,
+                    "name": packet["name"],
+                    "evidence_items": [
+                        ev
+                        for ev in (packet.get("evidence_items") or [])
+                        if ev.get("source") in {"em_stock_info", "em_main_business", "em_core_themes", "em_announcements"}
+                    ],
+                }
+                followup_web = await curate_unstructured_dossier(
+                    deepseek_client, r2_ctx_pkt, followup_web, tracker=tracker, stage_name="r2_web_curation"
+                )
             r2_grounding = list(getattr(bocha_client, "last_r2_grounding_sources", []) or [])
             if followup_web or r2_grounding:
                 judge_r1["followup_web_sources"] = _collect_provenance_sources(
