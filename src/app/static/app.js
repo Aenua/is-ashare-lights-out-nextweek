@@ -150,8 +150,8 @@ function colorClass(v) {
 
 function ratingClass(rating) {
   if (!rating) return "neutral";
-  if (rating.includes("肉")) return "bullish";
   if (rating.includes("关灯")) return "bearish";
+  if (rating.includes("肉") || rating.includes("吃")) return "bullish";
   return "neutral";
 }
 
