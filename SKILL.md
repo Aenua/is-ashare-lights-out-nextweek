@@ -18,27 +18,31 @@ This document serves two purposes for AI coding and research agents (Antigravity
 
 ## 1. Non-Negotiable Architectural Invariants (Read First)
 
-Any AI agent modifying or porting this system **MUST preserve** the following 8 invariants:
+Any AI agent modifying or porting this system **MUST preserve** the following 9 invariants:
 
-1. **Physical Isolation Between Market Blind-Test and Personal Cost Basis**:
+1. **De-Harnessing Boundary ("Physics & Arithmetic in Python; Semantics 100% in Frontier LLMs")**:
+   - **Never** introduce brittle Python keyword/substring relevance filters on web/news/telegraph items, static media-tier domain dictionaries (`[一般网媒]` stickers), regex risk-word/negation scanners, or calendar/dogma regex patches.
+   - Python enforces **only** deterministic physical, mathematical, and institutional rules ($\sqrt{t/5}$ bands, pre-split exact ratios & `>2.4x` price outliers, `[ID]`/URL existence, `low <= high` / `support <= resistance`, `T+1` share settlement, numeric-set invariance when collapsing duplicate reposts, and TTL expiry). Semantic relevance, source authority, and risk severity belong exclusively to the LLMs (`curate_unstructured_dossier` selects `[N]/[W]/[G]` strictly by integer index with **zero text rewriting**).
+2. **Physical Isolation Between Market Blind-Test and Personal Cost Basis**:
    - `bull_r1`, `bear_r1`, `judge_r1`, `dispute_fact_check`, `bull_r2`, `bear_r2`, and `judge_r2` **must never** receive user share counts, cost basis, or unrealized PnL.
    - Personal holdings (`trades` table) are read **only** in `position_advice` (after `judge_r2` is locked) and in `midweek_check`'s `action_detail` (never in `midweek_check.summary`).
-2. **Zero Historical Memory Contamination in Round-1 Evidence**:
+3. **Zero Historical Memory Contamination in Round-1 Evidence**:
    - Historical review lessons (`stock_memories`) **must never** be injected as `[MEM*]` items into `evidence_items` or the shared Round-1 dossier seen by `bull_r1` / `bear_r1`.
    - Active memories exist strictly as a **non-directional blind-spot verification checklist** (`format_judge_checklist_block`) shown only to `judge_r1` and `judge_r2` to prevent confirmation-bias echo chambers.
-3. **Byte-Identical Lossless Shared Prefix (`100%` Implicit Prefix Caching)**:
+4. **Byte-Identical Lossless Shared Prefix (`100%` Implicit Prefix Caching)**:
    - Do **not** reintroduce a serial pre-debate `fact_sheet` LLM summarization step.
-   - `build_shared_dossier_prefix(...)` in `src/debate/prompts.py` constructs one byte-identical lossless prefix (45 structured & primary text feeds + `[G1]~[Gn]` web items + deterministic Python volatility/risk audit) placed in `systemInstruction` across all 7 blind stages so Gemini 2.5/3/4 implicit prefix caching triggers at `90%` input-token discount.
-4. **Non-Anchoring First Hearing (`judge_r1`)**:
+   - `build_shared_dossier_prefix(...)` in `src/debate/prompts.py` constructs one byte-identical lossless prefix (45 structured & primary text feeds + `[G1]~[Gn]` web items + deterministic Python volatility/outlier audit) placed in `systemInstruction` across all 7 blind stages so Gemini 2.5/3/4 implicit prefix caching triggers at `90%` input-token discount.
+5. **Non-Anchoring First Hearing (`judge_r1`) & Unbiased Round-2 Grounding**:
    - `judge_r1` is strictly prohibited from outputting a directional rating or premature winner. Its sole output is consensus facts, core disputes, mandatory cross-examination questions, and `0–3` on-demand external `followup_queries` (`[]` when existing 45-source + `[G#]` facts already cover the dispute).
-5. **Network Proxy Isolation (`trust_env=False` on Domestic Feeds)**:
+   - In `GeminiSearchClient` mode, preserve `judge_r1`'s natural-language `followup_queries` verbatim (never forcibly prepend the Chinese stock name onto global maritime/macro/supply-chain verification queries), expose explicit `(来源:site, 域名:domain, URL:...)` behind opaque Google grounding redirect URLs across all `[G#]` and `[追证#]` prompts, and always keep brief leading grounding prose + fenced ```` ```json ```` output whenever `use_google_search=True` (pure raw JSON causes Gemini's API to strip `groundingMetadata`).
+6. **Network Proxy Isolation (`trust_env=False` on Domestic Feeds)**:
    - Domestic A-share data providers (Tencent, Eastmoney, Sina, Cailianpress, DeepSeek, Bocha) **must always** use `httpx.AsyncClient(..., trust_env=False)` so a local/system proxy configured for Google AI Studio (`gemini_proxy`) never hijacks or slows down domestic financial endpoints.
-6. **A-Share Market Rules (`RED = UP / GREEN = DOWN` & `T+1` Settlement)**:
+7. **A-Share Market Rules (`RED = UP / GREEN = DOWN` & `T+1` Settlement)**:
    - Visual polarity everywhere in CSS/Canvas/badges follows mainland China convention: **Red (`#e25352`) = Up / Bullish / Profit**, **Green (`#2eb86b`) = Down / Bearish / Loss**.
    - Shares purchased on trade date `D` cannot be sold on date `D` (`t1_locked_shares`). `compute_t1_position_snapshot` in `src/tracking/midweek.py` enforces this deterministically.
-7. **Self-Purifying Falsifiable Memory Lifecycle**:
-   - Memories have a 30/60-day TTL (`expires_at`), undergo reverse audit (`VALIDATED` / `FALSIFIED` / `EXPIRED` / `IRRELEVANT`) during every weekend review, and any directional or weekday-superstition phrasing is automatically quarantined to `confidence_tier = 'OBSERVATION'` (`active = 0`).
-8. **Append-Only Cost Accounting (`usage_events`)**:
+8. **Self-Purifying Falsifiable Memory Lifecycle**:
+   - Memories have a 30/60-day TTL (`expires_at`), undergo reverse audit (`VALIDATED` / `FALSIFIED` / `EXPIRED` / `IRRELEVANT`) during every weekend review, and single-sample `confidence_tier = 'OBSERVATION'` notes remain quarantined (`active = 0`) while `STRUCTURAL` blind-spot checks cap at `6` per stock and `5` globally.
+9. **Append-Only Cost Accounting (`usage_events`)**:
    - Every LLM/search operation (`DEBATE`, `CHECK`, `REVISE`, `REVIEW`) appends its `TokenTracker.summary()` to `usage_events` (including `promptTokenCount + toolUsePromptTokenCount`, `cachedContentTokenCount`, `candidatesTokenCount + thoughtsTokenCount`, and grounded search invocations). Deleting old prediction cards must never subtract historical sunk API spend.
 
 ---
@@ -56,14 +60,14 @@ Any AI agent modifying or porting this system **MUST preserve** the following 8 
 | `src/data/quotes.py` | High-speed Tencent batch Level-1 quote parser (`qt.gtimg.cn`). |
 | `src/data/kline.py` | 3-tier daily/weekly/monthly K-line fetcher (Tencent → Eastmoney → Sina) + `1m` / `5m` multi-day intraday parser (with STAR Market `688*` share-to-lot VWAP auto-calibration). |
 | `src/data/indicators.py` | Pure Python/NumPy `MA`, `MACD`, `RSI14`, `KDJ`, `BOLL`, `ATR14`, CYQ chip distribution decay engine, and 52-week ISO weekly return quantile (`P10/P50/P90`) analyzer. |
-| `src/data/market_intel.py` | Async concurrent orchestrator for all **45 first-hand data sources** (33 stock + 12 cached market feeds), multi-provider failovers, ex-rights price annotations, and anti-noise filters. |
-| `src/llm/clients.py` | Pure-`httpx` async clients: `GeminiClient` (extracting `usageMetadata` + `groundingMetadata`), `GeminiSearchClient` (3-way R1 & 1-per-query R2 grounded search), `DeepSeekClient`, `OpenAICompatReasoningClient`, `BochaSearchClient`, `TavilySearchClient`, `SerperSearchClient`, and `extract_json_object`. |
+| `src/data/market_intel.py` | Async concurrent orchestrator for all **45 first-hand data sources** (33 stock + 12 cached market feeds), multi-provider failovers, ex-rights price annotations, staleness folding, and lossless candidate extraction for stock news & Cailianpress telegraphs. |
+| `src/llm/clients.py` | Pure-`httpx` async clients: `GeminiClient` (extracting `usageMetadata` + `groundingMetadata`), `GeminiSearchClient` (3-way R1 & 1-per-query R2 grounded search with domain-first & chunk-rotating URL assignment), `DeepSeekClient`, `OpenAICompatReasoningClient`, `BochaSearchClient`, `TavilySearchClient`, `SerperSearchClient`, and `extract_json_object`. |
 | `src/llm/pricing.py` | Per-call CNY cost calculator (supporting Gemini `>200k` tier, `10%` prefix-cache discount, thinking tokens, and search grounding fees) + `aggregate_usage_summaries`. |
-| `src/debate/verifiers.py` | `0ms` deterministic Python verifiers: `build_deterministic_dossier_audit` ($\sqrt{t/5}$ bands & negation-aware risk/outlier scan), `verify_claims_against_dossier` (`[ID]`/URL/free-text citation audit), and `enforce_verdict_guardrails` (support/resistance/range inversion repair). |
-| `src/debate/prompts.py` | Prompt builders for all deliberation stages, `build_shared_dossier_prefix`, and `format_judge_checklist_block`. |
-| `src/debate/engine.py` | Natural-week calendar engine (`infer_target_week_context`), `TokenTracker`, full 2-round deliberation orchestrator (`run_weekly_debate`), run telemetry (`debate_runs`), and natural-week dossier hydration (`get_prediction_detail`, `list_predictions`). |
-| `src/tracking/midweek.py` | `compute_t1_position_snapshot`, Tier-1 intraday discipline check (`run_midweek_light_check`) with 7-code hard guardrails, and Tier-2 deep revision (`run_midweek_revision`). |
-| `src/tracking/review.py` | Friday `15:00` close guard (`ensure_natural_week_closed`), board benchmark Alpha matching, adaptive ATR hit evaluation (`evaluate_objective_hit`), intra-week OHLC path audit (`evaluate_path_execution`), `collect_intraweek_facts`, and closed-loop memory falsification (`run_weekly_review`). |
+| `src/debate/verifiers.py` | `0ms` deterministic Python mathematical verifiers: `build_deterministic_dossier_audit` ($\sqrt{t/5}$ bands, ex-rights & `>2.4x` price-outlier scan), `verify_claims_against_dossier` (`[ID]`/URL set-membership audit), and `enforce_verdict_guardrails` (support/resistance/range inversion repair). |
+| `src/debate/prompts.py` | Prompt builders for all deliberation stages (exposing `(来源, 域名, URL)` behind opaque grounding redirects), `build_shared_dossier_prefix`, and `format_judge_checklist_block`. |
+| `src/debate/engine.py` | Natural-week calendar engine (`infer_target_week_context`), `TokenTracker`, index-only lossless LLM dossier curator (`curate_unstructured_dossier`), full 2-round deliberation orchestrator (`run_weekly_debate`), run telemetry (`debate_runs`), and natural-week dossier hydration (`get_prediction_detail`, `list_predictions`). |
+| `src/tracking/midweek.py` | `compute_t1_position_snapshot`, Tier-1 intraday discipline check (`run_midweek_light_check`) with grounded search provenance & 7-code hard guardrails, and Tier-2 deep revision (`run_midweek_revision`). |
+| `src/tracking/review.py` | Friday `15:00` close guard (`ensure_natural_week_closed`), board benchmark Alpha matching, adaptive ATR hit evaluation (`evaluate_objective_hit`), intra-week OHLC path audit (`evaluate_path_execution`), numeric-invariant `collect_intraweek_facts`, and closed-loop memory falsification (`run_weekly_review`). |
 | `src/tracking/exporter.py` | Self-contained Markdown dossier exporter (`export_prediction_markdown`). |
 | `src/app/server.py` | FastAPI application, SSE streaming (`/api/debate/stream`), CRUD routes for watchlist, trades, predictions, midweek checks, reviews, memories, settings, usage summary, and prompts. |
 | `src/app/static/` | Vanilla HTML/CSS/JS single-page workbench (`index.html`, `styles.css`, `app.js`) — frameless desktop topbar, HTML5 Canvas K-line/intraday chart, poker-fan weekly card stack, editorial magazine report view, and mobile 3-pane touch navigation. |
