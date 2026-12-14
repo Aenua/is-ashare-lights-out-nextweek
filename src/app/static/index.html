@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>大A下周关灯吗？</title>
-  <link rel="stylesheet" href="static/styles.css?v=20261215b1" />
+  <link rel="stylesheet" href="static/styles.css?v=20261215b2" />
 </head>
 <body>
   <div class="window-root">
@@ -53,13 +53,6 @@
       </div>
 
       <div class="window-controls">
-        <button type="button" class="beta-brand-btn" id="btn-open-beta-token" title="注册加入内测获取算力 Token">
-          <svg class="beta-brand-mark" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <path d="M12 2.4L20.8 12L12 21.6L3.2 12L12 2.4Z" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round"/>
-            <path d="M12 7.4L16.2 12L12 16.6L7.8 12L12 7.4Z" fill="currentColor"/>
-          </svg>
-          <span class="beta-brand-text" id="beta-brand-btn-text">内测获Token</span>
-        </button>
         <button type="button" class="win-btn" id="btn-reload-app" title="刷新界面">↻</button>
         <button type="button" class="win-btn" id="btn-open-prompts" title="架构说明与提示词配置" aria-label="架构说明与提示词配置">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.2"/><path d="M12 16.2v-4.6"/><circle cx="12" cy="8.1" r="0.95" fill="currentColor" stroke="none"/></svg>
@@ -436,6 +429,13 @@
       <div class="modal-header">
         <h3>模型和费用</h3>
         <div class="modal-header-actions">
+          <button type="button" class="beta-brand-btn" id="btn-open-beta-token" title="注册加入内测获取算力 Token">
+            <svg class="beta-brand-mark" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M12 2.4L20.8 12L12 21.6L3.2 12L12 2.4Z" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round"/>
+              <path d="M12 7.4L16.2 12L12 16.6L7.8 12L12 7.4Z" fill="currentColor"/>
+            </svg>
+            <span class="beta-brand-text" id="beta-brand-btn-text">内测获Token</span>
+          </button>
           <div class="more-menu-wrap">
             <button type="button" class="icon-close icon-more" id="btn-settings-more" title="更多设置" aria-label="更多设置">⋯</button>
             <div class="more-dropdown" id="settings-more-menu">
@@ -945,8 +945,8 @@
     </div>
   </div>
 
-  <!-- Modal: Beta Token Registration & Account -->
-  <div class="modal-backdrop" id="modal-beta-token">
+  <!-- Modal: Beta Token Registration & Account (Opens cleanly above Settings Modal) -->
+  <div class="modal-backdrop modal-backdrop-top" id="modal-beta-token">
     <div class="modal focus-modal beta-token-modal">
       <div class="focus-modal-head">
         <div class="beta-modal-title-row">
@@ -1004,6 +1004,6 @@
   </div>
 
   <div class="toast" id="toast"></div>
-  <script src="static/app.js?v=20261215b1"></script>
+  <script src="static/app.js?v=20261215b2"></script>
 </body>
 </html>
