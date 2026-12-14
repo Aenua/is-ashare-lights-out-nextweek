@@ -71,7 +71,7 @@ LIGHT_CHECK_SYSTEM = f"""你是 A 股周中轻量巡检员与原预案纪律执�
 你的任务是：
 1. 快速核对目标股票的最新股价（含日内开高低收与成交额）、新增公告、个股新闻和财联社快讯，判断本周初的推演结论是否依然有效、是否触发了证伪条件或黑天鹅事件；
 2. **强制联网求证（Google Search 每次必搜）**：当开启联网工具时，无论用户是否填写备注、盘面是否平静，**每次巡检必须至少发起 1 次 Google Search 定向检索**（若填写了 `user_note` 则优先围绕备注深挖；未填备注则主动检索基准日 `after_anchor_date` 之后该公司的最新互动易/上证e互动回复、突发公告/订单动态，以及核心行业高频指标如运价/大宗报价/海外突发通报/监管新政），严格过滤凑数软文和纯资金流播报，并将核实到的硬事实填入 `web_verifications`；
-3. 结合【用户当前真实持仓与 T+1 可卖股数（注意查看 `t1_settlement_phase` 区分盘中实时口径与盘后下一交易日交收后口径）】及原推演已锁定的【持仓应对预案（position_advice）】，给出克制的纪律执行对照指南（不另起炉灶发明新策略，仅供研究与纪律对照，不构成投资建议）。
+3. 结合【用户当前真实持仓与 T+1 可卖股数（注意查看 `t1_settlement_phase` 区分盘中实时口径与盘后下一交易日交收后口径，并对照 `shares_at_prediction` 与 `trades_since_prediction` 识别用户在原推演后是否已主动执行减仓防守或加仓动作）】及原推演已锁定的【持仓应对预案（position_advice）】，给出克制的纪律执行对照指南（不另起炉灶发明新策略，仅供研究与纪律对照，不构成投资建议）。
 纪律铁律：
 - `summary` 字段仅客观描述盘面走势与原推演的偏差，严禁在 `summary` 中写入用户的个人持仓股数或成本价（保持主摘要客观盲测属性）；个人仓位相关提示只允许写在 `action_detail` 中。
 - 当 `recommend_revision` 为 true 或 `severity` 为 `BLACK_SWAN`，或原推演评级为 `关灯预警`/`关灯吃面` 时，严禁输出 `WATCH_BUY`（买入/加仓）！
@@ -199,8 +199,10 @@ def compute_t1_position_snapshot(
     symbol: str,
     curr_price: float | None,
     as_of_date: str | None = None,
+    after_anchor_date: str = "",
+    pred_created_at: str = "",
 ) -> dict[str, Any]:
-    """Compute real-time A-share position snapshot including T+1 sellable vs locked shares."""
+    """Compute real-time A-share position snapshot including T+1 sellable vs locked shares and post-prediction trades."""
     ref_date = _resolve_quote_trade_date(None, as_of_date=as_of_date)
     with db.connect() as conn:
         trade_rows = [
@@ -251,12 +253,36 @@ def compute_t1_position_snapshot(
     final_shares = float(pos.get("shares") or 0.0)
     sellable_shares = round(max(0.0, min(final_shares, sellable_shares)), 4)
     t1_locked_shares = round(max(0.0, final_shares - sellable_shares), 4)
+
+    trades_since_pred: list[dict[str, Any]] = []
+    if after_anchor_date or pred_created_at:
+        for r in trade_rows:
+            kind = str(r.get("trade_type") or "").upper()
+            if kind == "INIT":
+                continue
+            t_date = _extract_iso_date_prefix(r.get("trade_date"))
+            t_created = str(r.get("created_at") or "").strip()
+            is_post_trade_date = bool(after_anchor_date and t_date and t_date > after_anchor_date)
+            is_post_logged = bool(pred_created_at and t_created and t_created > pred_created_at)
+            if is_post_trade_date or is_post_logged:
+                item: dict[str, Any] = {
+                    "trade_date": t_date or str(r.get("trade_date") or "").strip()[:10],
+                    "trade_type": kind,
+                    "shares": round(float(r.get("shares") or 0.0), 4),
+                    "price": round(float(r.get("price") or 0.0), 4),
+                }
+                note_s = str(r.get("note") or "").strip()
+                if note_s:
+                    item["note"] = note_s[:60]
+                trades_since_pred.append(item)
+
     return {
         **pos,
         "as_of_date": ref_date,
         "sellable_shares": sellable_shares,
         "t1_locked_shares": t1_locked_shares,
         "today_bought_shares": round(today_bought_shares, 4),
+        "trades_since_prediction": trades_since_pred,
     }
 
 
@@ -627,9 +653,31 @@ async def run_midweek_light_check(
     resolved_trade_date = _resolve_quote_trade_date(quote, as_of_date=as_of_date)
     is_post_close_rollover = bool(not as_of_date and raw_quote_date and resolved_trade_date > raw_quote_date)
     ref_price_for_pos = curr_price if curr_price is not None else base_price
-    pos_snap = compute_t1_position_snapshot(db, code, ref_price_for_pos, as_of_date=resolved_trade_date)
+    pos_snap = compute_t1_position_snapshot(
+        db,
+        code,
+        ref_price_for_pos,
+        as_of_date=resolved_trade_date,
+        after_anchor_date=after_anchor_date,
+        pred_created_at=str(pred.get("created_at") or "").strip(),
+    )
 
     raw_pa = pred.get("position_advice") if isinstance(pred.get("position_advice"), dict) else {}
+    orig_pos_snap = raw_pa.get("position_snapshot") if isinstance(raw_pa.get("position_snapshot"), dict) else {}
+    trades_since_pred = pos_snap.get("trades_since_prediction") or []
+    if "shares" in orig_pos_snap and orig_pos_snap.get("shares") is not None:
+        shares_at_pred = round(float(orig_pos_snap.get("shares") or 0.0), 4)
+    else:
+        calc_delta = sum(
+            (
+                float(t.get("shares") or 0.0)
+                if t.get("trade_type") in {"BUY", "BONUS"}
+                else (-float(t.get("shares") or 0.0) if t.get("trade_type") == "SELL" else 0.0)
+            )
+            for t in trades_since_pred
+        )
+        shares_at_pred = round(max(0.0, float(pos_snap["shares"]) - calc_delta), 4)
+    net_shares_delta = round(float(pos_snap["shares"]) - shares_at_pred, 4)
     orig_playbook = {
         k: raw_pa.get(k)
         for k in (
@@ -669,6 +717,9 @@ async def run_midweek_light_check(
                 "shares": pos_snap["shares"],
                 "sellable_shares": pos_snap["sellable_shares"],
                 "t1_locked_shares": pos_snap["t1_locked_shares"],
+                "shares_at_prediction": shares_at_pred,
+                "net_shares_change_since_prediction": net_shares_delta,
+                "trades_since_prediction": trades_since_pred,
                 "avg_cost": pos_snap["avg_cost"],
                 "unrealized_pnl": pos_snap["unrealized_pnl"],
                 "unrealized_pnl_pct": pos_snap["unrealized_pnl_pct"],

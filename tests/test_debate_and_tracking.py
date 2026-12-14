@@ -2954,7 +2954,7 @@ def test_midweek_t1_post_close_rollover_and_mandatory_search_fallback(tmp_path: 
             ) VALUES (
                 '601975', '2026-W51 (12/14-12/18)', 1, NULL, 'COMPLETED',
                 '小吃一口', 'UP', -1.5, 6.5, 68, 3.40, 3.70,
-                ?, '{"verdict_summary":"看多修复"}', '{"if_sideways":"持仓观望"}', '["收盘破3.31"]', '2026-12-14T02:55:39'
+                ?, '{"verdict_summary":"看多修复"}', '{"if_sideways":"持仓观望","position_snapshot":{"shares":42200.0,"avg_cost":3.46}}', '["收盘破3.31"]', '2026-12-14T02:55:39'
             )
             """,
             (_json.dumps({"quote": {"price": 3.43}, "time_ctx": {"latest_close_date": "2026-12-11"}}, ensure_ascii=False),),
@@ -3047,6 +3047,12 @@ def test_midweek_t1_post_close_rollover_and_mandatory_search_fallback(tmp_path: 
     assert "必须至少发起 1 次 Google Search" in usr_obj["search_mandate"]
     assert usr_obj["user_position"]["sellable_shares"] == 142200.0
     assert usr_obj["user_position"]["t1_locked_shares"] == 0.0
+    assert usr_obj["user_position"]["shares_at_prediction"] == 42200.0
+    assert usr_obj["user_position"]["net_shares_change_since_prediction"] == 100000.0
+    assert any(
+        t["trade_date"] == "2026-12-14" and t["trade_type"] == "BUY" and t["shares"] == 100000.0
+        for t in usr_obj["user_position"]["trades_since_prediction"]
+    )
     assert "已收盘" in usr_obj["user_position"]["t1_settlement_phase"]
     assert len(fallback_queries) == 1
     assert chk["token_usage"]["search"]["calls"] == 1
