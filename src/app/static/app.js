@@ -489,10 +489,12 @@ function renderUsageStrip() {
     if (runCount > 0) {
       const thinkNote = (latest?.thoughts_tokens || 0) > 0 ? `，含思考 ${Number(latest.thoughts_tokens).toLocaleString()}` : "";
       const cacheNote = (latest?.cached_tokens || 0) > 0 ? `，缓存命中 ${Number(latest.cached_tokens).toLocaleString()}` : "";
+      const latestUsdStr = latest?.total_cost_usd != null ? ` (≈ $${Number(latest.total_cost_usd).toFixed(2)})` : "";
+      const totalUsdStr = total?.total_cost_usd != null ? ` (≈ $${Number(total.total_cost_usd).toFixed(2)})` : "";
       triggerEl.title =
-        `最近操作：${latestOpLabel}${latestStock ? " · " + latestStock : ""} ${fmtCostCny(latest?.total_cost_cny || 0, { signedPlus: true })}\n` +
+        `最近操作：${latestOpLabel}${latestStock ? " · " + latestStock : ""} ${fmtCostCny(latest?.total_cost_cny || 0, { signedPlus: true })}${latestUsdStr}\n` +
         `本次用量：共 ${Number(latest?.total_tokens || 0).toLocaleString()} tokens（推理 ${(lg.prompt_tokens + lg.completion_tokens).toLocaleString()} / 轻量 ${(ld.prompt_tokens + ld.completion_tokens).toLocaleString()}${thinkNote}${cacheNote}）· 联网 ${ls.calls || 0} 次\n` +
-        `历史累计：${fmtCostCny(total?.total_cost_cny || 0)}（共 ${runCount} 次：推演 ${opCounts.DEBATE || 0} / 快检 ${opCounts.CHECK || 0} / 复盘 ${opCounts.REVIEW || 0}${opCounts.REVISE ? " / 修正 " + opCounts.REVISE : ""}）` +
+        `历史累计：${fmtCostCny(total?.total_cost_cny || 0)}${totalUsdStr}（共 ${runCount} 次：推演 ${opCounts.DEBATE || 0} / 快检 ${opCounts.CHECK || 0} / 复盘 ${opCounts.REVIEW || 0}${opCounts.REVISE ? " / 修正 " + opCounts.REVISE : ""}）` +
         (recentLines ? `\n\n最近记录：\n${recentLines}` : "") +
         `\n\n点击展开分项明细`;
     } else {

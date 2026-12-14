@@ -1037,10 +1037,14 @@ def test_etf_news_cap_staleness_folding_dividend_and_web_spam_filter() -> None:
     assert len(cleaned_web) == 2
     assert "source_tier" not in cleaned_web[0]
     assert "e互动" in cleaned_web[0]["title"]
-    from src.llm.pricing import estimate_llm_cost_cny
-    assert estimate_llm_cost_cny(10_000, 50_000, model="gemini-4-neon", provider="gemini") < (
-        estimate_llm_cost_cny(10_000, 50_000, model="gemini-4-carbon", provider="gemini") * 0.2
-    )
+    from src.llm.pricing import estimate_llm_cost_cny, estimate_search_cost_cny
+    assert round(
+        estimate_llm_cost_cny(10_000, 50_000, model="gemini-4-neon", provider="gemini")
+        / estimate_llm_cost_cny(10_000, 50_000, model="gemini-4-carbon", provider="gemini"),
+        2,
+    ) == 0.75
+    assert estimate_search_cost_cny(10, "gemini_search", free_allowance=5000) == 0.0
+    assert round(estimate_search_cost_cny(5010, "gemini_search", free_allowance=5000), 4) == round(10 * 0.014 * 7.25, 4)
 
 
 def test_gemini_search_provider_wiring_and_anti_spam_routing() -> None:

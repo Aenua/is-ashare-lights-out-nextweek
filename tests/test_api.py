@@ -476,12 +476,16 @@ def test_usage_ledger_tracks_debate_check_review_and_preserves_sunk_cost(tmp_pat
     db = client.app.state.db
     client.post("/api/watchlist", json={"symbol": "601975", "name": "招商南油"})
 
-    # 1. Verify Gemini 10% prefix-cache discount & >200k long-context tier pricing
+    # 1. Verify Gemini 4 unified 1M pricing + 95% implicit cache discount ($0.20 vs $4.00) AND Gemini 2.5/3.1 Pro >200k tier
     c_uncached = estimate_llm_cost_cny(100_000, 10_000, model="gemini-4-carbon", provider="gemini", cached_tokens=0)
     c_cached = estimate_llm_cost_cny(100_000, 10_000, model="gemini-4-carbon", provider="gemini", cached_tokens=80_000)
-    c_long_ctx = estimate_llm_cost_cny(250_000, 10_000, model="gemini-4-carbon", provider="gemini", cached_tokens=0)
+    c_unified_250k = estimate_llm_cost_cny(250_000, 10_000, model="gemini-4-carbon", provider="gemini", cached_tokens=0)
+    c_25pro_100k = estimate_llm_cost_cny(100_000, 10_000, model="gemini-2.5-pro", provider="gemini", cached_tokens=0)
+    c_25pro_250k = estimate_llm_cost_cny(250_000, 10_000, model="gemini-2.5-pro", provider="gemini", cached_tokens=0)
     assert c_cached < c_uncached
-    assert c_long_ctx > c_uncached * 2.5
+    assert round(c_uncached, 4) == round((0.40 + 0.20) * 7.25, 4)
+    assert round(c_unified_250k, 4) == round((1.00 + 0.20) * 7.25, 4)
+    assert c_25pro_250k > c_25pro_100k * 2.5
 
     # 2. Seed a Debate prediction (推演)
     debate_usage = {

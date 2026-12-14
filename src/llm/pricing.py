@@ -1,20 +1,41 @@
 """Model token & search cost estimator (CNY) for the topbar cost widget."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import json
 from typing import Any
 
 USD_TO_CNY = 7.25
+_CN_TZ = timezone(timedelta(hours=8))
+_PST_TZ = timezone(timedelta(hours=-8))
 
-# (input_cny_per_1m, output_cny_per_1m)
+# Official Google AI Studio / Gemini API monthly free search allowance for Gemini 3 / Gemini 4 ($14/1,000 after 5,000/mo)
+GEMINI_SEARCH_MONTHLY_FREE_CALLS = 5000
+
+# (input_cny_per_1m, output_cny_per_1m) — ordered from most specific to most general
 MODEL_PRICING_CNY_PER_1M: list[tuple[str, tuple[float, float]]] = [
-    # Gemini Flash Lite
-    ("flash-lite", (0.075 * USD_TO_CNY, 0.30 * USD_TO_CNY)),
-    # Gemini Flash / Neon lightweight tier (4 Neon / 3.8 / 2.5 / 2.0)
-    ("neon", (0.15 * USD_TO_CNY, 0.60 * USD_TO_CNY)),
-    ("flash", (0.15 * USD_TO_CNY, 0.60 * USD_TO_CNY)),
-    # Gemini Pro / Gemini 4 flagship family (Carbon / Argon / 3.1-pro / 2.5-pro)
-    ("gemini", (1.25 * USD_TO_CNY, 10.0 * USD_TO_CNY)),
+    # Gemini 4 family (Dec 2026 standard paid-tier rates, unified 1M context window; output includes thinking tokens)
+    ("gemini-4-neon", (3.00 * USD_TO_CNY, 15.00 * USD_TO_CNY)),
+    ("neon", (3.00 * USD_TO_CNY, 15.00 * USD_TO_CNY)),
+    ("gemini-4-carbon", (4.00 * USD_TO_CNY, 20.00 * USD_TO_CNY)),
+    ("carbon", (4.00 * USD_TO_CNY, 20.00 * USD_TO_CNY)),
+    ("gemini-4-argon", (4.00 * USD_TO_CNY, 20.00 * USD_TO_CNY)),
+    ("argon", (4.00 * USD_TO_CNY, 20.00 * USD_TO_CNY)),
+    ("gemini-4", (4.00 * USD_TO_CNY, 20.00 * USD_TO_CNY)),
+    # Gemini 3 / 2.5 / 2.0 Flash & Flash-Lite tiers
+    ("3.1-flash-lite", (0.25 * USD_TO_CNY, 1.50 * USD_TO_CNY)),
+    ("flash-lite", (0.10 * USD_TO_CNY, 0.40 * USD_TO_CNY)),
+    ("3.8-flash", (0.75 * USD_TO_CNY, 3.75 * USD_TO_CNY)),
+    ("3-flash", (0.75 * USD_TO_CNY, 3.75 * USD_TO_CNY)),
+    ("2.5-flash", (0.30 * USD_TO_CNY, 2.50 * USD_TO_CNY)),
+    ("2.0-flash", (0.10 * USD_TO_CNY, 0.40 * USD_TO_CNY)),
+    ("flash", (0.30 * USD_TO_CNY, 2.50 * USD_TO_CNY)),
+    # Gemini 3.1 / 3 / 2.5 Pro tiers (>200k surcharge handled in get_token_unit_prices_cny)
+    ("3.1-pro", (2.00 * USD_TO_CNY, 12.00 * USD_TO_CNY)),
+    ("3-pro", (2.00 * USD_TO_CNY, 12.00 * USD_TO_CNY)),
+    ("2.5-pro", (1.25 * USD_TO_CNY, 10.00 * USD_TO_CNY)),
+    # Default Gemini flagship fallback -> Gemini 4 Carbon
+    ("gemini", (4.00 * USD_TO_CNY, 20.00 * USD_TO_CNY)),
     # DeepSeek official RMB pricing
     ("deepseek-reasoner", (4.0, 16.0)),
     ("deepseek-r1", (4.0, 16.0)),
@@ -26,7 +47,7 @@ MODEL_PRICING_CNY_PER_1M: list[tuple[str, tuple[float, float]]] = [
 ]
 
 SEARCH_COST_CNY_PER_CALL: dict[str, float] = {
-    "gemini_search": 0.25,  # Google Search Grounding 约 $35/1000 次（约 0.25 元/次）
+    "gemini_search": round(0.014 * USD_TO_CNY, 4),  # Gemini 3/4 Google Search Grounding: 每月前 5000 次免费，超额 $14/1000 次
     "bocha": 0.036,   # 博查官方约 0.036 元/次
     "tavily": 0.058,  # Tavily 约 $0.008/次
     "serper": 0.007,  # Serper 约 $0.001/次
@@ -38,26 +59,37 @@ def get_token_unit_prices_cny(
     provider: str = "",
     prompt_tokens: int = 0,
 ) -> tuple[float, float]:
-    """Return (input_cny_per_1m, output_cny_per_1m) for a model/provider, honoring Gemini >200k context tier."""
+    """Return (input_cny_per_1m, output_cny_per_1m) for a model/provider.
+
+    Gemini 4 family uses a unified 1M-token context window rate without >200k surcharges;
+    Gemini 2.5 Pro and 3 / 3.1 Pro apply their official >200k long-context tier rates.
+    """
     key = f"{model} {provider}".lower()
     for pattern, prices in MODEL_PRICING_CNY_PER_1M:
         if pattern in key:
-            # Official Gemini Pro >200k prompt token tier ($2.50 input / $15.00 output per 1M tokens)
-            if pattern == "gemini" and int(prompt_tokens) > 200_000:
-                return (2.50 * USD_TO_CNY, 15.0 * USD_TO_CNY)
+            if pattern in {"3.1-pro", "3-pro"} and int(prompt_tokens) > 200_000:
+                return (4.00 * USD_TO_CNY, 18.00 * USD_TO_CNY)
+            if pattern == "2.5-pro" and int(prompt_tokens) > 200_000:
+                return (2.50 * USD_TO_CNY, 15.00 * USD_TO_CNY)
             return prices
     if provider.lower() == "deepseek":
         return (2.0, 8.0)
-    if int(prompt_tokens) > 200_000:
-        return (2.50 * USD_TO_CNY, 15.0 * USD_TO_CNY)
-    return (1.25 * USD_TO_CNY, 10.0 * USD_TO_CNY)
+    return (4.00 * USD_TO_CNY, 20.00 * USD_TO_CNY)
 
 
 def _get_cache_input_discount_ratio(model: str, provider: str = "") -> float:
-    """Return cached input price ratio relative to standard input rate (Gemini 2.5+/3/4 = 10%, DeepSeek/others = 25%)."""
+    """Return cached input price ratio relative to standard input rate.
+
+    Gemini 4 Carbon ($0.20 vs $4.00) & Gemini 4 Neon ($0.15 vs $3.00) = 5%;
+    Gemini 2.5 / 3 family = 10%; DeepSeek / others = 25%.
+    """
     key = f"{model} {provider}".lower()
-    is_gemini = any(k in key for k in ("gemini", "neon", "flash", "carbon", "argon"))
+    if any(k in key for k in ("gemini-4", "carbon", "argon", "neon")):
+        return 0.05
+    is_gemini = any(k in key for k in ("gemini", "flash"))
     if is_gemini and "1.5" not in key and "2.0" not in key:
+        if not model.strip() and provider.strip().lower() == "gemini":
+            return 0.05
         return 0.10
     return 0.25
 
@@ -79,9 +111,29 @@ def estimate_llm_cost_cny(
     return round(cost, 5)
 
 
-def estimate_search_cost_cny(calls: int, provider: str = "bocha") -> float:
-    unit = SEARCH_COST_CNY_PER_CALL.get((provider or "bocha").lower(), 0.036)
-    return round(max(0, int(calls)) * unit, 5)
+def estimate_search_cost_cny(
+    calls: int,
+    provider: str = "bocha",
+    free_allowance: int = 0,
+) -> float:
+    prov = (provider or "bocha").lower()
+    unit = SEARCH_COST_CNY_PER_CALL.get(prov, 0.036)
+    billable_calls = max(0, max(0, int(calls)) - max(0, int(free_allowance)))
+    return round(billable_calls * unit, 5)
+
+
+def _resolve_pst_billing_month(raw_created_at: Any) -> str:
+    """Convert Asia/Shanghai ISO timestamp to US Pacific (`America/Los_Angeles` PST UTC-8) `YYYY-MM` billing month."""
+    s = str(raw_created_at or "").strip()[:19].replace(" ", "T")
+    if len(s) >= 10:
+        try:
+            dt = datetime.fromisoformat(s)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=_CN_TZ)
+            return dt.astimezone(_PST_TZ).strftime("%Y-%m")
+        except ValueError:
+            return s[:7]
+    return "default"
 
 
 _CLEANING_STAGES = {
@@ -104,7 +156,11 @@ _OP_TYPE_DEFAULT_LABELS = {
 }
 
 
-def summarize_token_usage_record(token_usage: dict[str, Any] | str | None) -> dict[str, Any]:
+def summarize_token_usage_record(
+    token_usage: dict[str, Any] | str | None,
+    *,
+    gemini_search_free_remaining: int | None = None,
+) -> dict[str, Any]:
     """Summarize one operation's `token_usage_json` into reasoning / cleaning / search buckets (with cache & thinking stats)."""
     if isinstance(token_usage, str):
         try:
@@ -193,7 +249,16 @@ def summarize_token_usage_record(token_usage: dict[str, Any] | str | None) -> di
         s_prov = str(search_info.get("provider") or "bocha").lower()
         search["calls"] = s_calls
         search["provider"] = s_prov
-        search["cost_cny"] = estimate_search_cost_cny(s_calls, s_prov)
+        free_rem = (
+            (
+                GEMINI_SEARCH_MONTHLY_FREE_CALLS
+                if gemini_search_free_remaining is None
+                else max(0, int(gemini_search_free_remaining))
+            )
+            if s_prov == "gemini_search"
+            else 0
+        )
+        search["cost_cny"] = estimate_search_cost_cny(s_calls, s_prov, free_allowance=free_rem)
 
     total_tokens = reasoning["total_tokens"] + cleaning["total_tokens"]
     total_cached = reasoning["cached_tokens"] + cleaning["cached_tokens"]
@@ -207,6 +272,7 @@ def summarize_token_usage_record(token_usage: dict[str, Any] | str | None) -> di
         "cached_tokens": total_cached,
         "thoughts_tokens": total_thoughts,
         "total_cost_cny": total_cost,
+        "total_cost_usd": round(total_cost / USD_TO_CNY, 4),
     }
 
 
@@ -231,10 +297,22 @@ def aggregate_usage_summaries(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "recent_events": [],
         }
 
+    # Evaluate chronologically (oldest -> newest) so Gemini Search's 5,000/month PST free quota is tracked accurately
+    monthly_free_rem: dict[str, int] = {}
+    summarized_by_idx: list[dict[str, Any]] = [empty_one] * len(rows)
+    for rev_idx in range(len(rows) - 1, -1, -1):
+        r = rows[rev_idx]
+        pst_month = _resolve_pst_billing_month(r.get("created_at"))
+        rem_before = monthly_free_rem.get(pst_month, GEMINI_SEARCH_MONTHLY_FREE_CALLS)
+        s_rec = summarize_token_usage_record(r.get("token_usage_json"), gemini_search_free_remaining=rem_before)
+        if s_rec["search"]["provider"] == "gemini_search" and s_rec["search"]["calls"] > 0:
+            monthly_free_rem[pst_month] = max(0, rem_before - int(s_rec["search"]["calls"]))
+        summarized_by_idx[rev_idx] = s_rec
+
     latest_row = rows[0]
     latest_op_type = str(latest_row.get("op_type") or "DEBATE").upper()
     latest_op_label = str(latest_row.get("op_label") or _OP_TYPE_DEFAULT_LABELS.get(latest_op_type, "推演"))
-    latest_sum = summarize_token_usage_record(latest_row.get("token_usage_json"))
+    latest_sum = dict(summarized_by_idx[0])
     latest_sum["event_id"] = int(latest_row.get("id") or 0)
     latest_sum["op_type"] = latest_op_type
     latest_sum["op_label"] = latest_op_label
@@ -270,7 +348,7 @@ def aggregate_usage_summaries(rows: list[dict[str, Any]]) -> dict[str, Any]:
         op_l = str(r.get("op_label") or _OP_TYPE_DEFAULT_LABELS.get(op_t, "推演"))
         op_counts[op_t] = op_counts.get(op_t, 0) + 1
 
-        s = summarize_token_usage_record(r.get("token_usage_json"))
+        s = summarized_by_idx[idx]
         for dst, src in ((tot_g, s["gemini"]), (tot_d, s["deepseek"])):
             dst["prompt_tokens"] += src["prompt_tokens"]
             dst["completion_tokens"] += src["completion_tokens"]
@@ -293,12 +371,14 @@ def aggregate_usage_summaries(rows: list[dict[str, Any]]) -> dict[str, Any]:
                     "symbol": r.get("symbol", ""),
                     "stock_name": r.get("stock_name", "") or r.get("symbol", ""),
                     "total_cost_cny": s["total_cost_cny"],
+                    "total_cost_usd": s["total_cost_usd"],
                     "total_tokens": s["total_tokens"],
                     "search_calls": s["search"]["calls"],
                     "created_at": r.get("created_at", ""),
                 }
             )
 
+    tot_cost_cny = round(tot_g["cost_cny"] + tot_d["cost_cny"] + tot_s["cost_cny"], 5)
     return {
         "run_count": len(rows),
         "op_counts": op_counts,
@@ -310,7 +390,8 @@ def aggregate_usage_summaries(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "total_tokens": tot_g["total_tokens"] + tot_d["total_tokens"],
             "cached_tokens": tot_g["cached_tokens"] + tot_d["cached_tokens"],
             "thoughts_tokens": tot_g["thoughts_tokens"] + tot_d["thoughts_tokens"],
-            "total_cost_cny": round(tot_g["cost_cny"] + tot_d["cost_cny"] + tot_s["cost_cny"], 5),
+            "total_cost_cny": tot_cost_cny,
+            "total_cost_usd": round(tot_cost_cny / USD_TO_CNY, 4),
         },
         "recent_events": recent_events,
     }
