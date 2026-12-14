@@ -6,7 +6,7 @@ import asyncio
 import copy
 import json
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from src.data.kline import fetch_tx_kline_async
@@ -48,7 +48,7 @@ _LIGHT_CHECK_JSON_BODY = """{
   "summary": "100~180字客观结论：结合今日开盘/最高/最低/现价/成交额及周内已走完日K线，评估当前走势与预期偏差、是否触及带成交额门槛的证伪线（勿含个人持仓成本）",
   "matched_events": ["命中的关键新事件或价位/量能突破说明，没有则写空数组"],
   "web_verifications": [
-    {"date": "YYYY-MM-DD", "title": "本次自主联网求证核实的关键增量事实标题(未发起联网或无新增核实须写空数组[])", "snippet": "120字内纯硬事实摘要", "site": "来源媒体或官方平台", "domain": "来源网站主域名如 sseinfo.com / cls.cn（未知留空）"}
+    {"date": "YYYY-MM-DD", "title": "本次联网求证核实的关键增量事实标题(检索后若确无基准日后新增事实可写空数组[])", "snippet": "120字内纯硬事实摘要", "site": "来源媒体或官方平台", "domain": "来源网站主域名如 sseinfo.com / cls.cn（未知留空）"}
   ],
   "relevant_news_indices": [从 recent_stock_news 中挑出确有实质个股经营/订单/治理价值的整数 index，剔除ETF权重凑数稿与纯资金流播报，无则写空数组[]],
   "relevant_telegraph_indices": [从 recent_cls_telegraph 中挑出对本股主营/上下游/地缘运价或A股重大宏观流动性有实质影响的整数 index，剔除无关科技花边与其他行业电报，无则写空数组[]],
@@ -60,21 +60,22 @@ _LIGHT_CHECK_JSON_BODY = """{
 LIGHT_CHECK_SCHEMA_BLOCK = f"严格只输出一个合法 JSON 对象（不要在 JSON 外写多余解释）：\n{_LIGHT_CHECK_JSON_BODY}"
 
 LIGHT_CHECK_GROUNDED_SCHEMA_BLOCK = (
-    "输出格式要求（保留 Google Search 原文溯源链接）：\n"
-    "若本次发起了 Google Search 联网查证，请先用 1~3 行极简自然语言简述检索核实到的核心事实与来源媒体（以便系统挂载原文溯源链接），"
-    "随后换行在 ```json 代码块中输出以下合法 JSON 对象（未发起联网时可直接输出 JSON 代码块）：\n"
+    "输出格式要求（每次巡检必须先调用 Google Search 联网查证并保留原文溯源链接）：\n"
+    "请先调用 Google Search 检索基准日（`after_anchor_date`）之后的最新公司动态、互动平台回复或所属行业高频数据/突发通报，"
+    "用 1~3 行极简自然语言简述本次检索核实到的核心事实与来源媒体（以便系统挂载原文溯源链接），"
+    "随后换行在 ```json 代码块中输出以下合法 JSON 对象：\n"
     f"```json\n{_LIGHT_CHECK_JSON_BODY}\n```"
 )
 
 LIGHT_CHECK_SYSTEM = f"""你是 A 股周中轻量巡检员与原预案纪律执行官。
 你的任务是：
-1. 快速核对目标股票的最新股价、新增公告、个股新闻和财联社快讯，判断本周初的推演结论是否依然有效、是否触发了证伪条件或黑天鹅事件；
-2. **自主联网求证（Google Search）**：当开启联网工具时，若用户填写了盘中关注备注（`user_note`）、盘面出现显著异动（`price_alerts`）或需核实原推演 `created_at` 之后的新增催化/传闻/行业政策与互动平台回复，请直接主动发起多轮 Google Search 定向查证（严格过滤软文和资金流播报），并将核实到的硬事实填入 `web_verifications`；
-3. 结合【用户当前真实持仓与 T+1 可卖股数】及原推演已锁定的【持仓应对预案（position_advice）】，给出克制的纪律执行对照指南（不另起炉灶发明新策略，仅供研究与纪律对照，不构成投资建议）。
+1. 快速核对目标股票的最新股价（含日内开高低收与成交额）、新增公告、个股新闻和财联社快讯，判断本周初的推演结论是否依然有效、是否触发了证伪条件或黑天鹅事件；
+2. **强制联网求证（Google Search 每次必搜）**：当开启联网工具时，无论用户是否填写备注、盘面是否平静，**每次巡检必须至少发起 1 次 Google Search 定向检索**（若填写了 `user_note` 则优先围绕备注深挖；未填备注则主动检索基准日 `after_anchor_date` 之后该公司的最新互动易/上证e互动回复、突发公告/订单动态，以及核心行业高频指标如运价/大宗报价/海外突发通报/监管新政），严格过滤凑数软文和纯资金流播报，并将核实到的硬事实填入 `web_verifications`；
+3. 结合【用户当前真实持仓与 T+1 可卖股数（注意查看 `t1_settlement_phase` 区分盘中实时口径与盘后下一交易日交收后口径）】及原推演已锁定的【持仓应对预案（position_advice）】，给出克制的纪律执行对照指南（不另起炉灶发明新策略，仅供研究与纪律对照，不构成投资建议）。
 纪律铁律：
 - `summary` 字段仅客观描述盘面走势与原推演的偏差，严禁在 `summary` 中写入用户的个人持仓股数或成本价（保持主摘要客观盲测属性）；个人仓位相关提示只允许写在 `action_detail` 中。
 - 当 `recommend_revision` 为 true 或 `severity` 为 `BLACK_SWAN`，或原推演评级为 `关灯预警`/`关灯吃面` 时，严禁输出 `WATCH_BUY`（买入/加仓）！
-- 当用户当前空仓（`shares == 0`）时，严禁输出卖出/减仓类代码；当今日可卖股数 `sellable_shares == 0` 且持有仓位（受 A 股 T+1 限制）时，不可建议当日卖出，应选 `T1_LOCKED_HOLD` 或 `HOLD_WAIT`。
+- 当用户当前空仓（`shares == 0`）时，严禁输出卖出/减仓类代码；当可卖股数 `sellable_shares == 0` 且持有仓位（盘中受 A 股 T+1 限制）时，不可建议当日卖出，应选 `T1_LOCKED_HOLD` 或 `HOLD_WAIT`。
 {SAFETY_RULE}
 {LIGHT_CHECK_SCHEMA_BLOCK}"""
 
@@ -121,18 +122,76 @@ def _resolve_midweek_after_date(pred: dict[str, Any]) -> str:
     return _extract_iso_date_prefix(pred.get("created_at"))
 
 
-def _resolve_quote_trade_date(quote: dict[str, Any] | None, as_of_date: str | None = None) -> str:
+_CN_TZ = timezone(timedelta(hours=8))
+
+
+def _next_weekday(d: date) -> date:
+    nxt = d + timedelta(days=1)
+    while nxt.weekday() >= 5:
+        nxt += timedelta(days=1)
+    return nxt
+
+
+def _effective_ashare_session_date(now_cn: datetime) -> date:
+    d = now_cn.date()
+    if d.weekday() >= 5 or now_cn.strftime("%H%M") >= "1500":
+        return _next_weekday(d)
+    return d
+
+
+def _extract_raw_quote_date(quote: dict[str, Any] | None) -> str:
+    qt = str((quote or {}).get("quote_time") or "").strip()
+    digits = "".join(ch for ch in qt if ch.isdigit())
+    if len(digits) >= 8:
+        return f"{digits[:4]}-{digits[4:6]}-{digits[6:8]}"
+    return ""
+
+
+def _resolve_quote_trade_date(
+    quote: dict[str, Any] | None,
+    as_of_date: str | None = None,
+    now_dt: datetime | None = None,
+) -> str:
+    """Resolve effective actionable A-share trading date for T+1 sellability.
+
+    During an open weekday session (< 15:00 CST), shares bought on that session date are T+1 locked.
+    Once the 15:00 CST close has passed (evening check, next-day pre-open before 09:30, or weekend),
+    forward execution guidance targets the NEXT trading session where prior-session buys have settled T+1.
+    """
     if as_of_date:
         s = str(as_of_date).strip()[:10]
         if len(s) == 8 and s.isdigit():
             return f"{s[:4]}-{s[4:6]}-{s[6:8]}"
         if len(s) >= 10:
             return s[:10]
+
+    if now_dt is None:
+        now_cn = datetime.now(_CN_TZ)
+    elif now_dt.tzinfo is not None:
+        now_cn = now_dt.astimezone(_CN_TZ)
+    else:
+        now_cn = now_dt.replace(tzinfo=_CN_TZ)
+
+    raw_q_date = _extract_raw_quote_date(quote)
     qt = str((quote or {}).get("quote_time") or "").strip()
     digits = "".join(ch for ch in qt if ch.isdigit())
-    if len(digits) >= 8:
-        return f"{digits[:4]}-{digits[4:6]}-{digits[6:8]}"
-    return datetime.now().strftime("%Y-%m-%d")
+    if raw_q_date:
+        try:
+            quote_d = date.fromisoformat(raw_q_date)
+            quote_hhmm = digits[8:12] if len(digits) >= 12 else ""
+            now_d = now_cn.date()
+            if quote_d == now_d:
+                if quote_hhmm >= "1500" or quote_d.weekday() >= 5 or now_cn.strftime("%H%M") >= "1500":
+                    return _next_weekday(quote_d).isoformat()
+                return quote_d.isoformat()
+            if now_d > quote_d:
+                return _effective_ashare_session_date(now_cn).isoformat()
+            if quote_hhmm >= "1500" or quote_d.weekday() >= 5:
+                return _next_weekday(quote_d).isoformat()
+            return quote_d.isoformat()
+        except ValueError:
+            pass
+    return _effective_ashare_session_date(now_cn).isoformat()
 
 
 def compute_t1_position_snapshot(
@@ -181,7 +240,7 @@ def compute_t1_position_snapshot(
             sellable_shares += qty
         elif kind == "BUY":
             total_shares += qty
-            if t_date == ref_date:
+            if t_date >= ref_date:
                 today_bought_shares += qty
             else:
                 sellable_shares += qty
@@ -564,7 +623,9 @@ async def run_midweek_light_check(
     if quote and quote.get("change_pct") is not None and abs(float(quote["change_pct"])) >= 5.0:
         price_alerts.append(f"当日大幅波动 {quote['change_pct']}%")
 
+    raw_quote_date = _extract_raw_quote_date(quote)
     resolved_trade_date = _resolve_quote_trade_date(quote, as_of_date=as_of_date)
+    is_post_close_rollover = bool(not as_of_date and raw_quote_date and resolved_trade_date > raw_quote_date)
     ref_price_for_pos = curr_price if curr_price is not None else base_price
     pos_snap = compute_t1_position_snapshot(db, code, ref_price_for_pos, as_of_date=resolved_trade_date)
 
@@ -600,13 +661,23 @@ async def run_midweek_light_check(
             "original_position_advice": orig_playbook,
             "user_position": {
                 "as_of_date": pos_snap["as_of_date"],
+                "t1_settlement_phase": (
+                    f"上一交易日({raw_quote_date})已收盘，以下可卖股数按下一交易日({pos_snap['as_of_date']})开盘 T+1 交收后口径计算"
+                    if is_post_close_rollover
+                    else f"按当前交易日({pos_snap['as_of_date']})盘中 T+1 口径计算"
+                ),
                 "shares": pos_snap["shares"],
-                "sellable_shares_today": pos_snap["sellable_shares"],
-                "t1_locked_shares_today": pos_snap["t1_locked_shares"],
+                "sellable_shares": pos_snap["sellable_shares"],
+                "t1_locked_shares": pos_snap["t1_locked_shares"],
                 "avg_cost": pos_snap["avg_cost"],
                 "unrealized_pnl": pos_snap["unrealized_pnl"],
                 "unrealized_pnl_pct": pos_snap["unrealized_pnl_pct"],
             },
+            "search_mandate": (
+                f"本次巡检必须至少发起 1 次 Google Search 联网检索，核实 {after_anchor_date or '原推演'} 之后 {name}({code}) 的最新公司动态、互动平台回复或所属行业高频指标/海外通报（若 user_note 非空则优先围绕备注检索），切勿跳过联网检索。"
+                if use_direct_gemini_search
+                else ""
+            ),
             "current_state": {
                 "after_anchor_date": after_anchor_date,
                 "base_price_at_pred": base_price,
@@ -662,6 +733,48 @@ async def run_midweek_light_check(
             )
             tracker.add("midweek_light_check", fix_resp)
             parsed = extract_json_object(fix_resp.text)
+        # Deterministic guarantee: if direct Gemini call unexpectedly skipped `google_search` (`web_search_requests == 0`),
+        # execute 1 guaranteed search via `search_client` so every midweek check always verifies fresh external intel.
+        if (
+            not (getattr(resp, "grounding_sources", None) or [])
+            and int(getattr(resp, "web_search_requests", 0) or 0) == 0
+            and search_client is not None
+            and getattr(search_client, "enabled", False)
+            and hasattr(search_client, "search")
+        ):
+            fb_q = f"{name} {code} {(user_note or '').strip() or '最新动态 行业高频数据 互动平台'}".strip()
+            try:
+                try:
+                    fb_rows = await search_client.search(
+                        fb_q, count=4, timeout=75.0, after_date=after_anchor_date
+                    )
+                except TypeError:
+                    fb_rows = await search_client.search(fb_q, count=4, timeout=75.0)
+                if hasattr(search_client, "drain_responses"):
+                    for sr in search_client.drain_responses():
+                        tracker.add("midweek_web_search", sr)
+                        billed = (
+                            int(getattr(sr, "web_search_requests", 0) or 0)
+                            if (sr.prompt_tokens > 0 or getattr(sr, "web_search_requests", 0))
+                            else 1
+                        )
+                        if billed > 0:
+                            tracker.add_search(billed, provider="gemini_search")
+                else:
+                    tracker.add_search(1, provider=search_provider_name)
+                if isinstance(fb_rows, list):
+                    web_items = [
+                        w
+                        for w in fb_rows
+                        if isinstance(w, dict)
+                        and (
+                            not _extract_iso_date_prefix(w.get("date"))
+                            or not after_anchor_date
+                            or _extract_iso_date_prefix(w.get("date")) > after_anchor_date
+                        )
+                    ][:5]
+            except Exception:
+                pass
     else:
         resp = await deepseek_client.chat(
             system_prompt=sys_prompt,

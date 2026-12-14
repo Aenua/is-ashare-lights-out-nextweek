@@ -2876,4 +2876,182 @@ def test_midweek_check_4_fixes_direct_search_ohlc_date_gate_and_telegraph_curati
     assert not any("GPT" in m["title"] or "芯片" in m["title"] for m in chk["materials"])
 
 
+def test_midweek_t1_post_close_rollover_and_mandatory_search_fallback(tmp_path: Path, monkeypatch) -> None:
+    import json as _json
+    from datetime import datetime, timedelta, timezone
+    from src.llm.clients import GeminiSearchClient
+    from src.tracking import midweek as mw_mod
+
+    cn_tz = timezone(timedelta(hours=8))
+    app = create_app(db_path=tmp_path / "mw_t1_rollover.db", enable_live_quotes=False)
+    client = TestClient(app)
+    db: Database = app.state.db
+    client.post("/api/watchlist", json={"symbol": "601975", "name": "招商南油"})
+
+    # Seed 42,200 pre-existing shares + 100,000 Monday 2026-12-14 shares (total 142,200)
+    assert client.post(
+        "/api/trades",
+        json={"symbol": "601975", "trade_type": "BUY", "trade_date": "2026-12-11", "shares": 42200, "price": 3.46},
+    ).status_code == 201
+    assert client.post(
+        "/api/trades",
+        json={"symbol": "601975", "trade_type": "BUY", "trade_date": "2026-12-14", "shares": 100000, "price": 3.43},
+    ).status_code == 201
+
+    # 1) Monday 14:10 intraday (< 15:00 CST): effective date stays 2026-12-14 -> 42,200 sellable, 100,000 T+1 locked
+    d_intraday = mw_mod._resolve_quote_trade_date(
+        {"quote_time": "20261214141005"},
+        now_dt=datetime(2026, 12, 14, 14, 10, 8, tzinfo=cn_tz),
+    )
+    assert d_intraday == "2026-12-14"
+    snap_intraday = mw_mod.compute_t1_position_snapshot(db, "601975", 3.45, as_of_date=d_intraday)
+    assert snap_intraday["sellable_shares"] == 42200.0
+    assert snap_intraday["t1_locked_shares"] == 100000.0
+
+    # 2) Monday 20:15 evening post-close (quote_time 16:14 >= 15:00): rolls over to Tuesday 2026-12-15 -> all 142,200 sellable!
+    d_mon_night = mw_mod._resolve_quote_trade_date(
+        {"quote_time": "20261214161454"},
+        now_dt=datetime(2026, 12, 14, 20, 15, 0, tzinfo=cn_tz),
+    )
+    assert d_mon_night == "2026-12-15"
+    snap_mon_night = mw_mod.compute_t1_position_snapshot(db, "601975", 3.45, as_of_date=d_mon_night)
+    assert snap_mon_night["sellable_shares"] == 142200.0
+    assert snap_mon_night["t1_locked_shares"] == 0.0
+
+    # 3) Tuesday 00:26 overnight / pre-open while Tencent quote is STILL Monday's 20261214161454: effective date is Tuesday 2026-12-15!
+    d_tue_preopen = mw_mod._resolve_quote_trade_date(
+        {"quote_time": "20261214161454"},
+        now_dt=datetime(2026, 12, 15, 0, 26, 55, tzinfo=cn_tz),
+    )
+    assert d_tue_preopen == "2026-12-15"
+
+    # 4) Friday 16:05 post-close & Saturday 11:00: rolls over across weekend to Monday 2026-12-21!
+    assert (
+        mw_mod._resolve_quote_trade_date(
+            {"quote_time": "20261218150003"},
+            now_dt=datetime(2026, 12, 18, 16, 5, 0, tzinfo=cn_tz),
+        )
+        == "2026-12-21"
+    )
+    assert (
+        mw_mod._resolve_quote_trade_date(
+            {"quote_time": "20261218161400"},
+            now_dt=datetime(2026, 12, 19, 11, 0, 0, tzinfo=cn_tz),
+        )
+        == "2026-12-21"
+    )
+
+    # 5) Mandatory Google Search: prompt injects `search_mandate` AND if patrol LLM ever skips google_search (`web_search_requests=0`),
+    # deterministic fallback guarantees 1 external search is still executed!
+    with db.connect() as conn:
+        cur_p = conn.execute(
+            """
+            INSERT INTO predictions (
+                symbol, week_label, version, parent_id, status,
+                lights_rating, expected_direction, expected_low_pct, expected_high_pct,
+                confidence, support_price, resistance_price,
+                data_packet_json, judge_r2_json, position_advice_json, invalidation_triggers_json, created_at
+            ) VALUES (
+                '601975', '2026-W51 (12/14-12/18)', 1, NULL, 'COMPLETED',
+                '小吃一口', 'UP', -1.5, 6.5, 68, 3.40, 3.70,
+                ?, '{"verdict_summary":"看多修复"}', '{"if_sideways":"持仓观望"}', '["收盘破3.31"]', '2026-12-14T02:55:39'
+            )
+            """,
+            (_json.dumps({"quote": {"price": 3.43}, "time_ctx": {"latest_close_date": "2026-12-11"}}, ensure_ascii=False),),
+        )
+        pred_id = int(cur_p.lastrowid)
+
+    seen_sys: list[str] = []
+    seen_usr: list[str] = []
+    fallback_queries: list[str] = []
+
+    class LazyNoSearchNeonStub(GeminiClient):
+        def __init__(self) -> None:
+            super().__init__(api_key="AIza-test", model="gemini-4-neon", enable_search=False)
+
+        async def generate(self, system_prompt: str, user_prompt: str, **kwargs: Any) -> LLMResponse:
+            seen_sys.append(system_prompt)
+            seen_usr.append(user_prompt)
+            return LLMResponse(
+                text=_json.dumps(
+                    {
+                        "severity": "NORMAL",
+                        "trigger_hit": False,
+                        "recommend_revision": False,
+                        "summary": "收盘3.45元平稳。",
+                        "matched_events": [],
+                        "web_verifications": [],
+                        "relevant_news_indices": [],
+                        "relevant_telegraph_indices": [],
+                        "action_code": "HOLD_WAIT",
+                        "matched_playbook": "缩量震荡处理",
+                        "action_detail": "面向下一交易日14.22万股全可卖，脉冲择机减仓。",
+                    },
+                    ensure_ascii=False,
+                ),
+                provider="gemini",
+                model="gemini-4-neon",
+                prompt_tokens=3000,
+                completion_tokens=400,
+                total_tokens=3400,
+                web_search_requests=0,
+                grounding_sources=[],
+            )
+
+    class GuaranteedFallbackSearchStub(GeminiSearchClient):
+        def __init__(self) -> None:
+            super().__init__(api_key="AIza-test", model="gemini-4-neon")
+
+        async def search(self, query: str, **kwargs: Any) -> list[dict[str, str]]:
+            fallback_queries.append(query)
+            self.collected_responses.append(
+                LLMResponse(
+                    text="[]",
+                    provider="gemini",
+                    model="gemini-4-neon",
+                    prompt_tokens=600,
+                    completion_tokens=150,
+                    total_tokens=750,
+                    web_search_requests=1,
+                )
+            )
+            return [
+                {
+                    "date": "2026-12-14",
+                    "title": "波罗的海交易所12月14日成品油轮TC7周报更新",
+                    "snippet": "东南亚航线日租金维持高位震荡",
+                    "url": "https://www.balticexchange.com/en/data-services/weekly-roundup-tanker-1214.html",
+                    "site": "Baltic Exchange",
+                }
+            ]
+
+    async def _empty_items(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {"items": [], "bars": []}
+
+    monkeypatch.setattr(mw_mod, "build_clients_from_settings", lambda _s: (MockGemini(), LazyNoSearchNeonStub(), GuaranteedFallbackSearchStub()))
+    monkeypatch.setattr(mw_mod, "fetch_stock_announcements", _empty_items)
+    monkeypatch.setattr(mw_mod, "fetch_stock_news", _empty_items)
+    monkeypatch.setattr(mw_mod, "fetch_cls_telegraph", _empty_items)
+    monkeypatch.setattr(mw_mod, "fetch_tx_kline_async", _empty_items)
+
+    chk = asyncio.run(
+        run_midweek_light_check(
+            db=db,
+            prediction_id=pred_id,
+            live_quote_override={"price": 3.45, "open": 3.40, "high": 3.47, "low": 3.37, "change_pct": 0.58, "quote_time": "20261214161454"},
+            skip_external_fetch=False,
+        )
+    )
+    assert "必须至少发起 1 次 Google Search" in seen_sys[0]
+    usr_obj = _json.loads(seen_usr[0])
+    assert "必须至少发起 1 次 Google Search" in usr_obj["search_mandate"]
+    assert usr_obj["user_position"]["sellable_shares"] == 142200.0
+    assert usr_obj["user_position"]["t1_locked_shares"] == 0.0
+    assert "已收盘" in usr_obj["user_position"]["t1_settlement_phase"]
+    assert len(fallback_queries) == 1
+    assert chk["token_usage"]["search"]["calls"] == 1
+    assert any("TC7周报更新" in m["title"] for m in chk["materials"] if m["kind"] == "联网检索")
+
+
+
 
