@@ -220,6 +220,8 @@ PROMPT_SPECS: list[dict[str, str]] = [
   "summary": "100~180字客观盘面偏差结论（勿含个人持仓成本）",
   "matched_events": ["命中的关键新事件或价位突破说明"],
   "web_verifications": [{"date": "YYYY-MM-DD", "title": "联网求证核实的关键增量事实", "snippet": "120字内纯硬事实摘要", "site": "来源媒体", "domain": "来源主域名"}],
+  "relevant_news_indices": [0],
+  "relevant_telegraph_indices": [0],
   "action_code": "HOLD_WAIT | EMPTY_WAIT | WATCH_BUY | PARTIAL_TAKE_PROFIT | DEFENSIVE_TRIM | T1_LOCKED_HOLD | PAUSE_AND_REVISE",
   "matched_playbook": "命中的原预案分支名称",
   "action_detail": "50~110字结合 T+1 可卖股数的可执行纪律提示"

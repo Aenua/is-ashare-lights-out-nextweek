@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
-from datetime import datetime
+import re
+from datetime import date, datetime, timedelta
 from typing import Any
 
+from src.data.kline import fetch_tx_kline_async
 from src.data.market_intel import (
     build_stock_evidence_packet,
     fetch_cls_telegraph,
@@ -21,6 +24,7 @@ from src.debate.prompts import SAFETY_RULE, build_position_advice_prompts, forma
 from src.llm.clients import (
     DeepSeekClient,
     GeminiClient,
+    GeminiSearchClient,
     _match_grounding_url,
     build_clients_from_settings,
     extract_json_object,
@@ -41,14 +45,16 @@ _LIGHT_CHECK_JSON_BODY = """{
   "severity": "NORMAL | WARNING | BLACK_SWAN",
   "trigger_hit": true或false,
   "recommend_revision": true或false(仅在触发证伪线或突发重大基本面/政策变化时为 true),
-  "summary": "100~180字客观结论：当前走势与预期偏差、是否需要警惕或修正（勿含个人持仓成本）",
-  "matched_events": ["命中的关键新事件或价位突破说明，没有则写空数组"],
+  "summary": "100~180字客观结论：结合今日开盘/最高/最低/现价/成交额及周内已走完日K线，评估当前走势与预期偏差、是否触及带成交额门槛的证伪线（勿含个人持仓成本）",
+  "matched_events": ["命中的关键新事件或价位/量能突破说明，没有则写空数组"],
   "web_verifications": [
-    {"date": "YYYY-MM-DD", "title": "联网求证核实的关键增量事实标题(无新增联网核实可写空数组)", "snippet": "120字内纯硬事实摘要", "site": "来源媒体或官方平台", "domain": "来源网站主域名如 sseinfo.com / cls.cn（未知留空）"}
+    {"date": "YYYY-MM-DD", "title": "本次自主联网求证核实的关键增量事实标题(未发起联网或无新增核实须写空数组[])", "snippet": "120字内纯硬事实摘要", "site": "来源媒体或官方平台", "domain": "来源网站主域名如 sseinfo.com / cls.cn（未知留空）"}
   ],
+  "relevant_news_indices": [从 recent_stock_news 中挑出确有实质个股经营/订单/治理价值的整数 index，剔除ETF权重凑数稿与纯资金流播报，无则写空数组[]],
+  "relevant_telegraph_indices": [从 recent_cls_telegraph 中挑出对本股主营/上下游/地缘运价或A股重大宏观流动性有实质影响的整数 index，剔除无关科技花边与其他行业电报，无则写空数组[]],
   "action_code": "严格7选1：HOLD_WAIT | EMPTY_WAIT | WATCH_BUY | PARTIAL_TAKE_PROFIT | DEFENSIVE_TRIM | T1_LOCKED_HOLD | PAUSE_AND_REVISE",
   "matched_playbook": "命中的原预案分支名称（如：核心操作思路 / 突破压力位应对 / 跌破支撑风控 / 缩量震荡处理 / 证伪风控暂停）",
-  "action_detail": "50~110字可执行纪律提示：结合当前现价所处支撑/压力区间、原预案对应条款以及用户持仓/T+1可卖股数给出克制应对建议"
+  "action_detail": "50~110字可执行纪律提示：结合当前现价与日内高低点所处支撑/压力区间、成交额门槛、原预案对应条款以及用户持仓/T+1可卖股数给出克制应对建议"
 }"""
 
 LIGHT_CHECK_SCHEMA_BLOCK = f"严格只输出一个合法 JSON 对象（不要在 JSON 外写多余解释）：\n{_LIGHT_CHECK_JSON_BODY}"
@@ -89,6 +95,30 @@ def build_light_check_system_prompt(
 {custom}
 {SAFETY_RULE}
 {schema_blk}"""
+
+
+def _extract_iso_date_prefix(raw_dt: Any) -> str:
+    m = re.search(r"(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})", str(raw_dt or "").strip())
+    if not m:
+        return ""
+    return f"{int(m.group(1)):04d}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+
+
+def _resolve_midweek_after_date(pred: dict[str, Any]) -> str:
+    """Resolve strict anchor cutoff `YYYY-MM-DD` so pre-prediction stale announcements/news never leak into midweek checks."""
+    dp = pred.get("data_packet") or {}
+    time_ctx = dp.get("time_ctx") or {}
+    latest_close = _extract_iso_date_prefix(time_ctx.get("latest_close_date"))
+    if latest_close:
+        return latest_close
+    m_wk = re.search(r"(\d{4})-W(\d{1,2})", str(pred.get("week_label") or ""), re.IGNORECASE)
+    if m_wk:
+        try:
+            mon = date.fromisocalendar(int(m_wk.group(1)), int(m_wk.group(2)), 1)
+            return (mon - timedelta(days=3)).isoformat()
+        except ValueError:
+            pass
+    return _extract_iso_date_prefix(pred.get("created_at"))
 
 
 def _resolve_quote_trade_date(quote: dict[str, Any] | None, as_of_date: str | None = None) -> str:
@@ -341,6 +371,19 @@ async def run_midweek_light_check(
     search_client: Any = None
     if deepseek_client is None:
         _, deepseek_client, search_client = build_clients_from_settings(all_settings)
+        # `build_clients_from_settings` sets `cleaning_client.enable_search = False` for offline JSON cleaning stages;
+        # when Gemini Search is the active search provider, enable native Google Search on a shallow patrol clone
+        # so midweek patrol runs in 1 context-aware call instead of a redundant 2-call blind pre-search!
+        if (
+            isinstance(deepseek_client, GeminiClient)
+            and not getattr(deepseek_client, "enable_search", False)
+            and isinstance(search_client, GeminiSearchClient)
+            and getattr(search_client, "enabled", False)
+            and str(all_settings.get("gemini_enable_search", "true")).lower() == "true"
+        ):
+            patrol_cli = copy.copy(deepseek_client)
+            patrol_cli.enable_search = True
+            deepseek_client = patrol_cli
 
     if live_quote_override is not None:
         quote = live_quote_override
@@ -350,7 +393,12 @@ async def run_midweek_light_check(
         quotes = await asyncio.to_thread(fetch_tencent_quotes, [norm.tx_code], 6.0)
         quote = quotes.get(code)
 
-    pred_created_date = str(pred.get("created_at") or "")[:10]
+    after_anchor_date = _resolve_midweek_after_date(pred)
+    known_ann_titles = {
+        str(ev.get("text") or "").split("] ", 1)[-1].strip()
+        for ev in ((pred.get("data_packet") or {}).get("evidence_items") or [])
+        if isinstance(ev, dict) and ev.get("source") == "em_announcements"
+    } - {""}
     use_direct_gemini_search = (
         isinstance(deepseek_client, GeminiClient)
         and bool(getattr(deepseek_client, "enable_search", False))
@@ -363,6 +411,7 @@ async def run_midweek_light_check(
     )
 
     web_items: list[dict[str, Any]] = []
+    intraweek_bars: list[dict[str, Any]] = []
     if skip_external_fetch:
         ann_items, news_items, cls_items = [], [], []
     else:
@@ -378,7 +427,7 @@ async def run_midweek_light_check(
                 if hasattr(search_client, "search"):
                     try:
                         rows = await search_client.search(
-                            mw_q, count=5, timeout=90.0, after_date=pred_created_date
+                            mw_q, count=5, timeout=90.0, after_date=after_anchor_date
                         )
                     except TypeError:
                         rows = await search_client.search(mw_q, count=5, timeout=90.0)
@@ -423,22 +472,76 @@ async def run_midweek_light_check(
                 return []
             return []
 
-        ann_res, news_res, cls_res, web_res = await asyncio.gather(
-            fetch_stock_announcements(code, limit=6),
-            fetch_stock_news(code, name, limit=6),
+        async def _fetch_mw_klines() -> dict[str, Any]:
+            try:
+                return await fetch_tx_kline_async(norm.tx_code, period="day", count=10, adjust="qfq")
+            except Exception:
+                return {"status": "failed", "bars": []}
+
+        ann_res, news_res, cls_res, web_res, kline_res = await asyncio.gather(
+            fetch_stock_announcements(code, limit=8),
+            fetch_stock_news(code, name, limit=10),
             fetch_cls_telegraph(limit=10),
             _fetch_mw_web(),
+            _fetch_mw_klines(),
         )
-        ann_items = ann_res.get("items") or []
-        news_items = news_res.get("items") or []
-        # Pass raw latest telegraph flashes directly to the LLM (`midweek_check`) for semantic relevance matching
-        cls_items = list(cls_res.get("items") or [])[:10]
-        web_items = web_res or []
+
+        def _is_post_anchor(dt_val: Any) -> bool:
+            d = _extract_iso_date_prefix(dt_val)
+            if not d or not after_anchor_date:
+                return True
+            return d > after_anchor_date
+
+        ann_items = [
+            a
+            for a in (ann_res.get("items") or [])
+            if isinstance(a, dict)
+            and _is_post_anchor(a.get("date"))
+            and str(a.get("title") or "").strip() not in known_ann_titles
+        ][:6]
+        news_items = [
+            n
+            for n in (news_res.get("items") or [])
+            if isinstance(n, dict) and _is_post_anchor(n.get("date") or n.get("time"))
+        ][:6]
+        cls_items = [
+            c
+            for c in (cls_res.get("items") or [])
+            if isinstance(c, dict) and _is_post_anchor(c.get("time") or c.get("date"))
+        ][:10]
+        web_items = [
+            w
+            for w in (web_res or [])
+            if isinstance(w, dict) and _is_post_anchor(w.get("date"))
+        ][:5]
+        for b in (kline_res.get("bars") or []):
+            if isinstance(b, dict):
+                b_dt = _extract_iso_date_prefix(b.get("date"))
+                if b_dt and (not after_anchor_date or b_dt > after_anchor_date):
+                    amt_raw = _safe_float(b.get("amount"))
+                    intraweek_bars.append(
+                        {
+                            "date": b_dt,
+                            "open": _safe_float(b.get("open")),
+                            "high": _safe_float(b.get("high")),
+                            "low": _safe_float(b.get("low")),
+                            "close": _safe_float(b.get("close")),
+                            "change_pct": _safe_float(b.get("change_pct")),
+                            "turnover_pct": _safe_float(b.get("turnover_pct")),
+                            "amount_yi": round(amt_raw / 1e8, 2) if (amt_raw and amt_raw > 1e6) else amt_raw,
+                        }
+                    )
 
     base_price = ((pred.get("data_packet") or {}).get("quote") or {}).get("price") or (
         (pred.get("data_packet") or {}).get("technicals") or {}
     ).get("last_close")
     curr_price = (quote or {}).get("price")
+    today_open = _safe_float((quote or {}).get("open"))
+    today_high = _safe_float((quote or {}).get("high"))
+    today_low = _safe_float((quote or {}).get("low"))
+    today_amount_wan = _safe_float((quote or {}).get("amount_wan"))
+    today_amount_yi = round(today_amount_wan / 10000.0, 2) if today_amount_wan is not None else None
+    today_turnover_pct = _safe_float((quote or {}).get("turnover_pct"))
     pct_since_pred = (
         round(((float(curr_price) - float(base_price)) / float(base_price)) * 100.0, 2)
         if (curr_price and base_price and float(base_price) > 0)
@@ -448,10 +551,16 @@ async def run_midweek_light_check(
     support = pred.get("support_price")
     resistance = pred.get("resistance_price")
     price_alerts: list[str] = []
-    if curr_price is not None and support is not None and float(curr_price) <= float(support):
-        price_alerts.append(f"现价 {curr_price} 已触及/跌破预设支撑位 {support}")
-    if curr_price is not None and resistance is not None and float(curr_price) >= float(resistance):
-        price_alerts.append(f"现价 {curr_price} 已突破预设压力位 {resistance}")
+    if curr_price is not None and support is not None:
+        if float(curr_price) <= float(support):
+            price_alerts.append(f"现价 {curr_price} 已触及/跌破预设支撑位 {support}")
+        elif today_low is not None and today_low <= float(support):
+            price_alerts.append(f"盘中最低价 {today_low} 曾下探触及/刺穿预设支撑位 {support}（现价 {curr_price} 已收回）")
+    if curr_price is not None and resistance is not None:
+        if float(curr_price) >= float(resistance):
+            price_alerts.append(f"现价 {curr_price} 已突破预设压力位 {resistance}")
+        elif today_high is not None and today_high >= float(resistance):
+            price_alerts.append(f"盘中最高价 {today_high} 曾上探触及/突破预设压力位 {resistance}（现价 {curr_price} 回落）")
     if quote and quote.get("change_pct") is not None and abs(float(quote["change_pct"])) >= 5.0:
         price_alerts.append(f"当日大幅波动 {quote['change_pct']}%")
 
@@ -499,16 +608,29 @@ async def run_midweek_light_check(
                 "unrealized_pnl_pct": pos_snap["unrealized_pnl_pct"],
             },
             "current_state": {
+                "after_anchor_date": after_anchor_date,
                 "base_price_at_pred": base_price,
                 "current_price": curr_price,
+                "today_open": today_open,
+                "today_high": today_high,
+                "today_low": today_low,
                 "pct_since_pred": pct_since_pred,
                 "today_change_pct": (quote or {}).get("change_pct"),
+                "today_amount_yi": today_amount_yi,
+                "today_amount_wan": today_amount_wan,
+                "today_turnover_pct": today_turnover_pct,
+                "quote_time": (quote or {}).get("quote_time") or "",
+                "intraweek_daily_bars": intraweek_bars,
                 "price_alerts": price_alerts,
                 "user_note": user_note,
             },
             "recent_announcements": ann_items[:6],
-            "recent_stock_news": news_items[:6],
-            "recent_cls_telegraph": cls_items[:6],
+            "recent_stock_news": [
+                {"index": idx, **n} for idx, n in enumerate(news_items[:6])
+            ],
+            "recent_cls_telegraph": [
+                {"index": idx, **c} for idx, c in enumerate(cls_items[:10])
+            ],
             "recent_web_search": web_items[:5],
         },
         ensure_ascii=False,
@@ -567,31 +689,73 @@ async def run_midweek_light_check(
     ts = now_iso()
 
     materials: list[dict[str, str]] = []
-    seen_mat_keys: set[str] = set()
+    seen_mat_urls: set[str] = set()
+    title_to_mat_idx: dict[str, int] = {}
+
+    def _norm_mat_title(raw_t: str) -> str:
+        return re.sub(r"[\s\W_]+", "", str(raw_t or "").lower())[:48]
 
     def _push_material(kind: str, title: str, snippet: str = "", url: str = "", date_s: str = "", source_s: str = "") -> None:
         t = str(title or "").strip()
         s = str(snippet or "").strip()
+        u = str(url or "").strip()
         if not t and not s:
             return
-        dedupe_k = f"{kind}::{(url or t)[:80]}"
-        if dedupe_k in seen_mat_keys:
+        display_t = t or s[:48]
+        t_key = f"{kind}::{_norm_mat_title(display_t)}"
+        if t_key in title_to_mat_idx:
+            existing = materials[title_to_mat_idx[t_key]]
+            # Always upgrade an existing URL-less duplicate with the real clickable URL & richer snippet!
+            if u and not existing.get("url"):
+                existing["url"] = u
+                seen_mat_urls.add(u)
+            if len(s) > len(existing.get("snippet") or ""):
+                existing["snippet"] = s[:240]
             return
-        seen_mat_keys.add(dedupe_k)
+        if u and u in seen_mat_urls and "vertexaisearch.cloud.google.com/grounding" not in u.lower():
+            return
+        if u:
+            seen_mat_urls.add(u)
+        title_to_mat_idx[t_key] = len(materials)
         materials.append(
             {
                 "kind": kind,
-                "title": t or s[:48],
+                "title": display_t,
                 "snippet": s[:240],
-                "url": str(url or "").strip(),
+                "url": u,
                 "date": str(date_s or "").strip()[:16],
                 "source": str(source_s or "").strip(),
             }
         )
 
+    def _pick_valid_indices(raw_indices: Any, total: int, fallback_all: bool = False) -> list[int]:
+        if not isinstance(raw_indices, list):
+            return list(range(min(4, total))) if fallback_all else []
+        out_i: list[int] = []
+        for v in raw_indices:
+            try:
+                iv = int(v)
+            except (TypeError, ValueError):
+                continue
+            if 0 <= iv < total and iv not in out_i:
+                out_i.append(iv)
+        return out_i
+
     resp_gs = getattr(resp, "grounding_sources", []) or []
     assigned_mw_gs_urls: set[str] = set()
     added_wv = 0
+    # Push pre-searched `web_items` (which already carry verified URLs) BEFORE model `web_verifications`,
+    # and only read `web_verifications` when direct Google Search ran or `web_items` was empty
+    for w in web_items[:5]:
+        if isinstance(w, dict):
+            _push_material(
+                "联网检索",
+                w.get("title") or "",
+                w.get("snippet") or "",
+                w.get("url") or "",
+                w.get("date") or "",
+                w.get("site") or "联网检索",
+            )
     for wv in (parsed.get("web_verifications") or [])[:6]:
         if isinstance(wv, dict) and str(wv.get("title") or "").strip():
             w_site = str(wv.get("site") or "Google Search").strip()
@@ -608,18 +772,8 @@ async def run_midweek_light_check(
                 w_site,
             )
             added_wv += 1
-    for w in web_items[:5]:
-        if isinstance(w, dict):
-            _push_material(
-                "联网检索",
-                w.get("title") or "",
-                w.get("snippet") or "",
-                w.get("url") or "",
-                w.get("date") or "",
-                w.get("site") or "联网检索",
-            )
     # Only surface raw grounding chunks as fallback when the model performed grounded search without structured `web_verifications`
-    if added_wv == 0:
+    if added_wv == 0 and not web_items:
         for gs in resp_gs[:4]:
             if isinstance(gs, dict) and str(gs.get("url") or "").strip():
                 g_dom = str(gs.get("title") or "Google Search").strip()
@@ -627,7 +781,10 @@ async def run_midweek_light_check(
     for a in ann_items[:4]:
         if isinstance(a, dict):
             _push_material("公司公告", a.get("title") or "", a.get("category") or "", "", a.get("date") or "", "交易所公告")
-    for n in news_items[:4]:
+
+    kept_news_idx = _pick_valid_indices(parsed.get("relevant_news_indices"), len(news_items[:6]), fallback_all=True)
+    for ni in kept_news_idx[:4]:
+        n = news_items[ni]
         if isinstance(n, dict):
             _push_material(
                 "个股资讯",
@@ -637,7 +794,12 @@ async def run_midweek_light_check(
                 n.get("date") or "",
                 n.get("source") or "财经资讯",
             )
-    for c_it in cls_items[:4]:
+
+    # Strictly display ONLY telegraphs explicitly selected by the patrol LLM (`relevant_telegraph_indices`),
+    # preventing unrelated rolling flashes (e.g. GPT demos, unrelated sectors) from cluttering the UI!
+    kept_tel_idx = _pick_valid_indices(parsed.get("relevant_telegraph_indices"), len(cls_items[:10]), fallback_all=False)
+    for ci in kept_tel_idx[:4]:
+        c_it = cls_items[ci]
         if isinstance(c_it, dict):
             _push_material(
                 "财联社电报",
@@ -709,6 +871,7 @@ async def run_midweek_light_check(
         "action_guide": action_guide,
         "materials": materials,
         "user_note": user_note,
+        "token_usage": token_usage,
     }
 
 

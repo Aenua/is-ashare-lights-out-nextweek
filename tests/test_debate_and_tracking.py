@@ -2673,3 +2673,207 @@ def test_audit_6_boundary_fixes_same_domain_grounding_r2_domain_and_numeric_dedu
     ) is True
 
 
+def test_midweek_check_4_fixes_direct_search_ohlc_date_gate_and_telegraph_curation(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import json as _json
+    import src.tracking.midweek as mw_mod
+    from src.llm.clients import GeminiSearchClient, LLMResponse
+
+    db = Database(db_path=tmp_path / "mw_4fixes.db")
+    with db.connect() as conn:
+        conn.execute(
+            "INSERT INTO watchlist (symbol, name, market, created_at, updated_at) VALUES ('601975', '招商南油', 'sh', '2026-12-07', '2026-12-07')"
+        )
+        dp = {
+            "symbol": "601975",
+            "name": "招商南油",
+            "quote": {"price": 3.43},
+            "technicals": {"last_close": 3.43, "as_of_date": "2026-12-11"},
+            "time_ctx": {
+                "iso_week": "2026-W51",
+                "week_label": "2026-W51 (12/14-12/18)",
+                "start_date": "2026-12-14",
+                "end_date": "2026-12-18",
+                "latest_close_date": "2026-12-11",
+                "remaining_trading_days": 5,
+            },
+            "evidence_items": [
+                {
+                    "id": "A41",
+                    "category": "公司公告",
+                    "source": "em_announcements",
+                    "date": "2026-11-13",
+                    "text": "[股东大会决议公告] 招商南油:招商南油2026年第三次临时股东会决议公告",
+                }
+            ],
+        }
+        cur_p = conn.execute(
+            """
+            INSERT INTO predictions (
+                symbol, week_label, version, parent_id, status,
+                lights_rating, expected_direction, expected_low_pct, expected_high_pct,
+                confidence, support_price, resistance_price,
+                data_packet_json, judge_r2_json, position_advice_json, invalidation_triggers_json, created_at
+            ) VALUES (
+                '601975', '2026-W51 (12/14-12/18)', 1, NULL, 'COMPLETED',
+                '小吃一口', 'UP', -1.5, 6.5, 68, 3.40, 3.70,
+                ?, '{"verdict_summary":"看多修复"}', '{"if_sideways":"持仓观望"}', '["收盘破3.31且成交额超4.5亿"]', '2026-12-14T02:55:39'
+            )
+            """,
+            (_json.dumps(dp, ensure_ascii=False),),
+        )
+        pred_id = int(cur_p.lastrowid)
+
+    # Simulate default `build_clients_from_settings` where cleaning_client is GeminiClient(enable_search=False)
+    # and search_client is GeminiSearchClient(enabled=True)
+    captured_user_prompts: list[str] = []
+    captured_search_flags: list[bool] = []
+    blind_presearch_called = False
+
+    class PatrolNeonStub(GeminiClient):
+        def __init__(self) -> None:
+            super().__init__(api_key="AIza-test", model="gemini-4-neon", enable_search=False)
+
+        async def generate(self, system_prompt: str, user_prompt: str, **kwargs: Any) -> LLMResponse:
+            captured_user_prompts.append(user_prompt)
+            captured_search_flags.append(bool(kwargs.get("use_google_search")))
+            prose_and_json = (
+                "- UKMTO 通报 12 月 14 日霍尔木兹油轮遇袭起火（新华网）。\n"
+                "```json\n"
+                + _json.dumps(
+                    {
+                        "severity": "NORMAL",
+                        "trigger_hit": False,
+                        "recommend_revision": False,
+                        "summary": "早盘低开探3.37后深V收复3.45元，全天成交额3.61亿未破证伪线。",
+                        "matched_events": ["早盘探3.37后收复3.40分水岭"],
+                        "web_verifications": [
+                            {
+                                "date": "2026-12-14",
+                                "title": "UKMTO通报油轮驶出霍尔木兹海峡遭袭起火",
+                                "snippet": "12月14日驶出霍尔木兹海峡油轮遭击中起火。",
+                                "site": "新华网",
+                                "domain": "news.cn",
+                            }
+                        ],
+                        "relevant_news_indices": [],
+                        "relevant_telegraph_indices": [0],
+                        "action_code": "HOLD_WAIT",
+                        "matched_playbook": "缩量震荡处理",
+                        "action_detail": "继续持仓观望。",
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n```"
+            )
+            return LLMResponse(
+                text=prose_and_json,
+                provider="gemini",
+                model="gemini-4-neon",
+                prompt_tokens=4200,
+                completion_tokens=900,
+                total_tokens=5100,
+                web_search_requests=1,
+                grounding_sources=[
+                    {"title": "news.cn", "url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/xinhua1"}
+                ],
+            )
+
+    class UnusedSearchStub(GeminiSearchClient):
+        def __init__(self) -> None:
+            super().__init__(api_key="AIza-test", model="gemini-4-neon")
+
+        async def search(self, *args: Any, **kwargs: Any) -> list[dict[str, str]]:
+            nonlocal blind_presearch_called
+            blind_presearch_called = True
+            return []
+
+    async def _fake_anns(code: str, limit: int = 8) -> dict[str, Any]:
+        return {
+            "items": [
+                {"date": "2026-11-13", "title": "招商南油:招商南油2026年第三次临时股东会决议公告", "category": "股东大会"},
+                {"date": "2026-11-07", "title": "招商南油:2026年第三次临时股东会会议资料", "category": "会议资料"},
+            ]
+        }
+
+    async def _fake_news(code: str, name: str, limit: int = 10) -> dict[str, Any]:
+        return {
+            "items": [
+                {"date": "2026-12-10 09:28", "title": "主动ETF最新持仓：美的集团获大幅增持", "snippet": "上周四旧闻不应混入W51"},
+                {"date": "2026-12-14 15:30", "title": "油气ETF今日盘后播报", "snippet": "无实质个股价值，由relevant_news_indices剔除"},
+            ]
+        }
+
+    async def _fake_cls(limit: int = 10) -> dict[str, Any]:
+        return {
+            "items": [
+                {"time": "2026-12-14 22:05", "title": "欧盟宣布新增对伊朗航运相关制裁", "content": "涉及海运实体"},
+                {"time": "2026-12-14 21:55", "title": "GPT“盲猜笔迹”爆火！物理AI临界点到了吗？", "content": "OpenAI新测试"},
+                {"time": "2026-12-14 21:50", "title": "美国工业与安全局对部分芯片技术实施全球许可要求", "content": "芯片管制"},
+            ]
+        }
+
+    async def _fake_klines(tx_code: str, period: str = "day", count: int = 10, adjust: str = "qfq") -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "bars": [
+                {"date": "2026-12-11", "open": 3.45, "high": 3.47, "low": 3.38, "close": 3.43, "amount": 280000000},
+                {"date": "2026-12-14", "open": 3.40, "high": 3.47, "low": 3.37, "close": 3.45, "amount": 361090000},
+            ],
+        }
+
+    monkeypatch.setattr(mw_mod, "build_clients_from_settings", lambda _s: (MockGemini(), PatrolNeonStub(), UnusedSearchStub()))
+    monkeypatch.setattr(mw_mod, "fetch_stock_announcements", _fake_anns)
+    monkeypatch.setattr(mw_mod, "fetch_stock_news", _fake_news)
+    monkeypatch.setattr(mw_mod, "fetch_cls_telegraph", _fake_cls)
+    monkeypatch.setattr(mw_mod, "fetch_tx_kline_async", _fake_klines)
+
+    chk = asyncio.run(
+        run_midweek_light_check(
+            db=db,
+            prediction_id=pred_id,
+            live_quote_override={
+                "price": 3.45,
+                "open": 3.40,
+                "high": 3.47,
+                "low": 3.37,
+                "change_pct": 0.58,
+                "amount_wan": 36109.0,
+                "turnover_pct": 2.25,
+                "quote_time": "20261214150000",
+            },
+            skip_external_fetch=False,
+        )
+    )
+
+    # Fix 1: Direct 1-call search executed (0 redundant blind pre-search, 0 duplicate cards, clickable URL attached!)
+    assert blind_presearch_called is False
+    assert captured_search_flags == [True]
+    assert chk["token_usage"]["by_provider"]["gemini"]["calls"] == 1
+    web_mats = [m for m in chk["materials"] if m["kind"] == "联网检索"]
+    assert len(web_mats) == 1
+    assert web_mats[0]["url"].endswith("/xinhua1")
+
+    # Fix 2: Full intraday OHLC, amount_yi (3.61), intraday pierce alert (3.37 <= 3.40), and intraweek_daily_bars passed to LLM
+    sent_payload = _json.loads(captured_user_prompts[0])
+    cs = sent_payload["current_state"]
+    assert cs["today_open"] == 3.40 and cs["today_high"] == 3.47 and cs["today_low"] == 3.37
+    assert cs["today_amount_yi"] == 3.61 and cs["today_turnover_pct"] == 2.25
+    assert any("3.37" in a and "已收回" in a for a in cs["price_alerts"])
+    assert len(cs["intraweek_daily_bars"]) == 1 and cs["intraweek_daily_bars"][0]["date"] == "2026-12-14"
+
+    # Fix 3: Stale Nov announcements & last week's Dec 10 ETF news excluded completely
+    assert sent_payload["recent_announcements"] == []
+    assert all("2026-12-10" not in str(n.get("date")) for n in sent_payload["recent_stock_news"])
+    assert not any(m["kind"] == "公司公告" for m in chk["materials"])
+    assert not any("主动ETF" in m["title"] or "油气ETF" in m["title"] for m in chk["materials"])
+
+    # Fix 4: Only LLM-selected relevant telegraph ([0] 伊朗航运) enters materials; GPT & chip telegraphs never clutter UI
+    tel_mats = [m for m in chk["materials"] if m["kind"] == "财联社电报"]
+    assert len(tel_mats) == 1
+    assert "伊朗" in tel_mats[0]["title"]
+    assert not any("GPT" in m["title"] or "芯片" in m["title"] for m in chk["materials"])
+
+
+
