@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>大A下周关灯吗？</title>
-  <link rel="stylesheet" href="static/styles.css?v=20261214c2" />
+  <link rel="stylesheet" href="static/styles.css?v=20261215b1" />
 </head>
 <body>
   <div class="window-root">
@@ -53,6 +53,13 @@
       </div>
 
       <div class="window-controls">
+        <button type="button" class="beta-brand-btn" id="btn-open-beta-token" title="注册加入内测获取算力 Token">
+          <svg class="beta-brand-mark" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M12 2.4L20.8 12L12 21.6L3.2 12L12 2.4Z" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round"/>
+            <path d="M12 7.4L16.2 12L12 16.6L7.8 12L12 7.4Z" fill="currentColor"/>
+          </svg>
+          <span class="beta-brand-text" id="beta-brand-btn-text">内测获Token</span>
+        </button>
         <button type="button" class="win-btn" id="btn-reload-app" title="刷新界面">↻</button>
         <button type="button" class="win-btn" id="btn-open-prompts" title="架构说明与提示词配置" aria-label="架构说明与提示词配置">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.2"/><path d="M12 16.2v-4.6"/><circle cx="12" cy="8.1" r="0.95" fill="currentColor" stroke="none"/></svg>
@@ -441,61 +448,6 @@
       <form id="settings-form" class="modal-scroll-form">
         <div class="modal-scroll-body">
           <input type="hidden" name="compute_mode" id="compute-mode-input" value="byok" />
-
-          <!-- 官方云算力紧凑面板（默认隐藏，仅从左下角微型入口点开时展示） -->
-          <div class="surface-card settings-card cloud-acct-card" id="cloud-compute-panel" style="display:none; margin-bottom:0;">
-            <div class="settings-card-head">
-              <div class="settings-card-title">
-                <strong>官方云算力</strong>
-                <span class="cloud-sub-pill">免自备 Key</span>
-              </div>
-              <span class="status-badge" id="badge-cloud-acct">未登录</span>
-            </div>
-
-            <!-- 未登录：紧凑邮箱注册 / 登录 -->
-            <div id="cloud-guest-box" class="form-stack">
-              <div class="muted small" style="line-height:1.55;">
-                登录后可按需充值算力点调用云端推理与联网检索；日常推荐优先使用默认「自备 API Key」模式。
-              </div>
-              <div class="two-col">
-                <label class="field">
-                  <span>账号邮箱</span>
-                  <input type="email" id="cloud-auth-email" placeholder="name@example.com" autocomplete="email" />
-                </label>
-                <label class="field">
-                  <span>密码（至少 6 位）</span>
-                  <input type="password" id="cloud-auth-pwd" placeholder="输入密码" autocomplete="current-password" />
-                </label>
-              </div>
-              <div class="cloud-auth-actions">
-                <button type="button" class="pill-btn primary sm" id="btn-cloud-login">登录</button>
-                <button type="button" class="pill-btn ghost sm" id="btn-cloud-register">注册</button>
-                <span class="cloud-auth-msg" id="cloud-auth-msg"></span>
-              </div>
-            </div>
-
-            <!-- 已登录：余额 + 购买入口 -->
-            <div id="cloud-user-box" class="form-stack" style="display:none;">
-              <div class="cloud-wallet-row">
-                <div>
-                  <div class="cloud-email-line" id="cloud-user-email-txt">--</div>
-                  <div class="muted small">按实际 Token 与联网消耗扣点</div>
-                </div>
-                <div class="cloud-balance-block">
-                  <span class="cloud-bal-label">剩余</span>
-                  <strong class="cloud-bal-num" id="cloud-user-balance-txt">0</strong>
-                  <span class="cloud-bal-unit">点</span>
-                </div>
-              </div>
-              <div class="cloud-wallet-actions">
-                <button type="button" class="pill-btn primary sm" id="btn-cloud-buy">购买算力 ↗</button>
-                <button type="button" class="pill-btn ghost sm" id="btn-cloud-refresh">刷新余额</button>
-                <button type="button" class="pill-btn ghost sm" id="btn-cloud-logout">退出并切回自备 Key</button>
-              </div>
-            </div>
-          </div>
-
-          <div id="byok-cards-wrap">
           <!-- 1. 推理与评估 -->
           <div class="surface-card settings-card role-card-eval">
             <div class="settings-card-head">
@@ -667,11 +619,9 @@
               <input type="password" name="search_api_key" placeholder="输入密钥" autocomplete="off" />
             </div>
           </div>
-          </div>
         </div>
 
-        <div class="modal-sticky-footer" style="justify-content: space-between; align-items: center;">
-          <button type="button" class="cloud-mini-entry" id="btn-toggle-cloud-mode" title="切换官方云算力或自备 API Key">官方云算力 ›</button>
+        <div class="modal-sticky-footer" style="justify-content: flex-end;">
           <div style="display:flex; gap:8px;">
             <button type="button" class="pill-btn ghost sm" data-close-modal="modal-settings">关闭</button>
             <button type="submit" class="pill-btn primary sm" id="btn-save-settings">保存设置</button>
@@ -995,7 +945,65 @@
     </div>
   </div>
 
+  <!-- Modal: Beta Token Registration & Account -->
+  <div class="modal-backdrop" id="modal-beta-token">
+    <div class="modal focus-modal beta-token-modal">
+      <div class="focus-modal-head">
+        <div class="beta-modal-title-row">
+          <svg class="beta-brand-mark" width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M12 2.4L20.8 12L12 21.6L3.2 12L12 2.4Z" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round"/>
+            <path d="M12 7.4L16.2 12L12 16.6L7.8 12L12 7.4Z" fill="currentColor"/>
+          </svg>
+          <h3>内测获Token</h3>
+        </div>
+        <button type="button" class="icon-close" data-close-modal="modal-beta-token" title="关闭">✕</button>
+      </div>
+      <div class="focus-modal-body">
+        <!-- 未登录：注册加入内测 / 登录 -->
+        <div id="cloud-guest-box" class="form-stack">
+          <div class="muted small" style="line-height:1.6;">
+            注册加入内测，我们将通过邮件邀请您添加微信并发放算力 Token。
+          </div>
+          <label class="field">
+            <span>邮箱</span>
+            <input type="email" id="cloud-auth-email" placeholder="name@example.com" autocomplete="email" />
+          </label>
+          <label class="field">
+            <span>密码（6 位以上）</span>
+            <input type="password" id="cloud-auth-pwd" placeholder="设置或输入密码" autocomplete="current-password" />
+          </label>
+          <div class="cloud-auth-msg" id="cloud-auth-msg"></div>
+          <div class="focus-modal-footer" style="justify-content: space-between; margin-top: 4px;">
+            <button type="button" class="pill-btn ghost sm" id="btn-cloud-login">已有账号登录</button>
+            <button type="button" class="pill-btn primary sm" id="btn-cloud-register">注册加入内测</button>
+          </div>
+        </div>
+
+        <!-- 已登录：额度状态与启用开关 -->
+        <div id="cloud-user-box" class="form-stack" style="display:none;">
+          <div class="cloud-wallet-row">
+            <div>
+              <div class="cloud-email-line" id="cloud-user-email-txt">--</div>
+              <div class="muted small" id="cloud-user-status-hint">已登记内测，请留意邮件邀请添加微信获取额度</div>
+            </div>
+            <div class="cloud-balance-block">
+              <strong class="cloud-bal-num" id="cloud-user-balance-txt">0</strong>
+              <span class="cloud-bal-unit">点</span>
+            </div>
+          </div>
+          <div class="focus-modal-footer" style="justify-content: space-between; margin-top: 4px;">
+            <div style="display:flex; gap:6px;">
+              <button type="button" class="pill-btn ghost sm" id="btn-cloud-refresh">刷新</button>
+              <button type="button" class="pill-btn ghost sm" id="btn-cloud-logout">退出</button>
+            </div>
+            <button type="button" class="pill-btn primary sm" id="btn-cloud-use-toggle">启用内测 Token</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
-  <script src="static/app.js?v=20261214c2"></script>
+  <script src="static/app.js?v=20261215b1"></script>
 </body>
 </html>

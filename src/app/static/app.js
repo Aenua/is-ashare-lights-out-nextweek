@@ -553,6 +553,10 @@ async function loadUsageSummary({ flashOnNew = false } = {}) {
     state.usageSummary = summary;
     const nextId = Number(summary?.latest?.event_id || 0);
     state.lastSeenUsageEventId = nextId;
+    const topBetaBtn = document.getElementById("btn-open-beta-token");
+    if (topBetaBtn) {
+      topBetaBtn.classList.toggle("is-cloud-active", summary?.compute_mode === "cloud" && !!summary?.cloud_account?.logged_in);
+    }
     renderUsageStrip();
 
     if (flashOnNew && nextId > 0 && prevId !== null && nextId !== prevId) {
@@ -8172,27 +8176,18 @@ async function loadSettings() {
   }
 }
 
-let _latestCloudStoreUrl = "https://stop-dreaming.com/lights-pay";
-
 function syncComputeModeUI(mode) {
   const m = (mode || "byok").toLowerCase() === "cloud" ? "cloud" : "byok";
   const inp = document.getElementById("compute-mode-input");
   if (inp) inp.value = m;
-  const cloudPanel = document.getElementById("cloud-compute-panel");
-  const byokWrap = document.getElementById("byok-cards-wrap");
-  if (cloudPanel) cloudPanel.style.display = m === "cloud" ? "block" : "none";
-  if (byokWrap) byokWrap.style.display = m === "cloud" ? "none" : "block";
-  const toggleBtn = document.getElementById("btn-toggle-cloud-mode");
-  if (toggleBtn) {
-    if (m === "cloud") {
-      toggleBtn.textContent = "← 返回自备 API Key（默认）";
-      toggleBtn.classList.add("is-cloud-active");
-    } else {
-      const hasTok = !!state.settings?.has_cloud_auth_token;
-      const bal = Number(state.settings?.cloud_balance_credits || 0);
-      toggleBtn.textContent = hasTok ? `官方云算力 (${bal}点) ›` : "官方云算力 ›";
-      toggleBtn.classList.remove("is-cloud-active");
-    }
+  const topBetaBtn = document.getElementById("btn-open-beta-token");
+  if (topBetaBtn) {
+    topBetaBtn.classList.toggle("is-cloud-active", m === "cloud" && !!state.settings?.has_cloud_auth_token);
+  }
+  const useToggle = document.getElementById("btn-cloud-use-toggle");
+  if (useToggle) {
+    useToggle.textContent = m === "cloud" ? "切回自备 Key" : "启用内测 Token";
+    useToggle.className = m === "cloud" ? "pill-btn ghost sm" : "pill-btn primary sm";
   }
 }
 
@@ -8200,48 +8195,73 @@ function renderCloudAccountState(info) {
   const loggedIn = !!info?.logged_in;
   const guestBox = document.getElementById("cloud-guest-box");
   const userBox = document.getElementById("cloud-user-box");
-  const badge = document.getElementById("badge-cloud-acct");
-  if (info?.store_url) _latestCloudStoreUrl = info.store_url;
   if (guestBox) guestBox.style.display = loggedIn ? "none" : "flex";
   if (userBox) userBox.style.display = loggedIn ? "flex" : "none";
-  if (badge) {
-    const bal = Number(info?.user?.balance_credits || 0);
-    badge.textContent = loggedIn ? (bal > 0 ? "已就绪" : "待充值") : "未登录";
-    badge.classList.toggle("ok", loggedIn && bal > 0);
-  }
   if (loggedIn) {
+    const bal = Number(info?.user?.balance_credits || 0);
     const emEl = document.getElementById("cloud-user-email-txt");
     const balEl = document.getElementById("cloud-user-balance-txt");
+    const hintEl = document.getElementById("cloud-user-status-hint");
+    const isCloudMode = (state.settings?.compute_mode || "byok").toLowerCase() === "cloud";
     if (emEl) emEl.textContent = info?.user?.email || "--";
-    if (balEl) balEl.textContent = Number(info?.user?.balance_credits || 0).toLocaleString();
+    if (balEl) balEl.textContent = bal.toLocaleString();
+    if (hintEl) {
+      if (bal <= 0) {
+        hintEl.textContent = "已登记内测，请留意邮件邀请添加微信获取额度";
+      } else if (isCloudMode) {
+        hintEl.textContent = "当前正在使用内测云端算力";
+      } else {
+        hintEl.textContent = "内测额度可用，点击右下角即可启用";
+      }
+    }
   }
+  syncComputeModeUI(state.settings?.compute_mode || "byok");
 }
 
 async function refreshCloudAccountLive(silent = true) {
   try {
     const me = await api("/api/cloud/me");
+    if (me?.user && state.settings) {
+      state.settings.cloud_balance_credits = String(me.user.balance_credits || 0);
+      state.settings.cloud_user_email = me.user.email || "";
+    }
     renderCloudAccountState(me);
-    if (!silent) showToast("算力余额已同步");
+    if (!silent) showToast("内测额度已刷新");
   } catch (err) {
     if (!silent) showToast(err.message);
   }
 }
 
-function openExternalStoreUrl(url) {
-  const target = url || _latestCloudStoreUrl || "https://stop-dreaming.com/lights-pay";
-  if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.open_external === "function") {
-    window.pywebview.api.open_external(target);
-  } else {
-    window.open(target, "_blank", "noopener,noreferrer");
-  }
-}
-
-document.getElementById("btn-toggle-cloud-mode")?.addEventListener("click", () => {
-  const cur = (document.getElementById("compute-mode-input")?.value || "byok").toLowerCase();
-  const next = cur === "cloud" ? "byok" : "cloud";
-  syncComputeModeUI(next);
-  if (next === "cloud" && state.settings?.has_cloud_auth_token) {
+document.getElementById("btn-open-beta-token")?.addEventListener("click", async () => {
+  const msgEl = document.getElementById("cloud-auth-msg");
+  if (msgEl) msgEl.textContent = "";
+  await loadSettings();
+  openModal("modal-beta-token");
+  if (state.settings?.has_cloud_auth_token) {
     refreshCloudAccountLive(true);
+  }
+});
+
+document.getElementById("btn-cloud-use-toggle")?.addEventListener("click", async () => {
+  const cur = (state.settings?.compute_mode || "byok").toLowerCase();
+  const next = cur === "cloud" ? "byok" : "cloud";
+  try {
+    const res = await api("/api/settings", {
+      method: "PUT",
+      body: JSON.stringify({ values: { compute_mode: next } }),
+    });
+    state.settings = res.settings || state.settings;
+    renderCloudAccountState({
+      logged_in: !!state.settings?.has_cloud_auth_token,
+      user: {
+        email: state.settings?.cloud_user_email || "",
+        balance_credits: Number(state.settings?.cloud_balance_credits || 0),
+      },
+    });
+    await loadUsageSummary();
+    showToast(next === "cloud" ? "已切换为内测 Token 云算力" : "已切回本地自备 API Key 模式");
+  } catch (err) {
+    showToast(err.message);
   }
 });
 
@@ -8266,7 +8286,6 @@ async function handleCloudAuthSubmit(action) {
       body: JSON.stringify({ email, password }),
     });
     state.settings = res.settings || state.settings;
-    syncComputeModeUI("cloud");
     renderCloudAccountState({
       logged_in: true,
       user: res.user,
@@ -8275,9 +8294,9 @@ async function handleCloudAuthSubmit(action) {
     const pwdEl = document.getElementById("cloud-auth-pwd");
     if (pwdEl) pwdEl.value = "";
     await loadUsageSummary();
-    showToast(action === "register" ? "账号注册成功，点击「购买算力」即可充值使用" : "云算力账号已登录");
+    showToast(action === "register" ? "内测注册成功，请留意邮箱通知添加微信" : "内测账号已登录");
   } catch (err) {
-    if (msgEl) msgEl.textContent = err.message || "认证失败";
+    if (msgEl) msgEl.textContent = err.message || "请求失败";
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -8286,21 +8305,13 @@ async function handleCloudAuthSubmit(action) {
 document.getElementById("btn-cloud-login")?.addEventListener("click", () => handleCloudAuthSubmit("login"));
 document.getElementById("btn-cloud-register")?.addEventListener("click", () => handleCloudAuthSubmit("register"));
 document.getElementById("btn-cloud-refresh")?.addEventListener("click", () => refreshCloudAccountLive(false));
-document.getElementById("btn-cloud-buy")?.addEventListener("click", async () => {
-  try {
-    const me = await api("/api/cloud/me");
-    if (me?.store_url) _latestCloudStoreUrl = me.store_url;
-  } catch (_) {}
-  openExternalStoreUrl(_latestCloudStoreUrl);
-});
 document.getElementById("btn-cloud-logout")?.addEventListener("click", async () => {
   try {
     const res = await api("/api/cloud/logout", { method: "POST" });
     state.settings = res.settings || state.settings;
     renderCloudAccountState({ logged_in: false });
-    syncComputeModeUI("byok");
     await loadUsageSummary();
-    showToast("已退出云算力并恢复自备 API Key 模式");
+    showToast("已退出内测账号");
   } catch (err) {
     showToast(err.message);
   }
@@ -8411,6 +8422,7 @@ document.getElementById("settings-form").addEventListener("submit", async (e) =>
   const fd = new FormData(e.target);
   const values = {};
   for (const [k, v] of fd.entries()) values[k] = v;
+  values.compute_mode = "byok";
 
   if (saveBtn) {
     saveBtn.disabled = true;

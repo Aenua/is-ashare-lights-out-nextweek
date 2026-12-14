@@ -8530,51 +8530,67 @@ html:not(.is-desktop-client) .window-root {
   }
 }
 
-/* Subtle Footer Mini-Link for Official Cloud Compute (BYOK Default, No Top Tab) */
-.cloud-mini-entry {
+/* Top-Right Brand Emblem Pill (`内测获Token`) & Minimalist Beta Modal */
+.beta-brand-btn {
   appearance: none;
-  border: none;
-  background: transparent;
-  color: rgba(158, 158, 170, 0.72);
-  font-size: 11.5px;
-  font-weight: 450;
-  padding: 4px 2px;
-  cursor: pointer;
-  letter-spacing: 0.01em;
-  transition: color 0.15s ease;
-}
-
-.cloud-mini-entry:hover {
-  color: #d4d4de;
-}
-
-.cloud-mini-entry.is-cloud-active {
-  color: #93c5fd;
-}
-
-.cloud-sub-pill {
-  font-size: 11px;
-  font-weight: 500;
-  color: #93c5fd;
-  background: rgba(59, 130, 246, 0.14);
-  border: 1px solid rgba(59, 130, 246, 0.3);
+  height: 31px;
+  padding: 0 11px 0 9px;
+  margin-right: 2px;
   border-radius: 999px;
-  padding: 2px 9px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(255, 255, 255, 0.035);
+  color: #d6d6e0;
+  font-size: 12px;
+  font-weight: 560;
+  letter-spacing: 0.02em;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
 }
 
-.cloud-auth-actions,
-.cloud-wallet-actions {
-  display: flex;
+.beta-brand-btn:hover {
+  background: rgba(255, 255, 255, 0.085);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+
+.beta-brand-btn.is-cloud-active {
+  border-color: rgba(96, 165, 250, 0.42);
+  background: rgba(59, 130, 246, 0.11);
+  color: #dbeafe;
+}
+
+.beta-brand-mark {
+  flex-shrink: 0;
+  color: #e5b96e;
+  transition: transform 0.18s ease, color 0.18s ease;
+}
+
+.beta-brand-btn.is-cloud-active .beta-brand-mark {
+  color: #60a5fa;
+}
+
+.beta-brand-btn:hover .beta-brand-mark {
+  transform: scale(1.06);
+}
+
+.beta-token-modal {
+  max-width: 400px;
+}
+
+.beta-modal-title-row {
+  display: inline-flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
-  margin-top: 4px;
 }
 
 .cloud-auth-msg {
   font-size: 12px;
   color: #f87171;
-  margin-left: 4px;
+  min-height: 16px;
 }
 
 .cloud-auth-msg.ok {
@@ -8587,32 +8603,28 @@ html:not(.is-desktop-client) .window-root {
   justify-content: space-between;
   gap: 14px;
   padding: 12px 14px;
-  background: rgba(255, 255, 255, 0.025);
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.075);
   border-radius: 10px;
-  flex-wrap: wrap;
 }
 
 .cloud-email-line {
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
   color: #f3f4f6;
   margin-bottom: 3px;
+  word-break: break-all;
 }
 
 .cloud-balance-block {
   display: flex;
   align-items: baseline;
-  gap: 5px;
-}
-
-.cloud-bal-label {
-  font-size: 11.5px;
-  color: #9ca3af;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
 .cloud-bal-num {
-  font-size: 22px;
+  font-size: 21px;
   font-weight: 700;
   color: #60a5fa;
   font-variant-numeric: tabular-nums;

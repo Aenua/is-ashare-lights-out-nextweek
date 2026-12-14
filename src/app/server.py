@@ -1535,13 +1535,17 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
         )
         user = data.get("user") or {}
         tok = str(data.get("token") or "")
+        bal = int(user.get("balance_credits") or 0)
+        cur_s = db.get_all_settings()
+        has_byok = bool((cur_s.get("gemini_api_key") or "").strip() or (cur_s.get("reasoning_api_key") or "").strip())
+        next_mode = "cloud" if (bal > 0 or not has_byok) else (cur_s.get("compute_mode") or "byok")
         updated = db.update_settings(
             {
-                "compute_mode": "cloud",
+                "compute_mode": next_mode,
                 "cloud_base_url": base,
                 "cloud_auth_token": tok,
                 "cloud_user_email": str(user.get("email") or payload.email.strip().lower()),
-                "cloud_balance_credits": str(int(user.get("balance_credits") or 0)),
+                "cloud_balance_credits": str(bal),
             }
         )
         me = await _cloud_http_request("GET", "/v1/auth/me", base_url=base, token=tok)
@@ -1563,13 +1567,17 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
         )
         user = data.get("user") or {}
         tok = str(data.get("token") or "")
+        bal = int(user.get("balance_credits") or 0)
+        cur_s = db.get_all_settings()
+        has_byok = bool((cur_s.get("gemini_api_key") or "").strip() or (cur_s.get("reasoning_api_key") or "").strip())
+        next_mode = "cloud" if (bal > 0 or not has_byok) else (cur_s.get("compute_mode") or "byok")
         updated = db.update_settings(
             {
-                "compute_mode": "cloud",
+                "compute_mode": next_mode,
                 "cloud_base_url": base,
                 "cloud_auth_token": tok,
                 "cloud_user_email": str(user.get("email") or payload.email.strip().lower()),
-                "cloud_balance_credits": str(int(user.get("balance_credits") or 0)),
+                "cloud_balance_credits": str(bal),
             }
         )
         me = await _cloud_http_request("GET", "/v1/auth/me", base_url=base, token=tok)
