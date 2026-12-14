@@ -8530,39 +8530,26 @@ html:not(.is-desktop-client) .window-root {
   }
 }
 
-/* Official Cloud Compute vs BYOK Dual-Mode Settings UI */
-.compute-mode-switch {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-  padding: 4px;
-  background: rgba(255, 255, 255, 0.035);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 10px;
-  margin-bottom: 14px;
-}
-
-.cm-tab {
+/* Subtle Footer Mini-Link for Official Cloud Compute (BYOK Default, No Top Tab) */
+.cloud-mini-entry {
   appearance: none;
   border: none;
   background: transparent;
-  color: #9e9eaa;
-  font-size: 12.5px;
-  font-weight: 560;
-  padding: 8px 12px;
-  border-radius: 7px;
+  color: rgba(158, 158, 170, 0.72);
+  font-size: 11.5px;
+  font-weight: 450;
+  padding: 4px 2px;
   cursor: pointer;
-  transition: background 0.16s ease, color 0.16s ease;
+  letter-spacing: 0.01em;
+  transition: color 0.15s ease;
 }
 
-.cm-tab:hover {
-  color: #e4e4ec;
+.cloud-mini-entry:hover {
+  color: #d4d4de;
 }
 
-.cm-tab.active {
-  background: rgba(255, 255, 255, 0.11);
-  color: #ffffff;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+.cloud-mini-entry.is-cloud-active {
+  color: #93c5fd;
 }
 
 .cloud-sub-pill {

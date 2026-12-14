@@ -1612,6 +1612,7 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
     def api_cloud_logout() -> dict[str, Any]:
         updated = db.update_settings(
             {
+                "compute_mode": "byok",
                 "cloud_auth_token": "",
                 "cloud_user_email": "",
                 "cloud_balance_credits": "0",

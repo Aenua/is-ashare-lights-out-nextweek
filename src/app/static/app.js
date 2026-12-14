@@ -8178,13 +8178,22 @@ function syncComputeModeUI(mode) {
   const m = (mode || "byok").toLowerCase() === "cloud" ? "cloud" : "byok";
   const inp = document.getElementById("compute-mode-input");
   if (inp) inp.value = m;
-  document.querySelectorAll("#compute-mode-switch .cm-tab").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.cm === m);
-  });
   const cloudPanel = document.getElementById("cloud-compute-panel");
   const byokWrap = document.getElementById("byok-cards-wrap");
   if (cloudPanel) cloudPanel.style.display = m === "cloud" ? "block" : "none";
   if (byokWrap) byokWrap.style.display = m === "cloud" ? "none" : "block";
+  const toggleBtn = document.getElementById("btn-toggle-cloud-mode");
+  if (toggleBtn) {
+    if (m === "cloud") {
+      toggleBtn.textContent = "← 返回自备 API Key（默认）";
+      toggleBtn.classList.add("is-cloud-active");
+    } else {
+      const hasTok = !!state.settings?.has_cloud_auth_token;
+      const bal = Number(state.settings?.cloud_balance_credits || 0);
+      toggleBtn.textContent = hasTok ? `官方云算力 (${bal}点) ›` : "官方云算力 ›";
+      toggleBtn.classList.remove("is-cloud-active");
+    }
+  }
 }
 
 function renderCloudAccountState(info) {
@@ -8227,13 +8236,13 @@ function openExternalStoreUrl(url) {
   }
 }
 
-document.querySelectorAll("#compute-mode-switch .cm-tab").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    syncComputeModeUI(btn.dataset.cm);
-    if (btn.dataset.cm === "cloud" && state.settings?.has_cloud_auth_token) {
-      refreshCloudAccountLive(true);
-    }
-  });
+document.getElementById("btn-toggle-cloud-mode")?.addEventListener("click", () => {
+  const cur = (document.getElementById("compute-mode-input")?.value || "byok").toLowerCase();
+  const next = cur === "cloud" ? "byok" : "cloud";
+  syncComputeModeUI(next);
+  if (next === "cloud" && state.settings?.has_cloud_auth_token) {
+    refreshCloudAccountLive(true);
+  }
 });
 
 async function handleCloudAuthSubmit(action) {
@@ -8289,8 +8298,9 @@ document.getElementById("btn-cloud-logout")?.addEventListener("click", async () 
     const res = await api("/api/cloud/logout", { method: "POST" });
     state.settings = res.settings || state.settings;
     renderCloudAccountState({ logged_in: false });
+    syncComputeModeUI("byok");
     await loadUsageSummary();
-    showToast("已退出云算力账号");
+    showToast("已退出云算力并恢复自备 API Key 模式");
   } catch (err) {
     showToast(err.message);
   }
