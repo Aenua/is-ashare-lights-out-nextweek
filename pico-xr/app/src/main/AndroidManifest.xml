@@ -4,6 +4,7 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="com.picovr.permission.HAND_TRACKING" />
 
     <application
         android:name=".platform.SpatialApplication"
@@ -20,6 +21,7 @@
         <activity
             android:name=".platform.LaunchActivity"
             android:colorMode="wideColorGamut"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density"
             android:exported="true"
             android:theme="@style/Theme.LightsOutXRTheme">
             <intent-filter>
@@ -36,7 +38,7 @@
                 android:value="1" />
             <meta-data
                 android:name="pico.spatial.windowcontainer.defaultsize"
-                android:value="1280x820" />
+                android:value="1280x968" />
             <meta-data
                 android:name="pico.spatial.windowcontainer.defaultsize.unit"
                 android:value="dp" />

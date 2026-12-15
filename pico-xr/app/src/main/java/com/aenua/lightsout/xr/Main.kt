@@ -6,7 +6,6 @@ import androidx.compose.ui.unit.dp
 import com.aenua.lightsout.xr.ui.stage.DebateReportWindowScreen
 import com.aenua.lightsout.xr.ui.stage.DebateWorkbenchWindowScreen
 import com.aenua.lightsout.xr.ui.stage.ImmersiveDebateStageScreen
-import com.aenua.lightsout.xr.ui.stage.MixedResearchStageScreen
 import com.aenua.lightsout.xr.ui.stage.WidgetCatalogWindowScreen
 import com.aenua.lightsout.xr.ui.windows.CenterMarketScreen
 import com.aenua.lightsout.xr.ui.windows.LeftWatchlistScreen
@@ -35,7 +34,6 @@ const val CONTAINER_DEBATE_WORKBENCH = "DebateWorkbenchWindow"
 const val CONTAINER_DEBATE_REPORT = "DebateReportWindow"
 const val CONTAINER_WIDGET_CATALOG = "WidgetCatalogWindow"
 const val STAGE_IMMERSIVE_DEBATE = "ImmersiveDebateStage"
-const val STAGE_MIXED_RESEARCH = "MixedResearchStage"
 
 const val TAG_LEFT_WATCHLIST = "left-watchlist"
 const val TAG_RIGHT_NEWS = "right-news"
@@ -137,17 +135,19 @@ fun mainApp(scope: SpatialAppScope) =
             }
         }
 
-        // 4. Near-Ground Direct-Hand-Touch Prediction Deck Workbench (`Form.Volumetric` + `VolumeAlignment.Tilted` + `WorldScale.Fixed`)
-        //    Transparent upper volume + bottom-front (`Alignment.BottomCenter` + `+Z`) card console places the deck naturally
-        //    at near-desk hand reach without blocking the Center K-line curve!
+        // 4. Near-Field Floating 3D Prediction Carousel & CD-Stack Volume (`DebateWorkbenchWindow`, `Form.Volumetric`)
+        //    - `depth = 2640.dp` brings the front `+Z` face right into direct arm's reach (~50-60 cm from eyes).
+        //    - `VolumeBasePanelType.None` + `enableMaterialBackground = false` completely eliminates the white hover
+        //      floor base and bottom close bar; users switch cleanly via the top `[ 自选 | 推演 ]` tab bar.
         WindowContainer(
             id = CONTAINER_DEBATE_WORKBENCH,
             form = Form.Volumetric,
             properties = {
-                defaultSize = WindowContainerSize(width = 960.dp, height = 560.dp, depth = 480.dp)
+                defaultSize = WindowContainerSize(width = 1680.dp, height = 840.dp, depth = 2640.dp)
                 resizeType = ContainerResizeType.ContentMinSize
                 volumeAlignment = VolumeAlignment.Tilted
-                defaultVolumeBasePanelType = VolumeBasePanelType.Default
+                defaultVolumeBasePanelType = VolumeBasePanelType.None
+                defaultCaptionBarType = CaptionBarType.AutomaticHide
                 worldScale = WorldScale.Fixed
                 enableMaterialBackground = false
                 placement = { Placement.none() }
@@ -156,9 +156,9 @@ fun mainApp(scope: SpatialAppScope) =
             PicoTheme {
                 Box(
                     modifier = Modifier.windowConstraints(
-                        minWidth = 820.dp,
-                        minHeight = 460.dp,
-                        minDepth = 360.dp,
+                        minWidth = 1200.dp,
+                        minHeight = 640.dp,
+                        minDepth = 2000.dp,
                     )
                 ) {
                     DebateWorkbenchWindowScreen()
@@ -166,17 +166,16 @@ fun mainApp(scope: SpatialAppScope) =
             }
         }
 
-        // 5. Near-Ground Prediction Report Popup Window (`Form.Volumetric` + `VolumeAlignment.Tilted` + `WorldScale.Fixed`)
-        //    Opens right in the near-ground in front of the user when tapping any completed prediction card or live run card!
+        // 5. Foreground Prediction Report & Live Log Popup Window (`DebateReportWindow`, `Form.Planar`, `960×640 dp`)
+        //    Opens cleanly in foreground focus when tapping any completed prediction card or running card.
         WindowContainer(
             id = CONTAINER_DEBATE_REPORT,
-            form = Form.Volumetric,
+            form = Form.Planar,
             properties = {
-                defaultSize = WindowContainerSize(width = 1040.dp, height = 700.dp, depth = 400.dp)
+                defaultSize = WindowContainerSize(width = 960.dp, height = 640.dp)
                 resizeType = ContainerResizeType.ContentMinSize
-                volumeAlignment = VolumeAlignment.Tilted
-                defaultVolumeBasePanelType = VolumeBasePanelType.Default
-                worldScale = WorldScale.Fixed
+                worldScale = WorldScale.Dynamic
+                defaultCaptionBarType = CaptionBarType.Default
                 enableMaterialBackground = false
                 placement = { Placement.none() }
             },
@@ -184,9 +183,8 @@ fun mainApp(scope: SpatialAppScope) =
             PicoTheme {
                 Box(
                     modifier = Modifier.windowConstraints(
-                        minWidth = 820.dp,
-                        minHeight = 520.dp,
-                        minDepth = 340.dp,
+                        minWidth = 760.dp,
+                        minHeight = 480.dp,
                     )
                 ) {
                     DebateReportWindowScreen()
@@ -219,27 +217,16 @@ fun mainApp(scope: SpatialAppScope) =
             }
         }
 
-        // 7. Tab 2 (`推演`): Darkened Immersive Spotlight Stage (`40 cm` Frameless Individual Cards + Overhead Dynamic Beam)
+        // 7. Tab 2 (`推演`): Coexists with the 3 Cockpit Windows in Normal Bright Real-World VST;
+        //    hosts 40 cm Hand-Touch Prediction Cards, 45-Source Spatial Widgets, and On-Demand Lights-Out Dimming.
         Stage(
             id = STAGE_IMMERSIVE_DEBATE,
-            immersion = Immersion(82, 0, 100),
-            brightness = Brightness.Dark,
-            upperLimbRenderMode = UpperLimbRenderMode.Visible,
-        ) {
-            PicoTheme {
-                ImmersiveDebateStageScreen()
-            }
-        }
-
-        // 8. Tab 3 (`空间组件`): Normal Real-World VST Stage (Multi-Stock 45-Source Draggable & WorldAnchor-Pinned Cards)
-        Stage(
-            id = STAGE_MIXED_RESEARCH,
             immersion = Immersion.Default,
             brightness = Brightness.Automatic,
             upperLimbRenderMode = UpperLimbRenderMode.Visible,
         ) {
             PicoTheme {
-                MixedResearchStageScreen()
+                ImmersiveDebateStageScreen()
             }
         }
     }

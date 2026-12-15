@@ -258,8 +258,12 @@ def fetch_tencent_quotes(symbols: list[str], timeout: float = 8.0) -> dict[str, 
         s = raw.strip()
         if not s:
             continue
-        if s.lower().startswith(("sh", "sz", "bj", "nq", "us", "hk")):
-            tc = s.lower()
+        low = s.lower()
+        if low.startswith(("sh", "sz", "bj", "nq")):
+            tc = low
+        elif low.startswith(("us", "hk")):
+            # Tencent qt.gtimg.cn is case-sensitive for US/HK index symbols (e.g. usDJI, usIXIC, hkHSI, hkHSTECH)
+            tc = low[:2] + s[2:]
         else:
             tc = normalize_a_share_symbol(s).tx_code
         tx_codes.append(tc)

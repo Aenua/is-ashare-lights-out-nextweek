@@ -1,5 +1,6 @@
 package com.aenua.lightsout.xr.ui.components
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,8 +12,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontFamily
@@ -26,12 +34,31 @@ import com.aenua.lightsout.xr.theme.AppColors
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
+import com.pico.spatial.ui.foundation.hover.tween
 import java.util.Locale
+
+/**
+ * Ultra-subtle hover effect tuned for Apple Stocks Charcoal Dark UI:
+ * Replaces PICO OS 6's heavy dark-gray default hover overlay with a soft luminous lift + micro-scale
+ * across Eye Gaze, Hand Ray, Controller Ray, and Direct Poke.
+ */
+fun Modifier.subtleSpatialHover(
+    enabled: Boolean = true,
+    scaleOnHover: Float = 1.016f,
+): Modifier = if (!enabled) {
+    this
+} else {
+    this.spatialHoverEffect { ctx ->
+        animation(tween(durationMillis = 140)) {
+            scale(scale = if (ctx.isActive) scaleOnHover else 1.0f)
+            alpha(if (ctx.isActive) 1.0f else 0.92f)
+        }
+    }
+}
 
 enum class SpatialTopTab(val label: String) {
     WATCHLIST("自选"),
     DEBATE("推演"),
-    WIDGETS("空间组件"),
 }
 
 enum class PillVariant {
@@ -45,10 +72,9 @@ enum class PillVariant {
 }
 
 /**
- * Floating Charcoal-Dark Spatial Top Tab Bar (`[ 自选 | 推演 | 空间组件 ]`):
- * - Used via `Augment` directly above `CenterMarketWindow` in Window mode (`自选`),
- *   and mirrored as a floating top control bar inside `推演` (immersive darkened spotlight stage)
- *   and `空间组件` (normal VST 45-source room-anchored widgets stage).
+ * Floating Charcoal-Dark Spatial Top Tab Bar (`[ 自选 | 推演 ]`):
+ * - Used via `Augment` directly above `CenterMarketWindow` in both `自选` and `推演` modes
+ *   (the 3 cockpit windows remain open and coexist with the `推演` Stage).
  * - Matches the main window's Apple Stocks Charcoal Dark (`#1C1C1E` / `#242426`) palette.
  */
 @Composable
@@ -57,86 +83,149 @@ fun SpatialDarkTopTabBar(
     onSelectTab: (SpatialTopTab) -> Unit,
     modifier: Modifier = Modifier,
     isDebateRunning: Boolean = false,
-    anchoredWidgetCount: Int = 0,
     trailingContent: (@Composable RowScope.() -> Unit)? = null,
 ) {
-    val barShape = RoundedCornerShape(999.dp)
+    // 32.dp matches PICO OS 6 Augment(cornerRadius = 32.dp, enableMaterialBackground = false) 1:1
+    val barShape = RoundedCornerShape(32.dp)
     Row(
         modifier = modifier
             .clip(barShape)
-            .background(Color(0xF51C1C1E))
+            .background(Color(0xF81C1C1E))
             .border(1.dp, AppColors.borderStrong, barShape)
-            .padding(horizontal = 6.dp, vertical = 5.dp),
+            .padding(horizontal = 8.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         SpatialTopTab.entries.forEach { tab ->
             val selected = tab == activeTab
-            val pillShape = RoundedCornerShape(999.dp)
+            val pillShape = RoundedCornerShape(25.dp)
             Row(
                 modifier = Modifier
                     .clip(pillShape)
                     .background(if (selected) Color(0xFF3E3E44) else Color.Transparent)
                     .then(
-                        if (selected) Modifier.border(1.dp, Color(0x33FFFFFF), pillShape)
+                        if (selected) Modifier.border(1.dp, Color(0x38FFFFFF), pillShape)
                         else Modifier
                     )
-                    .spatialHoverEffect()
+                    .subtleSpatialHover()
                     .clickable { onSelectTab(tab) }
-                    .padding(horizontal = 18.dp, vertical = 7.dp),
+                    .padding(horizontal = 28.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val iconTint = if (selected) AppColors.textPrimary else AppColors.textSecondary
+                SpatialTopTabIcon(tab = tab, tint = iconTint)
+                Text(
+                    text = tab.label,
+                    style = PicoTheme.typography.labelLarge.copy(
+                        fontSize = 16.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    ),
+                    color = iconTint,
+                    maxLines = 1,
+                )
                 if (tab == SpatialTopTab.DEBATE && isDebateRunning) {
                     Box(
                         modifier = Modifier
-                            .size(6.dp)
+                            .size(7.dp)
                             .clip(CircleShape)
                             .background(AppColors.accentBlue)
                     )
                 }
-                val displayText = if (tab == SpatialTopTab.WIDGETS && anchoredWidgetCount > 0) {
-                    "${tab.label} · $anchoredWidgetCount"
-                } else {
-                    tab.label
-                }
-                Text(
-                    text = displayText,
-                    style = PicoTheme.typography.labelMedium.copy(
-                        fontSize = 13.5.sp,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    ),
-                    color = if (selected) AppColors.textPrimary else AppColors.textSecondary,
-                    maxLines = 1,
-                )
             }
         }
 
         if (trailingContent != null) {
             Box(
                 modifier = Modifier
-                    .padding(horizontal = 4.dp)
+                    .padding(horizontal = 5.dp)
                     .width(1.dp)
-                    .height(18.dp)
+                    .height(22.dp)
                     .background(AppColors.borderMedium)
             )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 content = trailingContent,
             )
         }
     }
 }
 
+@Composable
+private fun SpatialTopTabIcon(tab: SpatialTopTab, tint: Color) {
+    Canvas(modifier = Modifier.size(16.dp)) {
+        val sw = 1.65.dp.toPx()
+        when (tab) {
+            SpatialTopTab.WATCHLIST -> {
+                // Crisp rising trend-line + bars icon for `自选`
+                val barW = size.width * 0.16f
+                val baseY = size.height * 0.88f
+                drawRoundRect(
+                    color = tint.copy(alpha = 0.55f),
+                    topLeft = Offset(size.width * 0.10f, size.height * 0.60f),
+                    size = Size(barW, baseY - size.height * 0.60f),
+                    cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx()),
+                )
+                drawRoundRect(
+                    color = tint.copy(alpha = 0.72f),
+                    topLeft = Offset(size.width * 0.42f, size.height * 0.44f),
+                    size = Size(barW, baseY - size.height * 0.44f),
+                    cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx()),
+                )
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(size.width * 0.74f, size.height * 0.24f),
+                    size = Size(barW, baseY - size.height * 0.24f),
+                    cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx()),
+                )
+                val trend = Path().apply {
+                    moveTo(size.width * 0.10f, size.height * 0.42f)
+                    lineTo(size.width * 0.44f, size.height * 0.26f)
+                    lineTo(size.width * 0.62f, size.height * 0.34f)
+                    lineTo(size.width * 0.88f, size.height * 0.10f)
+                }
+                drawPath(
+                    path = trend,
+                    color = tint,
+                    style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
+            }
+            SpatialTopTab.DEBATE -> {
+                // Crisp 4-point AI spark + subtle star icon for `推演`
+                val cx = size.width * 0.46f
+                val cy = size.height * 0.50f
+                val outer = size.minDimension * 0.42f
+                val inner = outer * 0.26f
+                val spark = Path().apply {
+                    moveTo(cx, cy - outer)
+                    quadraticTo(cx, cy - inner, cx + outer, cy)
+                    quadraticTo(cx + inner, cy, cx, cy + outer)
+                    quadraticTo(cx, cy + inner, cx - outer, cy)
+                    quadraticTo(cx - inner, cy, cx, cy - outer)
+                    close()
+                }
+                drawPath(path = spark, color = tint)
+                // Small secondary accent star at top-right
+                val sx = size.width * 0.82f
+                val sy = size.height * 0.20f
+                val sr = size.minDimension * 0.12f
+                drawLine(tint, Offset(sx - sr, sy), Offset(sx + sr, sy), strokeWidth = 1.3.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(tint, Offset(sx, sy - sr), Offset(sx, sy + sr), strokeWidth = 1.3.dp.toPx(), cap = StrokeCap.Round)
+            }
+        }
+    }
+}
+
 /**
  * Root Apple Stocks Charcoal Dark Window Shell (`#1C1C1E` or `#242426`),
- * replacing PICO's light grey frosted window material (`materialbackground = 0`).
+ * matched 1:1 to PICO OS 6's mandatory system `32.dp` Planar `WindowContainer` corner clip
+ * so borders and inner surfaces are never sliced or misaligned at the four corners.
  */
 @Composable
 fun AppleDarkWindowShell(
     backgroundColor: Color = AppColors.bgCanvas,
-    cornerRadius: Dp = 20.dp,
+    cornerRadius: Dp = 32.dp,
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
@@ -231,7 +320,7 @@ fun SleekPillButton(
             .clip(shape)
             .background(if (enabled) bg else bg.copy(alpha = 0.45f))
             .then(if (borderColor != Color.Transparent) Modifier.border(1.dp, borderColor, shape) else Modifier)
-            .spatialHoverEffect(enabled = enabled)
+            .subtleSpatialHover(enabled = enabled)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(
                 horizontal = if (small) 11.dp else 14.dp,
@@ -297,7 +386,7 @@ fun IconSquareBtn(
             .clip(shape)
             .background(bg)
             .border(1.dp, border, shape)
-            .spatialHoverEffect(enabled = enabled)
+            .subtleSpatialHover(enabled = enabled)
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -365,7 +454,7 @@ fun CapsuleSegGroup(
                     .then(if (equalWidth) Modifier.weight(1f) else Modifier)
                     .clip(itemShape)
                     .background(if (isActive) AppColors.bgCardActive else Color.Transparent)
-                    .spatialHoverEffect()
+                    .subtleSpatialHover()
                     .clickable { onSelect(idx) }
                     .padding(horizontal = if (equalWidth) 6.dp else 11.dp, vertical = 5.dp),
                 contentAlignment = Alignment.Center,

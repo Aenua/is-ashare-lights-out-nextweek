@@ -46,7 +46,6 @@ import com.aenua.lightsout.xr.theme.AppColors
 import com.aenua.lightsout.xr.ui.components.*
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
-import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
 import com.pico.spatial.ui.foundation.layout.zOffset
 import kotlinx.coroutines.delay
 import org.json.JSONArray
@@ -139,6 +138,9 @@ fun NearGroundPredictionWorkbenchDeck(
     activeRun: DebateRunSnap?,
     busyActionLabel: String?,
     selectedReportPredId: Int?,
+    anchoredWidgetCount: Int = 0,
+    lightsOutDimmingActive: Boolean = false,
+    onClearLightsOutDimming: () -> Unit = {},
     onStartDebate: (String) -> Unit,
     onOpenPredictionReport: (Int) -> Unit,
     onOpenLiveRunPopup: (Int?) -> Unit,
@@ -148,7 +150,7 @@ fun NearGroundPredictionWorkbenchDeck(
     onOpenWidgetPicker: () -> Unit,
     onCloseWorkbench: () -> Unit,
 ) {
-    val deskShape = RoundedCornerShape(22.dp)
+    val deskShape = RoundedCornerShape(32.dp)
     val isRunning = activeRun?.status == "RUNNING"
     val versions = nearStage?.versions.orEmpty()
     val failedRuns = remember(nearStage?.failedRuns, activeRun) {
@@ -158,19 +160,15 @@ fun NearGroundPredictionWorkbenchDeck(
     var showFocusChips by remember(focusSymbol) { mutableStateOf(false) }
 
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        contentAlignment = Alignment.BottomCenter,
+        modifier = Modifier.fillMaxSize(),
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(344.dp)
+                .fillMaxSize()
                 .clip(deskShape)
                 .background(Color(0xF71C1C1E))
-                .border(1.2.dp, AppColors.borderStrong, deskShape)
-                .padding(horizontal = 22.dp, vertical = 16.dp),
+                .border(1.dp, AppColors.borderMedium, deskShape)
+                .padding(horizontal = 24.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // 1. Slim Near-Ground Workbench Header
@@ -235,9 +233,19 @@ fun NearGroundPredictionWorkbenchDeck(
                         }
                     }
                 }
+                if (lightsOutDimmingActive) {
+                    SleekPillButton(
+                        label = "🌑 关灯预警 · 恢复亮度",
+                        small = true,
+                        capsule = true,
+                        variant = PillVariant.AmberSoft,
+                        onClick = onClearLightsOutDimming,
+                    )
+                }
                 SleekPillButton(
-                    label = "＋ 45源组件",
+                    label = if (anchoredWidgetCount > 0) "＋ 空间小组件 · $anchoredWidgetCount" else "＋ 空间小组件",
                     small = true,
+                    capsule = true,
                     variant = PillVariant.Dark,
                     onClick = onOpenWidgetPicker,
                 )
@@ -374,6 +382,8 @@ internal fun DesktopLaunchPlayingCard(
     onToggleFocusMenu: () -> Unit,
     standaloneDarkCard: Boolean = false,
     stockBadgeText: String = "",
+    enableRootClick: Boolean = true,
+    modifier: Modifier = Modifier.width(216.dp).fillMaxHeight(),
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -382,17 +392,12 @@ internal fun DesktopLaunchPlayingCard(
     val pressScale by animateFloatAsState(
         targetValue = when {
             isRunning -> 1.0f
-            isPressed -> 0.96f
-            isHovered -> 1.02f
+            isPressed -> 0.97f
+            isHovered -> 1.025f
             else -> 1.0f
         },
-        animationSpec = tween(180, easing = DesktopOutQuint),
+        animationSpec = tween(160, easing = DesktopOutQuint),
         label = "launchScale",
-    )
-    val pokeDepthOffset by animateDpAsState(
-        targetValue = if (isPressed && !isRunning) (-10).dp else 0.dp,
-        animationSpec = tween(140, easing = DesktopOutQuint),
-        label = "pokeDepth",
     )
     val hoverPlusRotate by animateFloatAsState(
         targetValue = if ((isHovered || isPressed) && !isRunning) 90f else 0f,
@@ -439,25 +444,28 @@ internal fun DesktopLaunchPlayingCard(
     }
 
     Column(
-        modifier = Modifier
-            .width(216.dp)
-            .fillMaxHeight()
-            .zOffset { pokeDepthOffset.toPx() }
+        modifier = modifier
             .graphicsLayer {
                 scaleX = pressScale
                 scaleY = pressScale
             }
             .clip(cardShape)
             .background(bgBrush)
-            .border(1.3.dp, borderCol, cardShape)
-            .spatialHoverEffect()
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                enabled = !isRunning,
-                onClick = onStartDebate,
+            .border(if (isHovered || isPressed) 1.8.dp else 1.3.dp, borderCol, cardShape)
+            .subtleSpatialHover(scaleOnHover = 1.015f)
+            .then(
+                if (enableRootClick) {
+                    Modifier.clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        enabled = !isRunning,
+                        onClick = onStartDebate,
+                    )
+                } else {
+                    Modifier
+                }
             )
-            .padding(16.dp),
+            .padding(18.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -593,6 +601,8 @@ internal fun DesktopLiquidRunningPlayingCard(
     doneRatingTone: String?,
     onClick: () -> Unit,
     onDismiss: (() -> Unit)?,
+    enableRootClick: Boolean = true,
+    modifier: Modifier = Modifier.width(232.dp).fillMaxHeight(),
 ) {
     val isError = run.status == "FAILED"
     val isDone = run.status == "COMPLETED"
@@ -662,17 +672,9 @@ internal fun DesktopLiquidRunningPlayingCard(
 
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    val pokeDepth by animateDpAsState(
-        targetValue = if (isPressed) (-8).dp else 0.dp,
-        animationSpec = tween(140, easing = DesktopOutQuint),
-        label = "runCardPoke",
-    )
 
     Box(
-        modifier = Modifier
-            .width(232.dp)
-            .fillMaxHeight()
-            .zOffset { pokeDepth.toPx() }
+        modifier = modifier
             .graphicsLayer {
                 val p = popProgress.value
                 alpha = p
@@ -684,11 +686,17 @@ internal fun DesktopLiquidRunningPlayingCard(
             .clip(cardShape)
             .background(Brush.verticalGradient(listOf(Color(0xFF2B2D36), Color(0xFF202229))))
             .border(1.2.dp, borderCol, cardShape)
-            .spatialHoverEffect()
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick,
+            .subtleSpatialHover(scaleOnHover = 1.015f)
+            .then(
+                if (enableRootClick) {
+                    Modifier.clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = onClick,
+                    )
+                } else {
+                    Modifier
+                }
             ),
     ) {
         // Rising `.pred-fill-layer` + glowing crest + diagonal `liquidShimmer`
@@ -868,21 +876,23 @@ internal fun DesktopCompletedPredictionCard(
     onQuickMidweekCheck: () -> Unit,
     onQuickReviseDebate: () -> Unit,
     onQuickWeekendReview: () -> Unit,
+    enableRootClick: Boolean = true,
+    modifier: Modifier = Modifier.width(238.dp).fillMaxHeight(),
 ) {
     val tone = AppColors.ratingTone(ver.lightsRating)
     val cardShape = RoundedCornerShape(16.dp)
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
+    val isHovered by interactionSource.collectIsHoveredAsState()
 
     val pressScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.97f else 1.0f,
+        targetValue = when {
+            isPressed -> 0.97f
+            isHovered -> 1.02f
+            else -> 1.0f
+        },
         animationSpec = tween(160, easing = DesktopOutQuint),
         label = "histCardScale",
-    )
-    val pokeDepth by animateDpAsState(
-        targetValue = if (isPressed) (-8).dp else 0.dp,
-        animationSpec = tween(140, easing = DesktopOutQuint),
-        label = "histCardPoke",
     )
 
     val infinite = rememberInfiniteTransition(label = "histScanBeam")
@@ -894,27 +904,30 @@ internal fun DesktopCompletedPredictionCard(
     )
 
     val borderCol = when {
-        isReportOpen -> AppColors.textPrimary
+        isReportOpen || isHovered -> AppColors.textPrimary
         else -> AppColors.toneBorder(tone)
     }
 
     Box(
-        modifier = Modifier
-            .width(238.dp)
-            .fillMaxHeight()
-            .zOffset { pokeDepth.toPx() }
+        modifier = modifier
             .graphicsLayer {
                 scaleX = pressScale
                 scaleY = pressScale
             }
             .clip(cardShape)
             .background(Brush.verticalGradient(listOf(AppColors.stageCardTop, AppColors.stageCardBottom)))
-            .border(if (isReportOpen) 1.6.dp else 1.dp, borderCol, cardShape)
-            .spatialHoverEffect()
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onOpenReport,
+            .border(if (isReportOpen || isHovered) 1.8.dp else 1.2.dp, borderCol, cardShape)
+            .subtleSpatialHover(scaleOnHover = 1.015f)
+            .then(
+                if (enableRootClick) {
+                    Modifier.clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = onOpenReport,
+                    )
+                } else {
+                    Modifier
+                }
             ),
     ) {
         Column(
@@ -1142,7 +1155,7 @@ fun NearGroundLiveDebateProgressPopup(
     onRetryDebate: () -> Unit,
     onClose: () -> Unit,
 ) {
-    val pageShape = RoundedCornerShape(22.dp)
+    val pageShape = RoundedCornerShape(32.dp)
     val isError = run?.status == "FAILED"
     val isDone = run?.status == "COMPLETED"
     val pct = (run?.progressPct ?: 4).coerceIn(4, 100)
@@ -1347,9 +1360,9 @@ fun NearGroundExpandedDetailPanel(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .clip(RoundedCornerShape(20.dp))
+                .clip(RoundedCornerShape(32.dp))
                 .background(AppColors.stageDetailBg)
-                .border(1.dp, AppColors.borderStrong, RoundedCornerShape(20.dp)),
+                .border(1.dp, AppColors.borderMedium, RoundedCornerShape(32.dp)),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -1361,7 +1374,7 @@ fun NearGroundExpandedDetailPanel(
         return
     }
 
-    val pageShape = RoundedCornerShape(20.dp)
+    val pageShape = RoundedCornerShape(32.dp)
     val detail = remember(activeCard.detailRaw) { activeCard.detailJson() }
 
     Column(
@@ -1403,7 +1416,7 @@ fun NearGroundExpandedDetailPanel(
                         Row(
                             modifier = Modifier
                                 .clip(itemShape)
-                                .spatialHoverEffect()
+                                .subtleSpatialHover()
                                 .clickable { onSelectCardKey(c.key) }
                                 .padding(horizontal = 6.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,

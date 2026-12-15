@@ -35,7 +35,7 @@ import com.aenua.lightsout.xr.model.*
 import com.aenua.lightsout.xr.theme.AppColors
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
-import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
+import com.aenua.lightsout.xr.ui.components.subtleSpatialHover
 import java.util.Locale
 import kotlin.math.*
 
@@ -125,10 +125,13 @@ fun InteractiveWebStockChartStage(
     modifier: Modifier = Modifier,
     showSlider: Boolean = true,
     externalKeyRange: Pair<String, String>? = null,
+    externalMasterKeys: List<String>? = null,
     onExternalPanByBars: ((Int) -> Unit)? = null,
 ) {
     val isIntraday = panel.period == "intraday"
     val density = LocalDensity.current.density
+    val useMasterTimeline = !externalMasterKeys.isNullOrEmpty()
+    val masterKeys = externalMasterKeys ?: emptyList()
 
     // Hybrid intraday backbone (up to 30 trading days at 5m, with automatic 1m switch on recent 5 days)
     val intraBackbone = remember(panel.symbol, panel.intradayPoints5m, panel.intradayPoints1m, panel.intradayPoints) {
@@ -250,6 +253,50 @@ fun InteractiveWebStockChartStage(
     val ma20Series = remember(panel.bars) { computeSmaSeries(panel.bars, 20) }
     val ma60Series = remember(panel.bars) { computeSmaSeries(panel.bars, 60) }
 
+    // Master-timeline slot mapping for multi-stock comparison:
+    // Every stock plots strictly onto its matching dates/timestamps; missing/out-of-range slots stay BLANK instead of compressing!
+    val barIdxByDate = remember(panel.bars) {
+        val m = HashMap<String, Int>(panel.bars.size * 2)
+        panel.bars.forEachIndexed { idx, b -> m[b.date] = idx }
+        m
+    }
+    val masterBarSlots = remember(useMasterTimeline, isIntraday, masterKeys, barIdxByDate) {
+        if (!useMasterTimeline || isIntraday) IntArray(0)
+        else IntArray(masterKeys.size) { i -> barIdxByDate[masterKeys[i]] ?: -1 }
+    }
+    val intraPointByKey = remember(panel.intradayPoints5m, panel.intradayPoints1m, panel.intradayPoints) {
+        val m = HashMap<String, IntradayPoint>()
+        panel.intradayPoints.forEach { if (it.datetime.isNotBlank()) m[it.datetime] = it }
+        panel.intradayPoints5m.forEach { if (it.datetime.isNotBlank()) m[it.datetime] = it }
+        panel.intradayPoints1m.forEach { if (it.datetime.isNotBlank()) m[it.datetime] = it }
+        m
+    }
+    val masterIntraSlots = remember(useMasterTimeline, isIntraday, masterKeys, intraPointByKey) {
+        if (!useMasterTimeline || !isIntraday) emptyArray<IntradayPoint?>()
+        else Array(masterKeys.size) { i -> intraPointByKey[masterKeys[i]] }
+    }
+    val lastValidMasterBarIdx = remember(masterBarSlots) {
+        var found = -1
+        for (i in masterBarSlots.indices.reversed()) {
+            if (masterBarSlots[i] >= 0) {
+                found = masterBarSlots[i]
+                break
+            }
+        }
+        found
+    }
+    val lastValidMasterIntraPt = remember(masterIntraSlots) {
+        var found: IntradayPoint? = null
+        for (i in masterIntraSlots.indices.reversed()) {
+            val pt = masterIntraSlots[i]
+            if (pt != null) {
+                found = pt
+                break
+            }
+        }
+        found
+    }
+
     // Hybrid Resolution Selector (`getActiveIntradayView` in `app.js` lines 1577-1612)
     val activeIntraView = remember(
         isIntraday,
@@ -348,40 +395,111 @@ fun InteractiveWebStockChartStage(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (isIntraday) {
-                val v = activeIntraView
-                if (v.series.isEmpty() || v.e < v.s) {
-                    Text("--  暂无分时走势数据", style = PicoTheme.typography.bodyTiny.copy(fontSize = 11.5.sp), color = AppColors.textMuted)
+                if (useMasterTimeline) {
+                    val hSlot = hoverIdx?.takeIf { it in masterKeys.indices }
+                    val pt = if (hSlot != null) masterIntraSlots[hSlot] else lastValidMasterIntraPt
+                    if (pt == null) {
+                        val lbl = if (hSlot != null) "${masterKeys[hSlot]}  暂无分时成交" else "${masterKeys.firstOrNull().orEmpty()} ~ ${masterKeys.lastOrNull().orEmpty()}  该时段暂无分时数据"
+                        Text(lbl, style = PicoTheme.typography.bodyTiny.copy(fontSize = 11.5.sp, fontFamily = FontFamily.Monospace), color = AppColors.textMuted)
+                    } else {
+                        val baseClose = pt.prevClose ?: panel.intradayPreClose ?: panel.quote?.preClose ?: pt.price
+                        val pct = if (baseClose > 0.0) ((pt.price - baseClose) / baseClose) * 100.0 else 0.0
+                        val pColor = AppColors.signedColor(pct)
+                        Text(
+                            text = pt.datetime.ifBlank { pt.time.ifBlank { pt.date } },
+                            style = PicoTheme.typography.bodyTiny.copy(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.Monospace,
+                            ),
+                            color = AppColors.textPrimary,
+                        )
+                        OhlcvPair("现价", fmtPrice2(pt.price), pColor)
+                        Text(
+                            text = String.format(Locale.US, "%+.2f%%", pct),
+                            style = PicoTheme.typography.bodyTiny.copy(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.Monospace,
+                            ),
+                            color = pColor,
+                        )
+                        OhlcvPair("均价", fmtPrice2(pt.avgPrice), AppColors.vwapAmber)
+                        OhlcvPair("量", fmtSharesVol(pt.volume), AppColors.textPrimary)
+                        OhlcvPair("额", fmtYuanAmount(pt.amount), AppColors.textPrimary)
+                    }
                 } else {
-                    val idx = (hoverIdx ?: v.e).coerceIn(v.s, v.e)
-                    val pt = v.series[idx]
-                    val baseClose = pt.prevClose ?: panel.intradayPreClose ?: panel.quote?.preClose ?: pt.price
-                    val pct = if (baseClose > 0.0) ((pt.price - baseClose) / baseClose) * 100.0 else 0.0
-                    val pColor = AppColors.signedColor(pct)
-                    Text(
-                        text = pt.datetime.ifBlank { pt.time.ifBlank { pt.date } },
-                        style = PicoTheme.typography.bodyTiny.copy(
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFamily = FontFamily.Monospace,
-                        ),
-                        color = AppColors.textPrimary,
-                    )
-                    OhlcvPair("现价", fmtPrice2(pt.price), pColor)
-                    Text(
-                        text = String.format(Locale.US, "%+.2f%%", pct),
-                        style = PicoTheme.typography.bodyTiny.copy(
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFamily = FontFamily.Monospace,
-                        ),
-                        color = pColor,
-                    )
-                    OhlcvPair("均价", fmtPrice2(pt.avgPrice), AppColors.vwapAmber)
-                    OhlcvPair("量", fmtSharesVol(pt.volume), AppColors.textPrimary)
-                    OhlcvPair("额", fmtYuanAmount(pt.amount), AppColors.textPrimary)
+                    val v = activeIntraView
+                    if (v.series.isEmpty() || v.e < v.s) {
+                        Text("--  暂无分时走势数据", style = PicoTheme.typography.bodyTiny.copy(fontSize = 11.5.sp), color = AppColors.textMuted)
+                    } else {
+                        val idx = (hoverIdx ?: v.e).coerceIn(v.s, v.e)
+                        val pt = v.series[idx]
+                        val baseClose = pt.prevClose ?: panel.intradayPreClose ?: panel.quote?.preClose ?: pt.price
+                        val pct = if (baseClose > 0.0) ((pt.price - baseClose) / baseClose) * 100.0 else 0.0
+                        val pColor = AppColors.signedColor(pct)
+                        Text(
+                            text = pt.datetime.ifBlank { pt.time.ifBlank { pt.date } },
+                            style = PicoTheme.typography.bodyTiny.copy(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.Monospace,
+                            ),
+                            color = AppColors.textPrimary,
+                        )
+                        OhlcvPair("现价", fmtPrice2(pt.price), pColor)
+                        Text(
+                            text = String.format(Locale.US, "%+.2f%%", pct),
+                            style = PicoTheme.typography.bodyTiny.copy(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.Monospace,
+                            ),
+                            color = pColor,
+                        )
+                        OhlcvPair("均价", fmtPrice2(pt.avgPrice), AppColors.vwapAmber)
+                        OhlcvPair("量", fmtSharesVol(pt.volume), AppColors.textPrimary)
+                        OhlcvPair("额", fmtYuanAmount(pt.amount), AppColors.textPrimary)
+                    }
                 }
             } else {
-                if (panel.bars.isEmpty()) {
+                if (useMasterTimeline) {
+                    val hSlot = hoverIdx?.takeIf { it in masterKeys.indices }
+                    val bIdx = if (hSlot != null) masterBarSlots[hSlot] else lastValidMasterBarIdx
+                    if (bIdx < 0 || bIdx !in panel.bars.indices) {
+                        val lbl = if (hSlot != null) "${masterKeys[hSlot]}  当日无成交/未上市" else "${masterKeys.firstOrNull().orEmpty()} ~ ${masterKeys.lastOrNull().orEmpty()}  该时段暂无成交数据"
+                        Text(lbl, style = PicoTheme.typography.bodyTiny.copy(fontSize = 11.5.sp, fontFamily = FontFamily.Monospace), color = AppColors.textMuted)
+                    } else {
+                        val b = panel.bars[bIdx]
+                        val prevC = if (bIdx > 0) panel.bars[bIdx - 1].close else b.open
+                        val pct = b.changePct ?: if (prevC > 0.0) ((b.close - prevC) / prevC) * 100.0 else 0.0
+                        val cCol = AppColors.signedColor(pct)
+                        Text(
+                            text = b.date,
+                            style = PicoTheme.typography.bodyTiny.copy(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.Monospace,
+                            ),
+                            color = AppColors.textPrimary,
+                        )
+                        OhlcvPair("收盘", fmtPrice2(b.close), cCol)
+                        Text(
+                            text = String.format(Locale.US, "%+.2f%%", pct),
+                            style = PicoTheme.typography.bodyTiny.copy(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.Monospace,
+                            ),
+                            color = cCol,
+                        )
+                        OhlcvPair("开", fmtPrice2(b.open), AppColors.textPrimary)
+                        OhlcvPair("高", fmtPrice2(b.high), AppColors.bullRed)
+                        OhlcvPair("低", fmtPrice2(b.low), AppColors.bearGreen)
+                        OhlcvPair("量", fmtSharesVol(b.volume), AppColors.textPrimary)
+                        OhlcvPair("换手", if (b.turnoverPct != null) String.format(Locale.US, "%.2f%%", b.turnoverPct) else "--", AppColors.textPrimary)
+                    }
+                } else if (panel.bars.isEmpty()) {
                     Text("--  暂无历史 K 线数据", style = PicoTheme.typography.bodyTiny.copy(fontSize = 11.5.sp), color = AppColors.textMuted)
                 } else {
                     val s = startIdx.coerceIn(0, panel.bars.lastIndex)
@@ -460,35 +578,6 @@ fun InteractiveWebStockChartStage(
                         color = AppColors.textMuted,
                     )
 
-                    if (visDates.isNotEmpty()) {
-                        val cnt = visDates.size
-                        val totalDays = max(intraAllDates.size, cnt)
-                        val d0 = visDates.first().takeLast(5)
-                        val d1 = visDates.last().takeLast(5)
-                        val rangeStr = if (cnt == 1) d0 else "$d0 ~ $d1"
-                        val resLbl = if (v.res == "1m") "1分钟" else "5分钟"
-                        val hint = if (showSlider && cnt < totalDays) " · 拖下方滑条可看至${totalDays}日" else ""
-                        val pillShape = RoundedCornerShape(999.dp)
-                        Box(
-                            modifier = Modifier
-                                .clip(pillShape)
-                                .background(Color(0x1A60A5FA))
-                                .border(1.dp, Color(0x3D60A5FA), pillShape)
-                                .padding(horizontal = 9.dp, vertical = 2.5.dp),
-                        ) {
-                            Text(
-                                text = "${cnt}日分时 · $resLbl ($rangeStr)$hint",
-                                style = PicoTheme.typography.bodyTiny.copy(
-                                    fontSize = 11.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                color = AppColors.accentBlueText,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-
                     // Quick 1D / 5D / 20D intraday span presets alongside free dragging (shown on single-stock chart)
                     if (showSlider && intraAllDates.size > 1) {
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -509,8 +598,13 @@ fun InteractiveWebStockChartStage(
                     }
                 }
             } else {
-                val e = endIdx.coerceIn(0, (panel.bars.size - 1).coerceAtLeast(0))
-                val idx = (hoverIdx ?: e).coerceIn(0, (panel.bars.size - 1).coerceAtLeast(0))
+                val idx = if (useMasterTimeline) {
+                    val hSlot = hoverIdx?.takeIf { it in masterKeys.indices }
+                    if (hSlot != null) masterBarSlots[hSlot] else lastValidMasterBarIdx
+                } else {
+                    val e = endIdx.coerceIn(0, (panel.bars.size - 1).coerceAtLeast(0))
+                    (hoverIdx ?: e).coerceIn(0, (panel.bars.size - 1).coerceAtLeast(0))
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -519,34 +613,35 @@ fun InteractiveWebStockChartStage(
                     ClickableMaToggle(
                         color = AppColors.ma5Silver,
                         label = "MA5",
-                        value = fmtPrice2(ma5Series.getOrNull(idx)),
+                        value = fmtPrice2(if (idx >= 0) ma5Series.getOrNull(idx) else null),
                         active = maVisible["ma5"] != false,
                         onClick = { onToggleMa("ma5") },
                     )
                     ClickableMaToggle(
                         color = AppColors.ma10Gold,
                         label = "MA10",
-                        value = fmtPrice2(ma10Series.getOrNull(idx)),
+                        value = fmtPrice2(if (idx >= 0) ma10Series.getOrNull(idx) else null),
                         active = maVisible["ma10"] != false,
                         onClick = { onToggleMa("ma10") },
                     )
                     ClickableMaToggle(
                         color = AppColors.ma20Purple,
                         label = "MA20",
-                        value = fmtPrice2(ma20Series.getOrNull(idx)),
+                        value = fmtPrice2(if (idx >= 0) ma20Series.getOrNull(idx) else null),
                         active = maVisible["ma20"] != false,
                         onClick = { onToggleMa("ma20") },
                     )
                     ClickableMaToggle(
                         color = AppColors.ma60Blue,
                         label = "MA60",
-                        value = fmtPrice2(ma60Series.getOrNull(idx)),
+                        value = fmtPrice2(if (idx >= 0) ma60Series.getOrNull(idx) else null),
                         active = maVisible["ma60"] != false,
                         onClick = { onToggleMa("ma60") },
                     )
 
-                    if (panel.bars.size >= 2) {
+                    if (!useMasterTimeline && panel.bars.size >= 2) {
                         val s = startIdx.coerceIn(0, panel.bars.lastIndex)
+                        val e = endIdx.coerceIn(s, panel.bars.lastIndex)
                         val visCnt = (e - s + 1).coerceAtLeast(1)
                         Text(
                             text = "${visCnt}根 (${panel.bars[s].date} ~ ${panel.bars[e].date})",
@@ -592,6 +687,8 @@ fun InteractiveWebStockChartStage(
         val curStart by rememberUpdatedState(startIdx)
         val curEnd by rememberUpdatedState(endIdx)
         val curIntraView by rememberUpdatedState(activeIntraView)
+        val curUseMaster by rememberUpdatedState(useMasterTimeline)
+        val curMasterSize by rememberUpdatedState(masterKeys.size)
 
         val curOnExternalPan by rememberUpdatedState(onExternalPanByBars)
 
@@ -604,7 +701,7 @@ fun InteractiveWebStockChartStage(
                     mainHeightPx = it.height.toFloat().coerceAtLeast(1f)
                 }
                 // Live XR ray hover crosshair + horizontal drag-pan
-                .pointerInput(seriesIdentity, isIntraday) {
+                .pointerInput(seriesIdentity, isIntraday, useMasterTimeline) {
                     awaitPointerEventScope {
                         var dragAnchorX: Float? = null
                         var dragOrigStart = 0
@@ -626,14 +723,24 @@ fun InteractiveWebStockChartStage(
                                     lastAppliedShift = 0
                                     isPanning = false
                                     // Immediately update crosshair on press
-                                    val sVis = if (isIntraday) curIntraView.s else curStart
-                                    val eVis = if (isIntraday) curIntraView.e else curEnd
-                                    val cnt = (eVis - sVis + 1).coerceAtLeast(1)
-                                    if (cnt > 1) {
-                                        val slot = plotW / cnt
-                                        val rel = floor((pos.x - padL) / slot).toInt()
-                                        hoverIdx = (sVis + rel).coerceIn(sVis, eVis)
-                                        hoverY = pos.y
+                                    if (curUseMaster) {
+                                        val cnt = curMasterSize.coerceAtLeast(1)
+                                        if (cnt > 1) {
+                                            val slot = plotW / cnt
+                                            val rel = floor((pos.x - padL) / slot).toInt()
+                                            hoverIdx = rel.coerceIn(0, cnt - 1)
+                                            hoverY = pos.y
+                                        }
+                                    } else {
+                                        val sVis = if (isIntraday) curIntraView.s else curStart
+                                        val eVis = if (isIntraday) curIntraView.e else curEnd
+                                        val cnt = (eVis - sVis + 1).coerceAtLeast(1)
+                                        if (cnt > 1) {
+                                            val slot = plotW / cnt
+                                            val rel = floor((pos.x - padL) / slot).toInt()
+                                            hoverIdx = (sVis + rel).coerceIn(sVis, eVis)
+                                            hoverY = pos.y
+                                        }
                                     }
                                 }
                                 PointerEventType.Move -> {
@@ -644,7 +751,11 @@ fun InteractiveWebStockChartStage(
                                         }
                                         if (isPanning) {
                                             ch.consume()
-                                            val span = (dragOrigEnd - dragOrigStart).coerceAtLeast(1)
+                                            val span = if (curUseMaster) {
+                                                (curMasterSize - 1).coerceAtLeast(1)
+                                            } else {
+                                                (dragOrigEnd - dragOrigStart).coerceAtLeast(1)
+                                            }
                                             val slotW = plotW / (span + 1).coerceAtLeast(1)
                                             val barShift = (-dx / slotW.coerceAtLeast(1.5f)).roundToInt()
                                             val extPan = curOnExternalPan
@@ -666,17 +777,30 @@ fun InteractiveWebStockChartStage(
                                         }
                                     } else {
                                         // Pure XR laser ray hover -> move crosshair smoothly!
-                                        val sVis = if (isIntraday) curIntraView.s else curStart
-                                        val eVis = if (isIntraday) curIntraView.e else curEnd
-                                        val cnt = (eVis - sVis + 1).coerceAtLeast(1)
-                                        if (pos.x in padL..(mainWidthPx - padR) && cnt > 1) {
-                                            val slot = plotW / cnt
-                                            val rel = floor((pos.x - padL) / slot).toInt()
-                                            hoverIdx = (sVis + rel).coerceIn(sVis, eVis)
-                                            hoverY = pos.y
+                                        if (curUseMaster) {
+                                            val cnt = curMasterSize.coerceAtLeast(1)
+                                            if (pos.x in padL..(mainWidthPx - padR) && cnt > 1) {
+                                                val slot = plotW / cnt
+                                                val rel = floor((pos.x - padL) / slot).toInt()
+                                                hoverIdx = rel.coerceIn(0, cnt - 1)
+                                                hoverY = pos.y
+                                            } else {
+                                                hoverIdx = null
+                                                hoverY = null
+                                            }
                                         } else {
-                                            hoverIdx = null
-                                            hoverY = null
+                                            val sVis = if (isIntraday) curIntraView.s else curStart
+                                            val eVis = if (isIntraday) curIntraView.e else curEnd
+                                            val cnt = (eVis - sVis + 1).coerceAtLeast(1)
+                                            if (pos.x in padL..(mainWidthPx - padR) && cnt > 1) {
+                                                val slot = plotW / cnt
+                                                val rel = floor((pos.x - padL) / slot).toInt()
+                                                hoverIdx = (sVis + rel).coerceIn(sVis, eVis)
+                                                hoverY = pos.y
+                                            } else {
+                                                hoverIdx = null
+                                                hoverY = null
+                                            }
                                         }
                                     }
                                 }
@@ -714,6 +838,273 @@ fun InteractiveWebStockChartStage(
             val native = drawContext.canvas.nativeCanvas
 
             if (isIntraday) {
+                if (useMasterTimeline) {
+                    val visCount = masterKeys.size
+                    if (visCount < 2) return@Canvas
+                    val slotW = plotW / visCount.coerceAtLeast(1)
+                    fun xSlotCenter(slotIdx: Int): Float = padL + (slotIdx + 0.5f) * slotW
+
+                    val daySpans = ArrayList<DaySpan>()
+                    var firstValidPt: IntradayPoint? = null
+                    var validCount = 0
+                    var minP = Double.POSITIVE_INFINITY
+                    var maxP = Double.NEGATIVE_INFINITY
+                    var maxVolShares = 0.0
+
+                    for (slotIdx in 0 until visCount) {
+                        val d = masterKeys[slotIdx].take(10)
+                        if (daySpans.isEmpty() || daySpans.last().date != d) {
+                            daySpans.add(DaySpan(d, slotIdx, slotIdx))
+                        } else {
+                            val last = daySpans.last()
+                            daySpans[daySpans.lastIndex] = last.copy(end = slotIdx)
+                        }
+                        val pt = masterIntraSlots[slotIdx]
+                        if (pt != null) {
+                            if (firstValidPt == null) firstValidPt = pt
+                            validCount++
+                            if (pt.price < minP) minP = pt.price
+                            if (pt.price > maxP) maxP = pt.price
+                            pt.avgPrice?.let { avg ->
+                                if (avg < minP) minP = avg
+                                if (avg > maxP) maxP = avg
+                            }
+                            val sh = pt.volume * 100.0
+                            if (sh > maxVolShares) maxVolShares = sh
+                        }
+                    }
+
+                    // Always draw aligned master day dividers & X-axis ticks so stacked charts match vertically
+                    axisPaint.color = android.graphics.Color.parseColor("#8E8E93")
+                    axisPaint.textAlign = Paint.Align.CENTER
+                    if (daySpans.size > 1) {
+                        val maxLbls = max(4, (plotW / (68f * density)).toInt())
+                        val lblStep = max(1, ceil(daySpans.size.toDouble() / maxLbls).toInt())
+                        val dayDash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+                        daySpans.forEachIndexed { dIdx, sp ->
+                            if (dIdx > 0) {
+                                val xDiv = xSlotCenter(sp.start) - slotW * 0.5f
+                                drawLine(
+                                    color = if (daySpans.size > 10) Color(0x14FFFFFF) else Color(0x24FFFFFF),
+                                    start = Offset(xDiv, priceTop),
+                                    end = Offset(xDiv, volBot),
+                                    strokeWidth = 1f,
+                                    pathEffect = dayDash,
+                                )
+                            }
+                            if (dIdx % lblStep == 0 || dIdx == daySpans.lastIndex) {
+                                val midX = (xSlotCenter(sp.start) + xSlotCenter(sp.end)) * 0.5f
+                                native.drawText(sp.date.takeLast(5), midX, volBot + 13f * density, axisPaint)
+                            }
+                        }
+                    } else {
+                        val maxTicks = max(4, (plotW / (110f * density)).toInt())
+                        val tickStep = max(1, (visCount - 1) / maxTicks)
+                        var off = 0
+                        while (off < visCount) {
+                            val x = xSlotCenter(off)
+                            drawLine(Color(0x09FFFFFF), Offset(x, priceTop), Offset(x, volBot), 1f)
+                            val lbl = masterKeys[off].substringAfter(' ', masterKeys[off].takeLast(5))
+                            native.drawText(lbl, x, volBot + 13f * density, axisPaint)
+                            off += tickStep
+                        }
+                    }
+                    drawLine(color = Color(0x1AFFFFFF), start = Offset(padL, priceBot), end = Offset(w - padR, priceBot), strokeWidth = 1f)
+                    drawLine(color = Color(0x1FFFFFFF), start = Offset(padL, volBot), end = Offset(w - padR, volBot), strokeWidth = 1f)
+
+                    if (validCount == 0 || firstValidPt == null) {
+                        axisPaint.color = android.graphics.Color.parseColor("#6E6E73")
+                        axisPaint.textAlign = Paint.Align.CENTER
+                        native.drawText("该时间段暂无分时数据", padL + plotW * 0.5f, priceTop + priceH * 0.5f, axisPaint)
+                        return@Canvas
+                    }
+
+                    val refPrevClose = (firstValidPt.prevClose ?: panel.intradayPreClose ?: panel.quote?.preClose ?: firstValidPt.price)
+                        .takeIf { it > 0.0 } ?: 1.0
+                    minP = min(minP, refPrevClose)
+                    maxP = max(maxP, refPrevClose)
+
+                    val finalMinP: Double
+                    val finalMaxP: Double
+                    if (daySpans.size <= 1) {
+                        val halfSpan = maxOf(abs(maxP - refPrevClose), abs(refPrevClose - minP), refPrevClose * 0.008) * 1.12
+                        finalMinP = max(0.0, refPrevClose - halfSpan)
+                        finalMaxP = refPrevClose + halfSpan
+                    } else {
+                        val rawSpan = (maxP - minP).takeIf { it > 0.0001 } ?: max(refPrevClose * 0.02, 0.2)
+                        finalMinP = max(0.0, minP - rawSpan * 0.08)
+                        finalMaxP = maxP + rawSpan * 0.08
+                    }
+                    val pSpan = (finalMaxP - finalMinP).coerceAtLeast(0.001)
+                    val vStep = niceStep(max(maxVolShares, 100.0), 2)
+                    val finalMaxV = max(vStep, ceil(maxVolShares / vStep) * vStep)
+
+                    fun yPriceOf(p: Double): Float = priceTop + (((finalMaxP - p) / pSpan).toFloat() * priceH)
+                    fun yVolOf(sh: Double): Float = volBot - ((sh / finalMaxV).toFloat() * volH)
+
+                    val yTicks = 4
+                    for (t in 0..yTicks) {
+                        val p = finalMinP + (pSpan * t) / yTicks
+                        val y = yPriceOf(p)
+                        drawLine(AppColors.gridLine, Offset(padL, y), Offset(w - padR, y), 1f)
+                        val pct = ((p - refPrevClose) / refPrevClose) * 100.0
+                        axisPaint.color = when {
+                            abs(pct) < 0.01 -> android.graphics.Color.parseColor("#8E8E93")
+                            pct > 0 -> android.graphics.Color.parseColor("#E25352")
+                            else -> android.graphics.Color.parseColor("#2EB86B")
+                        }
+                        axisPaint.textAlign = Paint.Align.RIGHT
+                        native.drawText(String.format(Locale.US, "%.2f", p), padL - 6f * density, y + 3.5f * density, axisPaint)
+                        axisPaint.textAlign = Paint.Align.LEFT
+                        native.drawText(String.format(Locale.US, "%+.2f%%", pct), w - padR + 5f * density, y + 3.5f * density, axisPaint)
+                    }
+
+                    if (refPrevClose in finalMinP..finalMaxP) {
+                        val yRef = yPriceOf(refPrevClose)
+                        drawLine(
+                            color = Color(0x47FFFFFF),
+                            start = Offset(padL, yRef),
+                            end = Offset(w - padR, yRef),
+                            strokeWidth = 1.1f,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f)),
+                        )
+                    }
+
+                    axisPaint.color = android.graphics.Color.parseColor("#8E8E93")
+                    axisPaint.textAlign = Paint.Align.RIGHT
+                    native.drawText(fmtVolAxisTick(finalMaxV), padL - 6f * density, volTop + 7f * density, axisPaint)
+
+                    // Volume bars only on slots where this stock has real data
+                    val barW = (slotW * 0.72f).coerceIn(1f, 6f * density)
+                    var prevValidPrice: Double? = null
+                    for (slotIdx in 0 until visCount) {
+                        val pt = masterIntraSlots[slotIdx] ?: continue
+                        val prevP = prevValidPrice ?: (pt.prevClose ?: pt.price)
+                        val isUp = pt.price >= prevP
+                        prevValidPrice = pt.price
+                        val sh = pt.volume * 100.0
+                        val yV = yVolOf(sh).coerceIn(volTop, volBot)
+                        drawRect(
+                            color = (if (isUp) AppColors.bullRed else AppColors.bearGreen).copy(alpha = 0.62f),
+                            topLeft = Offset(xSlotCenter(slotIdx) - barW * 0.5f, yV),
+                            size = Size(barW, (volBot - yV).coerceAtLeast(1f)),
+                        )
+                    }
+
+                    // Segmented price curve + area fill + VWAP (breaks cleanly across blank/untraded gaps!)
+                    clipRect(left = padL, top = priceTop, right = padL + plotW, bottom = priceBot) {
+                        val pricePath = Path()
+                        val vwapPath = Path()
+                        var segStartSlot = -1
+                        var segLastSlot = -1
+                        var prevVwapDate: String? = null
+                        var hasVwap = false
+                        var areaPath = Path()
+
+                        fun flushArea() {
+                            if (segStartSlot >= 0 && segLastSlot > segStartSlot) {
+                                areaPath.lineTo(xSlotCenter(segLastSlot), priceBot)
+                                areaPath.close()
+                                drawPath(
+                                    path = areaPath,
+                                    brush = Brush.verticalGradient(
+                                        colors = listOf(AppColors.intradayBlue.copy(alpha = 0.24f), Color.Transparent),
+                                        startY = priceTop,
+                                        endY = priceBot,
+                                    ),
+                                )
+                            }
+                            areaPath = Path()
+                            segStartSlot = -1
+                            segLastSlot = -1
+                        }
+
+                        var gapRun = 0
+                        var prevSegDate: String? = null
+                        for (slotIdx in 0 until visCount) {
+                            val pt = masterIntraSlots[slotIdx]
+                            val slotDate = masterKeys[slotIdx].take(10)
+                            if (pt == null) {
+                                gapRun++
+                                // Tolerate a single isolated missing tick on the same trading date,
+                                // while cleanly breaking across multi-slot closures (e.g. A-share 11:30-12:00 / 15:00-16:00 vs HK)
+                                if (gapRun >= 2 || (prevSegDate != null && slotDate != prevSegDate)) {
+                                    flushArea()
+                                    prevVwapDate = null
+                                }
+                                continue
+                            }
+                            gapRun = 0
+                            if (prevSegDate != null && pt.date != prevSegDate) {
+                                // Start fresh VWAP on new day while keeping price line continuous across trading days
+                                prevVwapDate = null
+                            }
+                            prevSegDate = pt.date
+                            val x = xSlotCenter(slotIdx)
+                            val y = yPriceOf(pt.price)
+                            if (segStartSlot < 0) {
+                                segStartSlot = slotIdx
+                                areaPath.moveTo(x, priceBot)
+                                areaPath.lineTo(x, y)
+                                pricePath.moveTo(x, y)
+                            } else {
+                                areaPath.lineTo(x, y)
+                                pricePath.lineTo(x, y)
+                            }
+                            segLastSlot = slotIdx
+
+                            val avg = pt.avgPrice
+                            if (avg == null) {
+                                prevVwapDate = null
+                            } else {
+                                val ay = yPriceOf(avg)
+                                if (pt.date != prevVwapDate) {
+                                    vwapPath.moveTo(x, ay)
+                                    prevVwapDate = pt.date
+                                } else {
+                                    vwapPath.lineTo(x, ay)
+                                }
+                                hasVwap = true
+                            }
+                        }
+                        flushArea()
+                        drawPath(path = pricePath, color = AppColors.intradayBlue, style = Stroke(width = 1.7f * density))
+                        if (hasVwap) {
+                            drawPath(path = vwapPath, color = AppColors.vwapAmber, style = Stroke(width = 1.3f * density))
+                        }
+                    }
+
+                    // Hover crosshair aligned to master slot
+                    val hSlot = hoverIdx
+                    if (hSlot != null && hSlot in 0 until visCount) {
+                        val hx = xSlotCenter(hSlot)
+                        val pt = masterIntraSlots[hSlot]
+                        val chDash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+                        drawLine(Color(0x57FFFFFF), Offset(hx, priceTop), Offset(hx, volBot), strokeWidth = 1f * density, pathEffect = chDash)
+                        if (pt != null) {
+                            val hyPrice = yPriceOf(pt.price)
+                            val hy = hoverY?.takeIf { it in priceTop..priceBot } ?: hyPrice
+                            drawLine(Color(0x57FFFFFF), Offset(padL, hy), Offset(w - padR, hy), strokeWidth = 1f * density, pathEffect = chDash)
+                            drawCircle(color = Color.White, radius = 4.5f * density, center = Offset(hx, hyPrice))
+                            drawCircle(color = AppColors.intradayBlue, radius = 3.2f * density, center = Offset(hx, hyPrice))
+                            val hoverPrice = finalMaxP - ((hy - priceTop) / priceH) * pSpan
+                            val yRect = RectF(2f, hy - 9f * density, padL - 3f * density, hy + 9f * density)
+                            native.drawRoundRect(yRect, 4f * density, 4f * density, badgeBgPaint)
+                            badgeTextPaint.textAlign = Paint.Align.RIGHT
+                            native.drawText(String.format(Locale.US, "%.2f", hoverPrice), padL - 6f * density, hy + 3.5f * density, badgeTextPaint)
+                        }
+                        val k = masterKeys[hSlot]
+                        val xLbl = if (daySpans.size > 1) k.takeLast(11) else k.substringAfter(' ', k)
+                        val tw = badgeTextPaint.measureText(xLbl) + 12f * density
+                        val bx = (hx - tw * 0.5f).coerceIn(padL, (w - padR - tw).coerceAtLeast(padL))
+                        val xRect = RectF(bx, volBot + 2f * density, bx + tw, volBot + 19f * density)
+                        native.drawRoundRect(xRect, 4f * density, 4f * density, badgeBgPaint)
+                        badgeTextPaint.textAlign = Paint.Align.CENTER
+                        native.drawText(xLbl, bx + tw * 0.5f, volBot + 13.5f * density, badgeTextPaint)
+                    }
+                    return@Canvas
+                }
+
                 val series = activeIntraView.series
                 val s = activeIntraView.s
                 val e = activeIntraView.e
@@ -971,6 +1362,194 @@ fun InteractiveWebStockChartStage(
             // K-Line (`day` / `week` / `month`) Mode
             // =====================================================================
             val bars = panel.bars
+            if (useMasterTimeline) {
+                val visCount = masterKeys.size
+                if (visCount < 2) return@Canvas
+                val slotW = plotW / visCount.coerceAtLeast(1)
+                fun xSlotCenter(slotIdx: Int): Float = padL + (slotIdx + 0.5f) * slotW
+
+                // Always draw aligned master X-axis date ticks & separators
+                val maxTicks = max(3, (plotW / (96f * density)).toInt())
+                val tickInterval = max(1, ceil(visCount.toDouble() / maxTicks).toInt())
+                axisPaint.color = android.graphics.Color.parseColor("#8E8E93")
+                axisPaint.textAlign = Paint.Align.CENTER
+                var off = tickInterval / 2
+                while (off < visCount) {
+                    val x = xSlotCenter(off)
+                    drawLine(Color(0x09FFFFFF), Offset(x, priceTop), Offset(x, volBot), 1f)
+                    native.drawText(masterKeys[off], x, volBot + 13f * density, axisPaint)
+                    off += tickInterval
+                }
+                drawLine(Color(0x1AFFFFFF), Offset(padL, priceBot), Offset(w - padR, priceBot), 1f)
+                drawLine(Color(0x1FFFFFFF), Offset(padL, volBot), Offset(w - padR, volBot), 1f)
+
+                var minP = Double.POSITIVE_INFINITY
+                var maxP = Double.NEGATIVE_INFINITY
+                var maxVolShares = 0.0
+                var visibleBarCount = 0
+
+                for (slotIdx in 0 until visCount) {
+                    val bIdx = masterBarSlots[slotIdx]
+                    if (bIdx < 0 || bIdx !in bars.indices) continue
+                    visibleBarCount++
+                    val b = bars[bIdx]
+                    if (b.low < minP) minP = b.low
+                    if (b.high > maxP) maxP = b.high
+                    val sh = b.volume * 100.0
+                    if (sh > maxVolShares) maxVolShares = sh
+                    if (maVisible["ma5"] != false) ma5Series.getOrNull(bIdx)?.let { minP = min(minP, it); maxP = max(maxP, it) }
+                    if (maVisible["ma10"] != false) ma10Series.getOrNull(bIdx)?.let { minP = min(minP, it); maxP = max(maxP, it) }
+                    if (maVisible["ma20"] != false) ma20Series.getOrNull(bIdx)?.let { minP = min(minP, it); maxP = max(maxP, it) }
+                    if (maVisible["ma60"] != false) ma60Series.getOrNull(bIdx)?.let { minP = min(minP, it); maxP = max(maxP, it) }
+                }
+
+                if (visibleBarCount == 0 || !minP.isFinite() || !maxP.isFinite()) {
+                    axisPaint.color = android.graphics.Color.parseColor("#6E6E73")
+                    axisPaint.textAlign = Paint.Align.CENTER
+                    native.drawText("该时间段暂无成交数据", padL + plotW * 0.5f, priceTop + priceH * 0.5f, axisPaint)
+                    val hSlot = hoverIdx
+                    if (hSlot != null && hSlot in 0 until visCount) {
+                        val hx = xSlotCenter(hSlot)
+                        val chDash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+                        drawLine(Color(0x57FFFFFF), Offset(hx, priceTop), Offset(hx, volBot), strokeWidth = 1f * density, pathEffect = chDash)
+                        val dStr = masterKeys[hSlot]
+                        val tw = badgeTextPaint.measureText(dStr) + 12f * density
+                        val bx = (hx - tw * 0.5f).coerceIn(padL, (w - padR - tw).coerceAtLeast(padL))
+                        val xRect = RectF(bx, volBot + 2f * density, bx + tw, volBot + 19f * density)
+                        native.drawRoundRect(xRect, 4f * density, 4f * density, badgeBgPaint)
+                        badgeTextPaint.textAlign = Paint.Align.CENTER
+                        native.drawText(dStr, bx + tw * 0.5f, volBot + 13.5f * density, badgeTextPaint)
+                    }
+                    return@Canvas
+                }
+
+                val sup = panel.corridor?.supportPrice
+                val res = panel.corridor?.resistancePrice
+                if (sup != null && sup > 0 && sup in (minP * 0.85)..(maxP * 1.15)) minP = min(minP, sup)
+                if (res != null && res > 0 && res in (minP * 0.85)..(maxP * 1.15)) maxP = max(maxP, res)
+
+                val rawSpan = (maxP - minP).takeIf { it > 0.0001 } ?: max(maxP * 0.05, 0.5)
+                minP = max(0.0, minP - rawSpan * 0.06)
+                maxP += rawSpan * 0.06
+
+                val pStep = niceStep(maxP - minP, 4)
+                val finalMinP = max(0.0, floor(minP / pStep) * pStep)
+                val gridMaxP = ceil(maxP / pStep) * pStep
+                val finalMaxP = if (gridMaxP > finalMinP) gridMaxP else finalMinP + 1.0
+                val pSpan = (finalMaxP - finalMinP).coerceAtLeast(0.001)
+
+                val vStep = niceStep(max(maxVolShares, 100.0), 2)
+                val finalMaxV = max(vStep, ceil(maxVolShares / vStep) * vStep)
+
+                fun yPriceOf(p: Double): Float = priceTop + (((finalMaxP - p) / pSpan).toFloat() * priceH)
+                fun yVolOf(sh: Double): Float = volBot - ((sh / finalMaxV).toFloat() * volH)
+
+                // Horizontal Price Grid + Left Price Labels
+                axisPaint.color = android.graphics.Color.parseColor("#8E8E93")
+                axisPaint.textAlign = Paint.Align.RIGHT
+                var pTick = finalMinP
+                while (pTick <= finalMaxP + pStep * 0.001) {
+                    val y = yPriceOf(pTick)
+                    if (y in (priceTop - 2f)..(priceBot + 2f)) {
+                        drawLine(AppColors.gridLine, Offset(padL, y), Offset(w - padR, y), 1f)
+                        val lbl = if (pTick >= 100.0) String.format(Locale.US, "%.1f", pTick) else String.format(Locale.US, "%.2f", pTick)
+                        native.drawText(lbl, padL - 6f * density, y + 3.5f * density, axisPaint)
+                    }
+                    pTick += pStep
+                }
+                native.drawText(fmtVolAxisTick(finalMaxV), padL - 6f * density, volTop + 7f * density, axisPaint)
+
+                // Judge R2 Support & Resistance Dashed Lines
+                val srDash = PathEffect.dashPathEffect(floatArrayOf(8f, 8f))
+                if (sup != null && sup in finalMinP..finalMaxP) {
+                    val sy = yPriceOf(sup)
+                    drawLine(AppColors.bearGreen.copy(alpha = 0.78f), Offset(padL, sy), Offset(w - padR, sy), strokeWidth = 1.2f * density, pathEffect = srDash)
+                }
+                if (res != null && res in finalMinP..finalMaxP) {
+                    val ry = yPriceOf(res)
+                    drawLine(AppColors.bullRed.copy(alpha = 0.78f), Offset(padL, ry), Offset(w - padR, ry), strokeWidth = 1.2f * density, pathEffect = srDash)
+                }
+
+                // Candlesticks + Volume Bars ONLY on matching master slots; blank slots remain empty!
+                val candleW = (slotW * 0.68f).coerceIn(1.5f, 11f * density)
+                for (slotIdx in 0 until visCount) {
+                    val bIdx = masterBarSlots[slotIdx]
+                    if (bIdx < 0 || bIdx !in bars.indices) continue
+                    val b = bars[bIdx]
+                    val cx = xSlotCenter(slotIdx)
+                    val isUp = b.close >= b.open
+                    val col = if (isUp) AppColors.bullRed else AppColors.bearGreen
+
+                    drawLine(col, Offset(cx, yPriceOf(b.high)), Offset(cx, yPriceOf(b.low)), 1.1f * density)
+                    val yOpen = yPriceOf(b.open)
+                    val yClose = yPriceOf(b.close)
+                    val bodyTop = min(yOpen, yClose)
+                    val bodyH = abs(yClose - yOpen).coerceAtLeast(1.3f)
+                    drawRect(col, Offset(cx - candleW * 0.5f, bodyTop), Size(candleW, bodyH))
+
+                    val sh = b.volume * 100.0
+                    val yV = yVolOf(sh).coerceIn(volTop, volBot)
+                    drawRect(col.copy(alpha = 0.65f), Offset(cx - candleW * 0.5f, yV), Size(candleW, (volBot - yV).coerceAtLeast(1f)))
+                }
+
+                // Moving Averages aligned strictly to existing bar slots
+                clipRect(left = padL, top = priceTop, right = padL + plotW, bottom = priceBot) {
+                    fun drawMasterMa(series: Array<Double?>, color: Color) {
+                        val path = Path()
+                        var started = false
+                        for (slotIdx in 0 until visCount) {
+                            val bIdx = masterBarSlots[slotIdx]
+                            if (bIdx < 0 || bIdx !in series.indices) continue
+                            val v = series[bIdx]
+                            if (v == null) {
+                                started = false
+                                continue
+                            }
+                            val x = xSlotCenter(slotIdx)
+                            val y = yPriceOf(v)
+                            if (!started) {
+                                path.moveTo(x, y)
+                                started = true
+                            } else {
+                                path.lineTo(x, y)
+                            }
+                        }
+                        if (started) {
+                            drawPath(path, color = color, style = Stroke(width = 1.45f * density))
+                        }
+                    }
+                    if (maVisible["ma5"] != false) drawMasterMa(ma5Series, AppColors.ma5Silver)
+                    if (maVisible["ma10"] != false) drawMasterMa(ma10Series, AppColors.ma10Gold)
+                    if (maVisible["ma20"] != false) drawMasterMa(ma20Series, AppColors.ma20Purple)
+                    if (maVisible["ma60"] != false) drawMasterMa(ma60Series, AppColors.ma60Blue)
+                }
+
+                // Hover Crosshair
+                val hSlot = hoverIdx
+                if (hSlot != null && hSlot in 0 until visCount) {
+                    val hx = xSlotCenter(hSlot)
+                    val chDash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+                    drawLine(Color(0x57FFFFFF), Offset(hx, priceTop), Offset(hx, volBot), strokeWidth = 1f * density, pathEffect = chDash)
+                    val hy = hoverY
+                    if (hy != null && hy in priceTop..priceBot) {
+                        drawLine(Color(0x57FFFFFF), Offset(padL, hy), Offset(w - padR, hy), strokeWidth = 1f * density, pathEffect = chDash)
+                        val hoverPrice = finalMaxP - ((hy - priceTop) / priceH) * pSpan
+                        val yRect = RectF(2f, hy - 9f * density, padL - 3f * density, hy + 9f * density)
+                        native.drawRoundRect(yRect, 4f * density, 4f * density, badgeBgPaint)
+                        badgeTextPaint.textAlign = Paint.Align.RIGHT
+                        native.drawText(String.format(Locale.US, "%.2f", hoverPrice), padL - 6f * density, hy + 3.5f * density, badgeTextPaint)
+                    }
+                    val dStr = masterKeys[hSlot]
+                    val tw = badgeTextPaint.measureText(dStr) + 12f * density
+                    val bx = (hx - tw * 0.5f).coerceIn(padL, (w - padR - tw).coerceAtLeast(padL))
+                    val xRect = RectF(bx, volBot + 2f * density, bx + tw, volBot + 19f * density)
+                    native.drawRoundRect(xRect, 4f * density, 4f * density, badgeBgPaint)
+                    badgeTextPaint.textAlign = Paint.Align.CENTER
+                    native.drawText(dStr, bx + tw * 0.5f, volBot + 13.5f * density, badgeTextPaint)
+                }
+                return@Canvas
+            }
+
             if (bars.size < 2) return@Canvas
             val s = startIdx.coerceIn(0, bars.lastIndex)
             val e = endIdx.coerceIn(s, bars.lastIndex)
@@ -1195,6 +1774,7 @@ fun StockTimelineRangeSlider(
     isIntraday: Boolean,
     intradayPointDates: List<String> = emptyList(),
     min1mDate: String? = null,
+    showDateLabels: Boolean = false,
     padLDp: androidx.compose.ui.unit.Dp = 54.dp,
     padRDp: androidx.compose.ui.unit.Dp = 16.dp,
     onRangeChange: (Int, Int) -> Unit,
@@ -1384,7 +1964,7 @@ fun StockTimelineRangeSlider(
                         strokeWidth = 1f,
                     )
                 }
-                if (k % lblStep == 0 || k == spans.lastIndex) {
+                if (showDateLabels && (k % lblStep == 0 || k == spans.lastIndex)) {
                     val midX = (xAt(sp.start) + xAt(sp.end)) * 0.5f
                     native.drawText(sp.date.takeLast(5), midX, trackY + trackH * 0.5f + 3.5f * density, sliderDatePaint)
                 }
@@ -1537,7 +2117,7 @@ private fun ClickableMaToggle(
     Row(
         modifier = Modifier
             .clip(shape)
-            .spatialHoverEffect()
+            .subtleSpatialHover()
             .clickable(onClick = onClick)
             .padding(horizontal = 4.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1606,7 +2186,7 @@ private fun QuickSpanChip(
             .clip(shape)
             .background(if (active) AppColors.bgCardActive else Color(0x0FFFFFFF))
             .border(1.dp, if (active) AppColors.borderStrong else AppColors.borderSubtle, shape)
-            .spatialHoverEffect()
+            .subtleSpatialHover()
             .clickable(onClick = onClick)
             .padding(horizontal = 7.dp, vertical = 2.dp),
     ) {

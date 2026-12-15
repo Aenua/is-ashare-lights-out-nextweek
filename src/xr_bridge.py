@@ -772,7 +772,7 @@ def _build_near_stage_cards(db: Database, symbol: str, prediction_id: int | None
     curr_price = quote.get("price") if quote else None
     t1_pos = compute_t1_position_snapshot(db, code, curr_price)
 
-    preds = list_predictions(db, symbol=code, limit=20)
+    preds = list_predictions(db, symbol=code, limit=40)
     active_run = get_debate_run(db, int(active_run_row["id"])) if active_run_row else None
     recent_runs = list_debate_runs(db, symbol=code, limit=6)
     failed_runs = [
@@ -790,6 +790,7 @@ def _build_near_stage_cards(db: Database, symbol: str, prediction_id: int | None
             "active_run": active_run,
             "failed_runs": failed_runs,
             "versions": [],
+            "week_groups": [],
             "selected_prediction_id": None,
             "position": t1_pos,
             "active_memories": mem_rows,
@@ -990,6 +991,27 @@ def _build_near_stage_cards(db: Database, symbol: str, prediction_id: int | None
         for p in preds
     ]
 
+    # Group predictions by natural week (`week_label`) while keeping `versions` untouched for backwards compatibility
+    week_order: list[str] = []
+    week_map: dict[str, list[dict[str, Any]]] = {}
+    for vm in versions_meta:
+        wk = str(vm.get("week_label") or "未分组周")
+        if wk not in week_map:
+            week_order.append(wk)
+            week_map[wk] = []
+        week_map[wk].append(vm)
+    week_groups = [
+        {
+            "week_label": wk,
+            "versions": sorted(
+                week_map[wk],
+                key=lambda item: (int(item.get("version") or 1), int(item.get("id") or 0)),
+                reverse=True,
+            ),
+        }
+        for wk in week_order
+    ]
+
     return {
         "symbol": code,
         "stock_name": stock_name,
@@ -1002,6 +1024,7 @@ def _build_near_stage_cards(db: Database, symbol: str, prediction_id: int | None
         "version": int(detail.get("version") or 1),
         "lights_rating": rating,
         "versions": versions_meta,
+        "week_groups": week_groups,
         "position": t1_pos,
         "active_memories": mem_rows,
         "cards": cards,
@@ -1716,24 +1739,30 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
         async def _fetch_top_benchmarks() -> list[dict[str, Any]]:
             if not _RUNTIME.enable_live_quotes:
                 return []
+            # 1:1 parity with desktop `/api/market/indices` (CN + US + HK)
             idx_defs = [
-                ("sh000001", "000001", "上证"),
-                ("sz399001", "399001", "深证"),
-                ("sz399006", "399006", "创业板"),
-                ("sh000688", "000688", "科创50"),
+                ("sh000001", "000001", "上证", "CN"),
+                ("sh000300", "000300", "沪深300", "CN"),
+                ("sz399001", "399001", "深成指", "CN"),
+                ("sz399006", "399006", "创业板", "CN"),
+                ("usDJI", "DJI", "道指", "US"),
+                ("usIXIC", "IXIC", "纳指", "US"),
+                ("hkHSI", "HSI", "恒生", "HK"),
+                ("hkHSTECH", "HSTECH", "恒生科技", "HK"),
             ]
             try:
                 q_map = await asyncio.to_thread(fetch_tencent_quotes, [x[0] for x in idx_defs], 5.0)
             except Exception:
                 return []
             out: list[dict[str, Any]] = []
-            for tx_c, bare_c, short_nm in idx_defs:
+            for tx_c, bare_c, short_nm, region in idx_defs:
                 q = q_map.get(tx_c) or q_map.get(bare_c)
                 if q:
                     out.append(
                         {
                             "code": tx_c,
                             "name": short_nm,
+                            "region": region,
                             "price": q.get("price"),
                             "change": q.get("change"),
                             "change_pct": q.get("change_pct"),

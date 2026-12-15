@@ -1,6 +1,21 @@
 package com.aenua.lightsout.xr.ui.windows
 
 import androidx.activity.ComponentActivity
+import android.util.Log
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,8 +29,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -39,14 +61,18 @@ import com.aenua.lightsout.xr.theme.AppColors
 import com.aenua.lightsout.xr.ui.charts.InteractiveWebStockChartStage
 import com.aenua.lightsout.xr.ui.charts.StockTimelineRangeSlider
 import com.aenua.lightsout.xr.ui.components.*
+import com.aenua.lightsout.xr.ui.stage.SpatialDebateCarouselScreen
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.design.TextField
 import com.pico.spatial.ui.foundation.geometry.DpOffset3D
 import com.pico.spatial.ui.foundation.geometry.NormalizedPoint3D
-import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
+import com.pico.spatial.ui.foundation.geometry.Rotation3D
+import com.pico.spatial.ui.foundation.geometry.RotationAxis3D
 import com.pico.spatial.ui.foundation.window.Augment
 import com.pico.spatial.ui.foundation.window.AugmentContentAlignment
+import com.pico.spatial.ui.platform.LengthUnit
+import com.pico.spatial.ui.platform.LocalPhysicalLengthConverter
 import com.pico.spatial.ui.platform.containers.LocalSpatialNavigator
 import com.pico.spatial.ui.platform.resize.SpatialContainerUtils
 import kotlinx.coroutines.delay
@@ -57,11 +83,18 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-private val SINGLE_STOCK_WINDOW_HEIGHT = 820.dp
+private val TOP_TAB_BAR_SLOT_HEIGHT = 74.dp // 58.dp floating tab bar + 16.dp transparent passthrough gap
+// Symmetric bottom transparent balance spacer so CenterMarketWindow's dark shell aligns 0.0dp with Left & Right 820.dp windows!
+private val WINDOW_VERTICAL_BALANCE_SLOTS = TOP_TAB_BAR_SLOT_HEIGHT * 2
+private val SINGLE_STOCK_SHELL_HEIGHT = 820.dp
+private val SINGLE_STOCK_WINDOW_HEIGHT = SINGLE_STOCK_SHELL_HEIGHT + WINDOW_VERTICAL_BALANCE_SLOTS
 private val PICO_PLANAR_MAX_WINDOW_HEIGHT = 1800.dp
 private val MULTI_STOCK_FIXED_CARD_HEIGHT = 312.dp
 private val MULTI_STOCK_CARD_GAP = 12.dp
-private val MULTI_STOCK_CHROME_OVERHEAD = 192.dp
+// Exact tight multi-stock chrome without dead gap (TopBar ~72 + Hairline 1 + Padding 32 + Toolbar 38 + Gaps 16 + Slider 44 = 203dp)
+private val MULTI_STOCK_CHROME_NO_BANNER = 204.dp
+private val MULTI_STOCK_BANNER_EXTRA = 34.dp
+private val AppleSmoothWindowEasing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
 
 private fun fmt2(v: Double?, signed: Boolean = false, suffix: String = ""): String {
     if (v == null) return "--"
@@ -119,29 +152,106 @@ fun CenterMarketScreen() {
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
 
-    // Dynamic window height growth when stacking multiple fixed-height stock charts top-to-bottom
-    // (clamped cleanly to PICO OS 6 Planar WindowContainer system max height = 1800 dp / 3600 px)
-    val selectedCount = state.selectedSymbols.size.coerceAtLeast(1)
-    val desiredWindowHeightDp = if (selectedCount <= 1) {
-        SINGLE_STOCK_WINDOW_HEIGHT
+    // 90fps GPU-Driven Window Height Glide (Zero Repeated OS Surface Reallocation Stutter!):
+    // - CenterMarketWindow has `materialbackground = 0` (100% transparent OS container).
+    // - On EXPAND: resize the transparent OS container ONCE to target height, hold the visible dark
+    //   `AppleDarkWindowShell` centered at its previous height until the surface expands, then glide
+    //   the visible shell (and top TabBar Augment in lockstep) smoothly at full 90fps (`OutQuint`).
+    // - On SHRINK: glide the visible dark shell smoothly inward at 90fps FIRST, then shrink the
+    //   transparent OS container ONCE after the animation settles (0px visual jump!).
+    // Drive window height from LOADED `marketPanels.size` so window expansion & new stock reveal
+    // happen in EXACT simultaneous choreography (no awkward pre-stretch while async fetch is still running!).
+    val bannerTextActive = !(state.busyActionLabel ?: state.statusBanner).isNullOrBlank()
+    val currentMultiChromeOverhead = MULTI_STOCK_CHROME_NO_BANNER + if (bannerTextActive) MULTI_STOCK_BANNER_EXTRA else 0.dp
+    val renderedPanelCount = if (state.selectedSymbols.isEmpty()) 1 else state.marketPanels.size.coerceAtLeast(1)
+    val desiredShellHeightDp = if (renderedPanelCount <= 1) {
+        SINGLE_STOCK_SHELL_HEIGHT
     } else {
-        (MULTI_STOCK_CHROME_OVERHEAD +
-            MULTI_STOCK_FIXED_CARD_HEIGHT * selectedCount +
-            MULTI_STOCK_CARD_GAP * (selectedCount - 1)
-            ).coerceIn(SINGLE_STOCK_WINDOW_HEIGHT, PICO_PLANAR_MAX_WINDOW_HEIGHT)
+        (currentMultiChromeOverhead +
+            MULTI_STOCK_FIXED_CARD_HEIGHT * renderedPanelCount +
+            MULTI_STOCK_CARD_GAP * (renderedPanelCount - 1)
+            ).coerceIn(SINGLE_STOCK_SHELL_HEIGHT, PICO_PLANAR_MAX_WINDOW_HEIGHT - WINDOW_VERTICAL_BALANCE_SLOTS)
     }
-    var hadMultiExpanded by remember { mutableStateOf(false) }
-    LaunchedEffect(selectedCount, desiredWindowHeightDp) {
-        if (selectedCount > 1 || hadMultiExpanded) {
-            hadMultiExpanded = selectedCount > 1
-            val currentWidthDp = configuration.screenWidthDp.dp
-                .let { if (it >= 920.dp) it else 1280.dp }
-                .coerceIn(920.dp, 2700.dp)
-            val widthPx = with(density) { currentWidthDp.roundToPx() }
-            val heightPx = with(density) { desiredWindowHeightDp.roundToPx() }
-            runCatching {
-                SpatialContainerUtils.resizeCurrentWindowContainer(activity ?: localContext, widthPx, heightPx)
+    val desiredWindowHeightDp = (desiredShellHeightDp + WINDOW_VERTICAL_BALANCE_SLOTS)
+        .coerceIn(SINGLE_STOCK_WINDOW_HEIGHT, PICO_PLANAR_MAX_WINDOW_HEIGHT)
+    var hadMultiExpanded by remember { mutableStateOf(renderedPanelCount > 1) }
+    var isAnimatingShellHeight by remember { mutableStateOf(false) }
+    val shellHeightAnim = remember {
+        Animatable(
+            configuration.screenHeightDp
+                .takeIf { it >= 620 }
+                ?.toFloat()
+                ?: SINGLE_STOCK_WINDOW_HEIGHT.value
+        )
+    }
+    var observedContainerHeightDp by remember {
+        mutableFloatStateOf(
+            configuration.screenHeightDp
+                .takeIf { it >= 620 }
+                ?.toFloat()
+                ?: SINGLE_STOCK_WINDOW_HEIGHT.value
+        )
+    }
+    val latestObservedContainerHeightDp by rememberUpdatedState(observedContainerHeightDp)
+    val latestRenderedCount by rememberUpdatedState(renderedPanelCount)
+
+    LaunchedEffect(desiredWindowHeightDp) {
+        val countNow = latestRenderedCount
+        val shouldResize = countNow > 1 || hadMultiExpanded
+        if (!shouldResize) return@LaunchedEffect
+        hadMultiExpanded = countNow > 1
+
+        val currentWidthDp = configuration.screenWidthDp.dp
+            .let { if (it >= 920.dp) it else 1280.dp }
+            .coerceIn(920.dp, 2700.dp)
+        val widthPx = with(density) { currentWidthDp.roundToPx() }
+        val startH = if (isAnimatingShellHeight) shellHeightAnim.value else latestObservedContainerHeightDp
+        val endH = desiredWindowHeightDp.value
+        val endHeightPx = with(density) { desiredWindowHeightDp.roundToPx() }
+
+        if (abs(endH - startH) < 2f && abs(latestObservedContainerHeightDp - endH) < 2f) {
+            isAnimatingShellHeight = false
+            return@LaunchedEffect
+        }
+
+        try {
+            shellHeightAnim.snapTo(startH)
+            isAnimatingShellHeight = true
+
+            if (endH > startH) {
+                // 1. Expand transparent OS container ONCE so GPU renders at locked 90fps with zero realloc stutter
+                runCatching {
+                    SpatialContainerUtils.resizeCurrentWindowContainer(activity ?: localContext, widthPx, endHeightPx)
+                }
+                // Wait briefly for OS container surface to reflect the new larger height before gliding open
+                var waitedMs = 0
+                while (latestObservedContainerHeightDp < endH - 4f && waitedMs < 160) {
+                    delay(8L)
+                    waitedMs += 8
+                }
+                // 2. Silky 90fps OutQuint glide of visible dark window shell + top TabBar
+                shellHeightAnim.animateTo(
+                    targetValue = endH,
+                    animationSpec = tween(durationMillis = 420, easing = AppleSmoothWindowEasing),
+                )
+            } else {
+                // 1. Silky 90fps OutQuint glide inward while transparent OS container stays steady
+                shellHeightAnim.animateTo(
+                    targetValue = endH,
+                    animationSpec = tween(durationMillis = 360, easing = AppleSmoothWindowEasing),
+                )
+                // 2. Quietly shrink transparent OS container ONCE after glide settles (0px visual jump)
+                runCatching {
+                    SpatialContainerUtils.resizeCurrentWindowContainer(activity ?: localContext, widthPx, endHeightPx)
+                }
+                var waitedMs = 0
+                while (latestObservedContainerHeightDp > endH + 4f && waitedMs < 140) {
+                    delay(8L)
+                    waitedMs += 8
+                }
             }
+        } finally {
+            isAnimatingShellHeight = false
         }
     }
 
@@ -181,42 +291,150 @@ fun CenterMarketScreen() {
         }
     }
 
-    fun openRightNewsOnly() {
-        if (!state.multiWindowExpanded) {
-            navigator.openWindowContainer(CONTAINER_LEFT_WATCHLIST, tag = TAG_LEFT_WATCHLIST)
-            navigator.openWindowContainer(CONTAINER_RIGHT_NEWS, tag = TAG_RIGHT_NEWS)
-            WorkbenchStore.setMultiWindowExpanded(true)
-        }
-    }
+    val lengthConverter = LocalPhysicalLengthConverter.current
 
-    // Floating Charcoal-Dark Spatial Top Tab Bar (`Augment`) right above the top-center outer edge of CenterMarketWindow
-    Augment(
-        anchor = NormalizedPoint3D(0.5f, 0f, 0f),
-        alignment = AugmentContentAlignment.BottomCenter,
-        offset = DpOffset3D(0.dp, (-12).dp, 4.dp),
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center,
     ) {
-        SpatialDarkTopTabBar(
-            activeTab = state.activeTopTab,
-            isDebateRunning = state.activeDebateRun?.status == "RUNNING",
-            anchoredWidgetCount = state.spatialWidgets.size,
-            onSelectTab = { tab ->
-                when (tab) {
-                    SpatialTopTab.WATCHLIST -> WorkbenchStore.switchToWatchlistTab(navigator)
-                    SpatialTopTab.DEBATE -> WorkbenchStore.switchToDebateImmersiveTab(navigator)
-                    SpatialTopTab.WIDGETS -> WorkbenchStore.switchToSpatialWidgetsTab(navigator)
-                }
-            },
-        )
-    }
+        val actualContainerHeightDp = maxHeight
+        SideEffect {
+            if (actualContainerHeightDp.value >= 620f) {
+                observedContainerHeightDp = actualContainerHeightDp.value
+            }
+        }
+        val visibleShellHeightDp = if (isAnimatingShellHeight) {
+            shellHeightAnim.value.dp.coerceIn(768.dp, actualContainerHeightDp)
+        } else {
+            actualContainerHeightDp
+        }
 
-    AppleDarkWindowShell(backgroundColor = AppColors.bgCanvas) {
+        // Immovable Near-Field Foreground 3D Debate Cards (`Augment` on CenterMarketWindow):
+        // - Positioned comfortably in near-field hand reach (~40-50 cm from eyes, ~30-35 cm from chest),
+        //   moderately below eye level (`anchor.y = 0.65f`, ~14° downward gaze so always in front FOV),
+        //   and angled 18° upward toward the user's face.
+        // - ZERO system bottom control/close bar, ZERO white hover floor base, immovable in space.
+        // - Physically in front of all 3 cockpit windows so clicking rear windows NEVER occludes the cards!
+        if (state.activeTopTab == SpatialTopTab.DEBATE) {
+            val nearForwardDp = remember(lengthConverter) {
+                val raw = runCatching { lengthConverter.lengthToDp(1.12f, LengthUnit.Meters) }
+                    .getOrDefault(880.dp)
+                val dpPerMeter = runCatching { lengthConverter.lengthToDp(1.0f, LengthUnit.Meters).value }
+                    .getOrDefault(-1f)
+                val clamped = raw.coerceIn(560.dp, 1080.dp)
+                Log.i("LightsOutAugment", "Debate Augment z raw=${raw.value}dp clamped=${clamped.value}dp dpPerMeter=$dpPerMeter")
+                clamped
+            }
+            val focusStockName = state.nearStage?.takeIf { it.symbol == state.focusSymbol }?.stockName
+                ?: state.watchlist.firstOrNull { it.symbol == state.focusSymbol }?.name
+                ?: state.focusSymbol
+            Augment(
+                anchor = NormalizedPoint3D(0.5f, 0.65f, 0f),
+                alignment = AugmentContentAlignment.Center,
+                offset = DpOffset3D(x = 0.dp, y = 0.dp, z = nearForwardDp),
+                rotation3D = Rotation3D(degree = -18f, axis = RotationAxis3D.X),
+                cornerRadius = 16.dp,
+                enableMaterialBackground = false,
+            ) {
+                SpatialDebateCarouselScreen(
+                    focusSymbol = state.focusSymbol,
+                    focusStockName = focusStockName,
+                    nearStage = state.nearStage?.takeIf { it.symbol == state.focusSymbol },
+                    activeRun = state.activeDebateRun?.takeIf { it.symbol == state.focusSymbol },
+                    busyActionLabel = state.busyActionLabel,
+                    selectedReportPredId = if (state.expandedCardKey != null && state.nearPopupMode == "REPORT") {
+                        state.nearStage?.selectedPredictionId
+                    } else null,
+                    anchoredWidgetCount = state.spatialWidgets.size,
+                    lightsOutDimmingActive = state.lightsOutDimmingActive,
+                    onClearLightsOutDimming = { WorkbenchStore.clearLightsOutDimming() },
+                    onStartDebate = { customFocus ->
+                        WorkbenchStore.startWeeklyDebate(customFocus = customFocus)
+                    },
+                    onOpenPredictionReport = { predId ->
+                        WorkbenchStore.openNearReportPopup(predictionId = predId, sectionKey = "VERDICT")
+                        navigator.openWindowContainer(CONTAINER_DEBATE_REPORT, tag = TAG_DEBATE_REPORT)
+                    },
+                    onOpenLiveRunPopup = { runId ->
+                        WorkbenchStore.openNearLiveRunPopup(runId = runId)
+                        navigator.openWindowContainer(CONTAINER_DEBATE_REPORT, tag = TAG_DEBATE_REPORT)
+                    },
+                    onDismissFailedRun = { runId ->
+                        WorkbenchStore.dismissDebateRun(runId)
+                    },
+                    onTriggerMidweekCheck = { predId ->
+                        WorkbenchStore.selectPredictionVersion(predId)
+                        WorkbenchStore.runMidweekPatrol()
+                    },
+                    onTriggerWeekendReview = { predId ->
+                        WorkbenchStore.selectPredictionVersion(predId)
+                        WorkbenchStore.runWeekendReview()
+                    },
+                    onOpenWidgetPicker = {
+                        WorkbenchStore.setWidgetCatalogWindowOpen(true)
+                        navigator.openWindowContainer(CONTAINER_WIDGET_CATALOG, tag = TAG_WIDGET_CATALOG)
+                    },
+                    onCloseWorkbench = {
+                        WorkbenchStore.switchToWatchlistTab(navigator)
+                    },
+                )
+            }
+        }
+
+        // Unified GPU-gliding stack: Floating Charcoal-Dark Top Tab Bar + 16.dp transparent passthrough gap + Dark Window Shell.
+        // Rendered inside the exact same Compose frame & surface so the top TabBar NEVER flashes or desyncs during resize!
+        Column(
+            modifier = if (isAnimatingShellHeight) {
+                Modifier
+                    .fillMaxWidth()
+                    .height(visibleShellHeightDp)
+            } else {
+                Modifier.fillMaxSize()
+            },
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(TOP_TAB_BAR_SLOT_HEIGHT),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                SpatialDarkTopTabBar(
+                    activeTab = state.activeTopTab,
+                    isDebateRunning = state.activeDebateRun?.status == "RUNNING",
+                    onSelectTab = { tab ->
+                        when (tab) {
+                            SpatialTopTab.WATCHLIST -> WorkbenchStore.switchToWatchlistTab(navigator)
+                            SpatialTopTab.DEBATE -> WorkbenchStore.switchToDebateImmersiveTab(navigator)
+                        }
+                    },
+                    trailingContent = if (state.activeTopTab == SpatialTopTab.DEBATE && state.lightsOutDimmingActive) {
+                        {
+                            SleekPillButton(
+                                label = "🌑 恢复亮度",
+                                small = true,
+                                capsule = true,
+                                variant = PillVariant.AmberSoft,
+                                onClick = { WorkbenchStore.clearLightsOutDimming() },
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            ) {
+                AppleDarkWindowShell(backgroundColor = AppColors.bgCanvas) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // 1. Original `.window-topbar`: Expandable Indices Strip + Compute Pill + Quiet Controls
+            // 1. Concentric Top Bar: Expandable CN/US/HK Benchmark Capsule (left) + Settings Icon (right)
             OriginalWindowTopBar(
                 state = state,
                 onToggleIndices = { WorkbenchStore.toggleIndicesExpanded() },
-                onToggleMultiWindows = ::toggleMultiWindows,
-                onRefresh = { WorkbenchStore.refreshWatchlist(silent = false) },
                 onOpenSettings = { WorkbenchStore.setShowSettingsModal(true) },
             )
 
@@ -264,7 +482,7 @@ fun CenterMarketScreen() {
                 EditorialHairline()
             }
 
-            // 2. Main Detail / Multi-Stock Canvas
+            // 2. Main Detail / Multi-Stock Canvas (smooth transition between single-stock & multi-stock comparison)
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -272,38 +490,117 @@ fun CenterMarketScreen() {
                     .padding(horizontal = 30.dp, vertical = 16.dp),
             ) {
                 val panels = state.marketPanels
-                when {
-                    !state.initialized || (state.loadingMarket && panels.isEmpty()) -> {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text(
-                                text = "正在同步 45 源盘面数据...",
-                                style = PicoTheme.typography.bodyMedium,
-                                color = AppColors.textSecondary,
+                val modeKey = when {
+                    !state.initialized -> "loading"
+                    state.selectedSymbols.isEmpty() -> "empty"
+                    state.loadingMarket && panels.isEmpty() -> "loading"
+                    panels.isEmpty() -> "empty"
+                    panels.size == 1 -> "single"
+                    else -> "multi"
+                }
+                AnimatedContent(
+                    targetState = modeKey,
+                    transitionSpec = {
+                        fadeIn(tween(340, easing = FastOutSlowInEasing)) togetherWith
+                            fadeOut(tween(220, easing = FastOutSlowInEasing))
+                    },
+                    label = "centerMarketModeTransition",
+                ) { mode ->
+                    when (mode) {
+                        "loading" -> {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "正在同步 45 源盘面数据...",
+                                    style = PicoTheme.typography.bodyMedium,
+                                    color = AppColors.textSecondary,
+                                )
+                            }
+                        }
+                        "empty" -> {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(84.dp)
+                                            .clip(RoundedCornerShape(24.dp))
+                                            .background(Color(0x0DFFFFFF))
+                                            .border(1.dp, AppColors.borderSubtle, RoundedCornerShape(24.dp)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Canvas(modifier = Modifier.size(44.dp)) {
+                                            val sw = 2.4.dp.toPx()
+                                            val muted = Color(0x88A1A1A6)
+                                            val soft = Color(0x44A1A1A6)
+                                            // Minimalist empty-canvas chart emblem (3 bars + trend curve)
+                                            val barW = size.width * 0.14f
+                                            val baseY = size.height * 0.84f
+                                            drawRoundRect(
+                                                color = soft,
+                                                topLeft = Offset(size.width * 0.14f, size.height * 0.54f),
+                                                size = Size(barW, baseY - size.height * 0.54f),
+                                                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                                            )
+                                            drawRoundRect(
+                                                color = soft,
+                                                topLeft = Offset(size.width * 0.43f, size.height * 0.40f),
+                                                size = Size(barW, baseY - size.height * 0.40f),
+                                                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                                            )
+                                            drawRoundRect(
+                                                color = soft,
+                                                topLeft = Offset(size.width * 0.72f, size.height * 0.26f),
+                                                size = Size(barW, baseY - size.height * 0.26f),
+                                                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                                            )
+                                            val trend = Path().apply {
+                                                moveTo(size.width * 0.12f, size.height * 0.44f)
+                                                lineTo(size.width * 0.42f, size.height * 0.30f)
+                                                lineTo(size.width * 0.62f, size.height * 0.38f)
+                                                lineTo(size.width * 0.88f, size.height * 0.16f)
+                                            }
+                                            drawPath(
+                                                path = trend,
+                                                color = muted,
+                                                style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "未选择股票",
+                                        style = PicoTheme.typography.titleSmall.copy(
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        ),
+                                        color = AppColors.textSecondary,
+                                    )
+                                    Text(
+                                        text = "点击左侧自选列表或「＋」即可展示走势",
+                                        style = PicoTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                                        color = AppColors.textMuted,
+                                    )
+                                }
+                            }
+                        }
+                        "single" -> {
+                            val singlePanel = panels.firstOrNull()
+                            if (singlePanel != null) {
+                                OriginalSingleStockDetailCanvas(
+                                    panel = singlePanel,
+                                    state = state,
+                                    onRecordTrade = { WorkbenchStore.openTradeModal(singlePanel.symbol) },
+                                    onRemoveFromWatchlist = { WorkbenchStore.removeStockFromWatchlist(singlePanel.symbol) },
+                                )
+                            }
+                        }
+                        else -> {
+                            MultiStockWorkspaceView(
+                                panels = panels,
+                                state = state,
                             )
                         }
-                    }
-                    panels.isEmpty() -> {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            SleekPillButton(
-                                label = "+ 添加自选股票",
-                                variant = PillVariant.Primary,
-                                onClick = ::toggleMultiWindows,
-                            )
-                        }
-                    }
-                    panels.size == 1 -> {
-                        OriginalSingleStockDetailCanvas(
-                            panel = panels[0],
-                            state = state,
-                            onOpenNews = ::openRightNewsOnly,
-                            onRecordTrade = { WorkbenchStore.openTradeModal(panels[0].symbol) },
-                        )
-                    }
-                    else -> {
-                        MultiStockWorkspaceView(
-                            panels = panels,
-                            state = state,
-                        )
                     }
                 }
             }
@@ -328,52 +625,70 @@ fun CenterMarketScreen() {
                 onClose = { WorkbenchStore.openTradeModal(null) },
             )
         }
+                }
+            }
+
+            // Symmetric bottom transparent balance slot matching `TOP_TAB_BAR_SLOT_HEIGHT`
+            Spacer(modifier = Modifier.height(TOP_TAB_BAR_SLOT_HEIGHT))
+        }
     }
 }
 
 /**
- * Ported from `.window-topbar` (`index.html` lines 15-64):
- * Leftward expandable `上证` benchmark index vstack card + compute mode emblem + quiet right window controls.
+ * Top bar harmonized with PICO OS 6's `32.dp` window corner radius (concentric `20.dp` capsule geometry):
+ * - Left: Concentric rounded `上证` benchmark capsule that expands smoothly to show all desktop indices
+ *   (A股: 上证/沪深300/深成指/创业板 · 美股: 道指/纳指 · 港股: 恒生/恒生科技).
+ * - Right: Single quiet `⚙` Settings trigger (side-window toggle, refresh, and left compute pill removed).
  */
 @Composable
 private fun OriginalWindowTopBar(
     state: WorkbenchUiState,
     onToggleIndices: () -> Unit,
-    onToggleMultiWindows: () -> Unit,
-    onRefresh: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
-    val sh = state.benchmarks.firstOrNull()
+    val sh = state.benchmarks.firstOrNull { it.code == "sh000001" } ?: state.benchmarks.firstOrNull()
+    val otherBenchmarks = remember(state.benchmarks, sh) {
+        state.benchmarks.filter { sh == null || it.code != sh.code }
+    }
+    // Outer window corner = 32.dp, top/left inset = 12.dp => concentric inner radius = 20.dp!
+    val concentricPillShape = RoundedCornerShape(20.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(Color(0xFF19191B))
-            .padding(horizontal = 22.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        // Left: Benchmark Index VStack Trigger + Expanded Strip + Compute Emblem
+        // Unified Concentric Benchmark Capsule (`上证` + smoothly expandable CN / US / HK indices strip)
+        // NOTE: NO `animateContentSize(spring)` on the outer Row (underdamped spring overshoot previously
+        // clipped the right edge of `上证` when collapsing!). Instead, only the expandable strip animates
+        // strictly monotonically via `expandHorizontally` / `shrinkHorizontally` with `FastOutSlowInEasing`.
         Row(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .clip(concentricPillShape)
+                .background(Color(0xFF232327))
+                .border(1.dp, AppColors.borderSubtle, concentricPillShape)
+                .padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.weight(1f),
         ) {
-            // `上证` VStack Card (`.idx-vstack-card`)
+            // Primary `上证` trigger pill (concentric 16.dp inner radius — always rock-solid, never clipped)
+            val triggerShape = RoundedCornerShape(16.dp)
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color(0x0AFFFFFF))
-                    .border(1.dp, AppColors.borderSubtle, RoundedCornerShape(8.dp))
-                    .spatialHoverEffect()
+                    .clip(triggerShape)
+                    .background(if (state.indicesExpanded) Color(0x16FFFFFF) else Color.Transparent)
+                    .subtleSpatialHover()
                     .clickable(onClick = onToggleIndices)
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Box(
                             modifier = Modifier
@@ -383,12 +698,15 @@ private fun OriginalWindowTopBar(
                         )
                         Text(
                             text = sh?.name ?: "上证",
-                            style = PicoTheme.typography.bodyTiny.copy(fontSize = 11.sp),
-                            color = AppColors.textMuted,
+                            style = PicoTheme.typography.bodyTiny.copy(
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = AppColors.textSecondary,
                         )
                         Text(
                             text = if (state.indicesExpanded) "‹" else "›",
-                            style = PicoTheme.typography.bodyTiny.copy(fontSize = 12.sp),
+                            style = PicoTheme.typography.bodyTiny.copy(fontSize = 12.5.sp),
                             color = AppColors.textSecondary,
                         )
                     }
@@ -399,7 +717,7 @@ private fun OriginalWindowTopBar(
                         Text(
                             text = fmt2(sh?.price),
                             style = PicoTheme.typography.labelMedium.copy(
-                                fontSize = 13.sp,
+                                fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.Monospace,
                             ),
@@ -418,81 +736,120 @@ private fun OriginalWindowTopBar(
                 }
             }
 
-            // Expanded Indices Strip (`深证`, `创业板`, `科创50`)
-            if (state.indicesExpanded && state.benchmarks.size > 1) {
+            // Expanded Desktop-Parity Global Indices Strip (A股 + 美股 + 港股)
+            AnimatedVisibility(
+                visible = state.indicesExpanded && otherBenchmarks.isNotEmpty(),
+                enter = fadeIn(tween(200, easing = FastOutSlowInEasing)) +
+                    expandHorizontally(
+                        animationSpec = tween(250, easing = FastOutSlowInEasing),
+                        expandFrom = Alignment.Start,
+                    ),
+                exit = fadeOut(tween(130, easing = FastOutSlowInEasing)) +
+                    shrinkHorizontally(
+                        animationSpec = tween(210, easing = FastOutSlowInEasing),
+                        shrinkTowards = Alignment.Start,
+                    ),
+            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    state.benchmarks.drop(1).forEach { idx ->
-                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                            Text(
-                                text = idx.name,
-                                style = PicoTheme.typography.bodyTiny.copy(fontSize = 10.5.sp),
-                                color = AppColors.textMuted,
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Text(
-                                    text = fmt2(idx.price),
-                                    style = PicoTheme.typography.bodyTiny.copy(
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontFamily = FontFamily.Monospace,
-                                    ),
-                                    color = AppColors.textPrimary,
+                    Box(
+                        modifier = Modifier
+                            .padding(horizontal = 6.dp)
+                            .width(1.dp)
+                            .height(26.dp)
+                            .background(AppColors.borderSubtle)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .padding(end = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        var prevRegion = "CN"
+                        otherBenchmarks.forEach { idx ->
+                            if (idx.region != prevRegion) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(1.dp)
+                                        .height(22.dp)
+                                        .background(AppColors.borderSubtle)
                                 )
-                                Text(
-                                    text = fmt2(idx.changePct, signed = true, suffix = "%"),
-                                    style = PicoTheme.typography.bodyTiny.copy(
-                                        fontSize = 11.5.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                    ),
-                                    color = AppColors.signedColor(idx.changePct, AppColors.textSecondary),
-                                )
+                                prevRegion = idx.region
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = idx.name,
+                                        style = PicoTheme.typography.bodyTiny.copy(fontSize = 10.5.sp),
+                                        color = AppColors.textMuted,
+                                        maxLines = 1,
+                                    )
+                                    if (idx.region == "US" || idx.region == "HK") {
+                                        Text(
+                                            text = if (idx.region == "US") "美" else "港",
+                                            style = PicoTheme.typography.bodyTiny.copy(
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            ),
+                                            color = if (idx.region == "US") AppColors.accentBlueText else AppColors.amberEditorialTitle,
+                                        )
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Text(
+                                        text = fmt2(idx.price),
+                                        style = PicoTheme.typography.bodyTiny.copy(
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontFamily = FontFamily.Monospace,
+                                        ),
+                                        color = AppColors.textPrimary,
+                                        maxLines = 1,
+                                    )
+                                    Text(
+                                        text = fmt2(idx.changePct, signed = true, suffix = "%"),
+                                        style = PicoTheme.typography.bodyTiny.copy(
+                                            fontSize = 11.5.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                        ),
+                                        color = AppColors.signedColor(idx.changePct, AppColors.textSecondary),
+                                        maxLines = 1,
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
-
-            // Subtle vertical divider
-            Box(
-                modifier = Modifier
-                    .width(1.dp)
-                    .height(22.dp)
-                    .background(AppColors.borderSubtle)
-            )
-
-            // `.beta-brand-btn` Diamond Compute / Token Pill (`index.html` lines 432-438)
-            val isCloud = state.cloudAccount.loggedIn
-            val computeText = when {
-                isCloud -> "◆ 算力 ${state.cloudAccount.balanceCredits} 点"
-                state.cloudAccount.hasGeminiKey -> "◆ BYOK 已就绪"
-                else -> "◆ 配置模型 / 配对"
-            }
-            SleekPillButton(
-                label = computeText,
-                small = true,
-                capsule = true,
-                variant = if (isCloud) PillVariant.BlueSoft else PillVariant.Ghost,
-                onClick = onOpenSettings,
-            )
         }
 
-        // Right: Side-Rail Toggle + Quiet Window Icon Controls (Primary Spatial Tabs sit in the floating Augment bar above)
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Spacer(modifier = Modifier.width(12.dp))
+
+        // Right: Settings Button Only (circular/concentric pill matching top-right 32.dp corner)
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(Color(0xFF232327))
+                .border(1.dp, AppColors.borderSubtle, CircleShape)
+                .subtleSpatialHover()
+                .clickable(onClick = onOpenSettings)
+                .semantics { contentDescription = "打开设置" },
+            contentAlignment = Alignment.Center,
         ) {
-            SleekPillButton(
-                label = if (state.multiWindowExpanded) "收起左右栏" else "展开左右栏",
-                small = true,
-                variant = if (state.multiWindowExpanded) PillVariant.Dark else PillVariant.Primary,
-                onClick = onToggleMultiWindows,
-                modifier = Modifier.semantics { contentDescription = "切换左右自选与资讯窗口" },
+            Text(
+                text = "⚙",
+                style = PicoTheme.typography.titleMedium.copy(
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = AppColors.textSecondary,
             )
-            IconSquareBtn(glyph = "↻", size = 30.dp, onClick = onRefresh)
-            IconSquareBtn(glyph = "⚙", size = 30.dp, onClick = onOpenSettings)
         }
     }
 }
@@ -506,20 +863,28 @@ private fun OriginalWindowTopBar(
 private fun OriginalSingleStockDetailCanvas(
     panel: StockMarketPanel,
     state: WorkbenchUiState,
-    onOpenNews: () -> Unit,
     onRecordTrade: () -> Unit,
+    onRemoveFromWatchlist: () -> Unit,
 ) {
     val q = panel.quote
     val periodOptions = listOf("intraday" to "分时", "day" to "日线", "week" to "周线", "month" to "月线")
     val selectedPeriodIdx = periodOptions.indexOfFirst { it.first == state.chartPeriod }.coerceAtLeast(0)
     val adjustOptions = listOf("qfq" to "前复权", "hfq" to "后复权", "none" to "不复权")
     val selectedAdjustIdx = adjustOptions.indexOfFirst { it.first == state.chartAdjust }.coerceAtLeast(0)
+    var confirmRemove by remember(panel.symbol) { mutableStateOf(false) }
+
+    LaunchedEffect(confirmRemove) {
+        if (confirmRemove) {
+            delay(3_000L)
+            confirmRemove = false
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // 1. `.stock-hero`: Code (28sp) + Name (20sp secondary) + Exchange subtitle + Quiet Icon Buttons
+        // 1. `.stock-hero`: Code (28sp) + Name (20sp secondary) + Exchange subtitle + Remove-from-watchlist button
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -555,13 +920,20 @@ private fun OriginalSingleStockDetailCanvas(
                 )
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                IconSquareBtn(glyph = "讯", size = 30.dp, onClick = onOpenNews)
-                IconSquareBtn(glyph = "✎", size = 30.dp, onClick = onRecordTrade)
-            }
+            SleekPillButton(
+                label = if (confirmRemove) "确认删去自选?" else "删去自选",
+                small = true,
+                variant = if (confirmRemove) PillVariant.AccentRed else PillVariant.DangerSoft,
+                onClick = {
+                    if (confirmRemove) {
+                        confirmRemove = false
+                        onRemoveFromWatchlist()
+                    } else {
+                        confirmRemove = true
+                    }
+                },
+                modifier = Modifier.semantics { contentDescription = "从自选股中删去当前股票" },
+            )
         }
 
         val ccy = currencySymbolOf(panel.market, panel.symbol)
@@ -627,16 +999,19 @@ private fun OriginalSingleStockDetailCanvas(
         )
 
         // 5. Condensed Single-Row Strips (`关键指标` + `我的持仓`)
-        val amountYi = if (q?.amountWan != null) fmt2(q.amountWan / 10000.0, suffix = "亿") else "--"
+        val amountYi = if (q?.amountWan != null && q.amountWan > 0.0) fmt2(q.amountWan / 10000.0, suffix = "亿") else "--"
         val chipRatio = if (panel.chips.available && panel.chips.profitRatioPct != null) {
             fmt2(panel.chips.profitRatioPct, suffix = "%")
         } else "--"
+        val openText = q?.open?.takeIf { it > 0.0 }?.let { fmt2(it) } ?: "--"
+        val highText = q?.high?.takeIf { it > 0.0 }?.let { fmt2(it) } ?: "--"
+        val lowText = q?.low?.takeIf { it > 0.0 }?.let { fmt2(it) } ?: "--"
         CompactMetricStripRow(
             title = "关键指标",
             items = listOf(
-                Triple("今开", fmt2(q?.open), AppColors.textPrimary),
-                Triple("最高", fmt2(q?.high), AppColors.bullRed),
-                Triple("最低", fmt2(q?.low), AppColors.bearGreen),
+                Triple("今开", openText, AppColors.textPrimary),
+                Triple("最高", highText, AppColors.bullRed),
+                Triple("最低", lowText, AppColors.bearGreen),
                 Triple("换手", fmt2(q?.turnoverPct, suffix = "%"), AppColors.textPrimary),
                 Triple("成交额", amountYi, AppColors.textPrimary),
                 Triple("市盈(TTM)", fmt2(q?.peTtm), AppColors.textPrimary),
@@ -661,7 +1036,12 @@ private fun OriginalSingleStockDetailCanvas(
                 ),
             )
         } else {
-            val limitLabel = if (panel.limitPct <= 0) "无涨跌幅限制" else "±${panel.limitPct}%"
+            val isNeeq = (panel.symbol.startsWith("8") || panel.symbol.startsWith("4")) && !panel.symbol.startsWith("920")
+            val limitLabel = when {
+                isNeeq -> "+100% / -50% (新三板)"
+                panel.limitPct <= 0 -> "无涨跌幅限制"
+                else -> "±${panel.limitPct}%"
+            }
             listOf(
                 Triple("状态", "当前空仓", AppColors.textMuted),
                 Triple("最小交易单位", "${panel.minLot}股", AppColors.textSecondary),
@@ -701,18 +1081,39 @@ private fun MultiStockWorkspaceView(
     val totalSelected = orderedPanels.size
     val isIntraday = state.chartPeriod == "intraday"
 
-    // Build chronological union master timeline across all stacked panels so 1 shared slider syncs every stock!
+    // Build UNIFORM-resolution chronological union master timeline across all stacked panels!
+    // Crucial for mixing A-share (5m + 1m) with HKEX stocks like 00752 笔克远东 (1m only, 09:30-16:00):
+    // When any stock has 5m backbone, downsample 1m-only stocks onto 5-minute buckets (`mm % 5 == 0`)
+    // so A-share 5m charts NEVER get interleaved with 4 empty 1-minute null slots!
     val masterKeys = remember(orderedPanels, isIntraday) {
         val set = java.util.TreeSet<String>()
-        orderedPanels.forEach { p ->
-            if (isIntraday) {
-                val bb = when {
-                    p.intradayPoints5m.isNotEmpty() -> p.intradayPoints5m
-                    p.intradayPoints1m.isNotEmpty() -> p.intradayPoints1m
-                    else -> p.intradayPoints
+        if (isIntraday) {
+            val anyHas5m = orderedPanels.any { it.intradayPoints5m.isNotEmpty() }
+            orderedPanels.forEach { p ->
+                if (p.intradayPoints5m.isNotEmpty()) {
+                    p.intradayPoints5m.forEach { pt -> if (pt.datetime.isNotBlank()) set.add(pt.datetime) }
+                } else {
+                    val src = p.intradayPoints1m.ifEmpty { p.intradayPoints }
+                    if (anyHas5m) {
+                        // Uniform 5-minute downsampling for 1m-only stocks (e.g., HK 00752)
+                        src.forEach { pt ->
+                            val dt = pt.datetime
+                            if (dt.length >= 16) {
+                                val minPart = dt.substring(14, 16).toIntOrNull()
+                                if (minPart != null && minPart % 5 == 0) {
+                                    set.add(dt)
+                                }
+                            } else if (dt.isNotBlank()) {
+                                set.add(dt)
+                            }
+                        }
+                    } else {
+                        src.forEach { pt -> if (pt.datetime.isNotBlank()) set.add(pt.datetime) }
+                    }
                 }
-                bb.forEach { pt -> if (pt.datetime.isNotBlank()) set.add(pt.datetime) }
-            } else {
+            }
+        } else {
+            orderedPanels.forEach { p ->
                 p.bars.forEach { b -> if (b.date.isNotBlank()) set.add(b.date) }
             }
         }
@@ -727,37 +1128,6 @@ private fun MultiStockWorkspaceView(
     val masterMin1mDate = remember(orderedPanels, isIntraday) {
         if (!isIntraday) null
         else orderedPanels.mapNotNull { it.intradayDates1m.firstOrNull() }.minOrNull()
-    }
-    val masterSparkValues = remember(orderedPanels, masterKeys, isIntraday) {
-        val refPanel = orderedPanels.firstOrNull()
-        if (refPanel == null || masterKeys.isEmpty()) {
-            emptyList()
-        } else if (isIntraday) {
-            val bb = when {
-                refPanel.intradayPoints5m.isNotEmpty() -> refPanel.intradayPoints5m
-                refPanel.intradayPoints1m.isNotEmpty() -> refPanel.intradayPoints1m
-                else -> refPanel.intradayPoints
-            }
-            val map = bb.associate { it.datetime to it.price }
-            var lastP = bb.firstOrNull()?.price ?: 0.0
-            masterKeys.map { k ->
-                val v = map[k]
-                if (v != null) {
-                    lastP = v
-                    v
-                } else lastP
-            }
-        } else {
-            val map = refPanel.bars.associate { it.date to it.close }
-            var lastC = refPanel.bars.firstOrNull()?.close ?: 0.0
-            masterKeys.map { k ->
-                val v = map[k]
-                if (v != null) {
-                    lastC = v
-                    v
-                } else lastC
-            }
-        }
     }
 
     val masterSize = masterKeys.size
@@ -812,6 +1182,43 @@ private fun MultiStockWorkspaceView(
             masterKeys[s] to masterKeys[e]
         }
     }
+    val visibleMasterKeys: List<String>? = remember(masterKeys, sharedStartIdx, sharedEndIdx) {
+        if (masterKeys.size < 2) null
+        else {
+            val s = sharedStartIdx.coerceIn(0, masterKeys.lastIndex)
+            val e = sharedEndIdx.coerceIn(s, masterKeys.lastIndex)
+            masterKeys.subList(s, e + 1)
+        }
+    }
+
+    // Track recently added/removed panels so BOTH enter and exit animate smoothly with AnimatedVisibility!
+    var animatedSlotPanels by remember { mutableStateOf(orderedPanels) }
+    val activeSymbolSet = remember(orderedPanels) { orderedPanels.map { it.symbol }.toSet() }
+    LaunchedEffect(orderedPanels) {
+        val newBySym = orderedPanels.associateBy { it.symbol }
+        val merged = ArrayList<StockMarketPanel>(orderedPanels.size + animatedSlotPanels.size)
+        val seen = HashSet<String>()
+        // Keep existing order (including just-removed items briefly so they shrink/fade out smoothly)
+        animatedSlotPanels.forEach { old ->
+            val fresh = newBySym[old.symbol]
+            merged.add(fresh ?: old)
+            seen.add(old.symbol)
+        }
+        // Append newly added panels
+        orderedPanels.forEach { p ->
+            if (seen.add(p.symbol)) {
+                merged.add(p)
+            }
+        }
+        animatedSlotPanels = merged
+        val hasExiting = merged.any { it.symbol !in activeSymbolSet }
+        if (hasExiting) {
+            delay(250L)
+            animatedSlotPanels = orderedPanels
+        } else {
+            animatedSlotPanels = orderedPanels
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxSize(),
@@ -856,116 +1263,110 @@ private fun MultiStockWorkspaceView(
             }
         }
 
-        // Top-to-bottom vertical sequence (#1 at top -> #2 below -> #3 further down), each fixed at 312dp height
+        // Top-to-bottom vertical sequence (#1 at top -> #2 below -> #3 further down), each fixed at 312dp height.
+        // Only enable vertical scrolling when stacked stocks actually exceed PICO's 1800dp Planar window height limit!
+        val hasBannerNow = !(state.busyActionLabel ?: state.statusBanner).isNullOrBlank()
+        val activeChromeOverhead = MULTI_STOCK_CHROME_NO_BANNER + if (hasBannerNow) MULTI_STOCK_BANNER_EXTRA else 0.dp
+        val totalRequiredHeightDp = activeChromeOverhead +
+            MULTI_STOCK_FIXED_CARD_HEIGHT * totalSelected +
+            MULTI_STOCK_CARD_GAP * (totalSelected - 1).coerceAtLeast(0)
+        val multiScrollState = rememberScrollState()
+        val allowVerticalScroll = (totalRequiredHeightDp + WINDOW_VERTICAL_BALANCE_SLOTS) > PICO_PLANAR_MAX_WINDOW_HEIGHT
+        val initialEntrySymbols = remember { orderedPanels.map { it.symbol }.toSet() }
+        var prevPanelCount by remember { mutableIntStateOf(totalSelected) }
+        LaunchedEffect(allowVerticalScroll) {
+            if (!allowVerticalScroll && multiScrollState.value != 0) {
+                multiScrollState.scrollTo(0)
+            }
+        }
+        // When adding a new stock beyond the max window height, gently glide existing stocks upward so the newly added stock appears at the bottom!
+        LaunchedEffect(totalSelected, allowVerticalScroll) {
+            if (totalSelected > prevPanelCount && allowVerticalScroll) {
+                delay(110L)
+                multiScrollState.animateScrollTo(
+                    value = multiScrollState.maxValue,
+                    animationSpec = tween(durationMillis = 540, easing = AppleSmoothWindowEasing),
+                )
+            }
+            prevPanelCount = totalSelected
+        }
         Column(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(state = multiScrollState, enabled = allowVerticalScroll),
             verticalArrangement = Arrangement.spacedBy(MULTI_STOCK_CARD_GAP),
         ) {
-            orderedPanels.forEachIndexed { index, p ->
-                AppleMultiStockCell(
-                    panel = p,
-                    orderRank = index + 1,
-                    maVisible = state.maVisible,
-                    onToggleMa = { WorkbenchStore.toggleMaVisible(it) },
-                    sharedKeyRange = sharedKeyRange,
-                    onSharedPanByBars = { delta ->
-                        val span = (sharedEndIdx - sharedStartIdx).coerceAtLeast(1)
-                        val (ns, ne) = clampMasterRange(sharedStartIdx + delta, sharedStartIdx + delta + span)
-                        sharedStartIdx = ns
-                        sharedEndIdx = ne
-                    },
-                    canRemove = orderedPanels.size > 1,
-                    onRemoveFromMulti = { WorkbenchStore.toggleMultiSelectStock(p.symbol) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(MULTI_STOCK_FIXED_CARD_HEIGHT),
-                )
+            animatedSlotPanels.forEach { p ->
+                key(p.symbol) {
+                    val isVisibleInMulti = p.symbol in activeSymbolSet
+                    val orderRank = (orderedPanels.indexOfFirst { it.symbol == p.symbol }.takeIf { it >= 0 } ?: 0) + 1
+                    // Stocks already present when entering multi-stock mode appear cleanly with the unified crossfade (no double-flash);
+                    // only newly appended stocks perform the gentle fade-in reveal!
+                    var appeared by remember(p.symbol) { mutableStateOf(p.symbol in initialEntrySymbols) }
+                    LaunchedEffect(p.symbol) { appeared = true }
+
+                    AnimatedVisibility(
+                        visible = appeared && isVisibleInMulti,
+                        enter = fadeIn(tween(360, delayMillis = 50, easing = FastOutSlowInEasing)) +
+                            scaleIn(
+                                initialScale = 0.975f,
+                                animationSpec = tween(360, delayMillis = 50, easing = FastOutSlowInEasing),
+                            ),
+                        exit = fadeOut(tween(220, easing = FastOutSlowInEasing)) +
+                            scaleOut(
+                                targetScale = 0.975f,
+                                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                            ),
+                    ) {
+                        AppleMultiStockCell(
+                            panel = p,
+                            orderRank = orderRank,
+                            maVisible = state.maVisible,
+                            onToggleMa = { WorkbenchStore.toggleMaVisible(it) },
+                            sharedKeyRange = sharedKeyRange,
+                            sharedMasterKeys = visibleMasterKeys,
+                            onSharedPanByBars = { delta ->
+                                val span = (sharedEndIdx - sharedStartIdx).coerceAtLeast(1)
+                                val (ns, ne) = clampMasterRange(sharedStartIdx + delta, sharedStartIdx + delta + span)
+                                sharedStartIdx = ns
+                                sharedEndIdx = ne
+                            },
+                            canRemove = true,
+                            onRemoveFromMulti = { WorkbenchStore.toggleMultiSelectStock(p.symbol) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(MULTI_STOCK_FIXED_CARD_HEIGHT),
+                        )
+                    }
+                }
             }
         }
 
-        // Single Shared Bottom Timeline Scrubber controlling all stacked stocks simultaneously!
+        // Minimalist Shared Bottom Timeline Scrubber (track + handles only; zero extra labels or preset chips!)
         if (masterSize >= 2) {
             val s = sharedStartIdx.coerceIn(0, masterKeys.lastIndex)
             val e = sharedEndIdx.coerceIn(s, masterKeys.lastIndex)
-            val defPair = defaultMasterRange()
-            val isModified = s != defPair.first || e != defPair.second
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(AppColors.bgRail)
-                    .border(1.dp, AppColors.borderSubtle, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "共用时间轴 · ${masterKeys[s]} ~ ${masterKeys[e]}",
-                        style = PicoTheme.typography.bodyTiny.copy(
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                        ),
-                        color = AppColors.textSecondary,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (isIntraday && masterUniqueDates.size > 1) {
-                            listOf(1 to "1日", 5 to "5日", min(10, masterUniqueDates.size) to "${min(10, masterUniqueDates.size)}日")
-                                .distinctBy { it.first }
-                                .forEach { (dCnt, lbl) ->
-                                    val tDate = masterUniqueDates[max(0, masterUniqueDates.size - dCnt)]
-                                    val tIdx = masterPointDates.indexOfFirst { it >= tDate }.coerceAtLeast(0)
-                                    SleekPillButton(
-                                        label = lbl,
-                                        small = true,
-                                        variant = PillVariant.Ghost,
-                                        onClick = {
-                                            val (cs, ce) = clampMasterRange(tIdx, masterSize - 1)
-                                            sharedStartIdx = cs
-                                            sharedEndIdx = ce
-                                        },
-                                    )
-                                }
-                        }
-                        if (isModified) {
-                            SleekPillButton(
-                                label = "重置",
-                                small = true,
-                                variant = PillVariant.Ghost,
-                                onClick = {
-                                    sharedStartIdx = defPair.first
-                                    sharedEndIdx = defPair.second
-                                },
-                            )
-                        }
-                    }
-                }
-                StockTimelineRangeSlider(
-                    sliderIdentity = sharedSliderId,
-                    totalCount = masterSize,
-                    startIdx = s,
-                    endIdx = e,
-                    minWindowBars = minMasterWindow,
-                    sparkValues = masterSparkValues,
-                    isIntraday = isIntraday,
-                    intradayPointDates = masterPointDates,
-                    min1mDate = masterMin1mDate,
-                    padLDp = 54.dp,
-                    padRDp = if (isIntraday) 52.dp else 16.dp,
-                    onRangeChange = { rawS, rawE ->
-                        val (cs, ce) = clampMasterRange(rawS, rawE)
-                        sharedStartIdx = cs
-                        sharedEndIdx = ce
-                    },
-                )
-            }
+            StockTimelineRangeSlider(
+                sliderIdentity = sharedSliderId,
+                totalCount = masterSize,
+                startIdx = s,
+                endIdx = e,
+                minWindowBars = minMasterWindow,
+                sparkValues = emptyList(),
+                isIntraday = isIntraday,
+                intradayPointDates = masterPointDates,
+                min1mDate = masterMin1mDate,
+                showDateLabels = false,
+                padLDp = 54.dp,
+                padRDp = if (isIntraday) 52.dp else 16.dp,
+                onRangeChange = { rawS, rawE ->
+                    val (cs, ce) = clampMasterRange(rawS, rawE)
+                    sharedStartIdx = cs
+                    sharedEndIdx = ce
+                },
+            )
         }
     }
 }
@@ -977,6 +1378,7 @@ private fun AppleMultiStockCell(
     maVisible: Map<String, Boolean>,
     onToggleMa: (String) -> Unit,
     sharedKeyRange: Pair<String, String>?,
+    sharedMasterKeys: List<String>?,
     onSharedPanByBars: (Int) -> Unit,
     canRemove: Boolean,
     onRemoveFromMulti: () -> Unit,
@@ -1079,6 +1481,7 @@ private fun AppleMultiStockCell(
             onToggleMa = onToggleMa,
             showSlider = false,
             externalKeyRange = sharedKeyRange,
+            externalMasterKeys = sharedMasterKeys,
             onExternalPanByBars = onSharedPanByBars,
             modifier = Modifier
                 .weight(1f)
@@ -1293,15 +1696,17 @@ private fun CloudAndByokSettingsOverlay(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(5.dp))
+                                        .height(44.dp)
+                                        .clip(RoundedCornerShape(8.dp))
                                         .background(Color(0x12FFFFFF))
-                                        .border(1.dp, AppColors.borderSubtle, RoundedCornerShape(5.dp))
-                                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                                        .border(1.dp, AppColors.borderSubtle, RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 10.dp),
+                                    contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
                                         text = "API Key",
                                         style = PicoTheme.typography.bodyTiny.copy(
-                                            fontSize = 11.sp,
+                                            fontSize = 11.5.sp,
                                             fontWeight = FontWeight.Bold,
                                             fontFamily = FontFamily.Monospace,
                                         ),
@@ -1311,7 +1716,9 @@ private fun CloudAndByokSettingsOverlay(
                                 TextField(
                                     value = apiKey,
                                     onValueChange = { apiKey = it },
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(44.dp),
                                     placeholder = {
                                         Text(if (state.cloudAccount.hasGeminiKey) "已保存密钥，留空保持不变" else "输入 AIza... 密钥")
                                     },
@@ -1320,6 +1727,7 @@ private fun CloudAndByokSettingsOverlay(
                                     label = "粘贴",
                                     small = true,
                                     variant = PillVariant.Dark,
+                                    modifier = Modifier.height(44.dp),
                                     onClick = {
                                         clipboard.getText()?.text?.trim()?.let { if (it.isNotEmpty()) apiKey = it }
                                     },
@@ -1531,7 +1939,7 @@ private fun QuickTradeStepperOverlay(
                                 .clip(tabShape)
                                 .background(bg)
                                 .border(1.dp, bd, tabShape)
-                                .spatialHoverEffect()
+                                .subtleSpatialHover()
                                 .clickable { typeIdx = idx }
                                 .padding(vertical = 8.dp),
                             contentAlignment = Alignment.Center,
@@ -1558,34 +1966,36 @@ private fun QuickTradeStepperOverlay(
                     SleekPillButton(
                         label = "-$minLot",
                         small = true,
+                        modifier = Modifier.height(40.dp),
                         onClick = { shares = (shares - minLot).coerceAtLeast(minLot) },
                     )
                     Box(
                         modifier = Modifier
                             .weight(1f)
+                            .height(40.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(AppColors.bgInput)
-                            .border(1.dp, AppColors.borderSubtle, RoundedCornerShape(8.dp))
-                            .padding(vertical = 8.dp),
+                            .border(1.dp, AppColors.borderSubtle, RoundedCornerShape(8.dp)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = "$shares 股",
                             style = PicoTheme.typography.titleMedium.copy(
-                                fontSize = 17.sp,
+                                fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.Monospace,
                             ),
                             color = AppColors.textPrimary,
                         )
                     }
-                    SleekPillButton(label = "+$minLot", small = true, onClick = { shares += minLot })
-                    SleekPillButton(label = "+${minLot * 5}", small = true, onClick = { shares += minLot * 5 })
+                    SleekPillButton(label = "+$minLot", small = true, modifier = Modifier.height(40.dp), onClick = { shares += minLot })
+                    SleekPillButton(label = "+${minLot * 5}", small = true, modifier = Modifier.height(40.dp), onClick = { shares += minLot * 5 })
                     if (tradeTypes[typeIdx].first == "SELL" && sellableShares >= minLot) {
                         SleekPillButton(
                             label = "全卖",
                             small = true,
                             variant = PillVariant.Ghost,
+                            modifier = Modifier.height(40.dp),
                             onClick = { shares = sellableShares.toInt() },
                         )
                     }
@@ -1604,6 +2014,7 @@ private fun QuickTradeStepperOverlay(
                     SleekPillButton(
                         label = "-0.10",
                         small = true,
+                        modifier = Modifier.height(44.dp),
                         onClick = {
                             val p = priceText.toDoubleOrNull() ?: currentPrice
                             priceText = String.format(Locale.US, "%.2f", (p - 0.10).coerceAtLeast(0.01))
@@ -1612,11 +2023,14 @@ private fun QuickTradeStepperOverlay(
                     TextField(
                         value = priceText,
                         onValueChange = { priceText = it },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp),
                     )
                     SleekPillButton(
                         label = "+0.10",
                         small = true,
+                        modifier = Modifier.height(44.dp),
                         onClick = {
                             val p = priceText.toDoubleOrNull() ?: currentPrice
                             priceText = String.format(Locale.US, "%.2f", p + 0.10)

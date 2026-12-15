@@ -148,8 +148,13 @@ object AppColors {
     }
 
     fun ratingTone(rating: String): String = when (rating.trim()) {
-        "亮灯冲锋", "小吃一口" -> "bull"
+        "吃大肉", "亮灯冲锋", "小吃一口" -> "bull"
         "关灯吃面", "关灯预警" -> "bear"
         else -> "warn"
+    }
+
+    fun isLightsOutWarning(rating: String): Boolean {
+        val r = rating.trim()
+        return r == "关灯预警" || r == "关灯吃面" || r.contains("关灯")
     }
 }

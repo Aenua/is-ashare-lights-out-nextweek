@@ -26,7 +26,6 @@ import com.aenua.lightsout.xr.theme.AppColors
 import com.aenua.lightsout.xr.ui.components.*
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
-import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
 
 /**
  * Right Planar WindowContainer (`RightNewsWindow`):
@@ -45,10 +44,19 @@ fun RightNewsScreen() {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 13.dp, vertical = 14.dp),
+                .padding(horizontal = 16.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Drawer Header
+            // Drawer Header (auto-switches to multi-stock news whenever multiple stocks are selected)
+            val isMultiMode = state.selectedSymbols.size > 1
+            val selectedNamesSubtitle = remember(state.selectedSymbols, state.watchlist, state.focusSymbol) {
+                if (state.selectedSymbols.size > 1) {
+                    val bySym = state.watchlist.associateBy { it.symbol }
+                    state.selectedSymbols.take(4).joinToString(" · ") { sym -> bySym[sym]?.name ?: sym }
+                } else {
+                    "${state.focusSymbol} · 公告 · 资讯 · 7×24电报"
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -61,7 +69,7 @@ fun RightNewsScreen() {
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = if (state.newsScopeAllSelected) {
+                        text = if (isMultiMode) {
                             "多股资讯 (${state.selectedSymbols.size})"
                         } else {
                             "${focusItem?.name ?: state.focusSymbol} 资讯"
@@ -75,7 +83,7 @@ fun RightNewsScreen() {
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "${state.focusSymbol} · 公告 · 资讯 · 7×24电报",
+                        text = selectedNamesSubtitle,
                         style = PicoTheme.typography.bodyTiny.copy(
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
@@ -86,24 +94,11 @@ fun RightNewsScreen() {
                     )
                 }
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (state.selectedSymbols.size > 1) {
-                        SleekPillButton(
-                            label = if (state.newsScopeAllSelected) "仅焦点" else "全已选",
-                            small = true,
-                            variant = if (state.newsScopeAllSelected) PillVariant.BlueSoft else PillVariant.Dark,
-                            onClick = { WorkbenchStore.toggleNewsScopeAllSelected(!state.newsScopeAllSelected) },
-                        )
-                    }
-                    IconSquareBtn(
-                        glyph = if (state.loadingNews) "…" else "↻",
-                        size = 28.dp,
-                        onClick = { WorkbenchStore.refreshNewsFeed() },
-                    )
-                }
+                IconSquareBtn(
+                    glyph = if (state.loadingNews) "…" else "↻",
+                    size = 28.dp,
+                    onClick = { WorkbenchStore.refreshNewsFeed() },
+                )
             }
 
             // Capsule Category Switcher (.seg-group)
@@ -176,7 +171,7 @@ private fun NewsCardRow(
             .clip(cardShape)
             .background(AppColors.bgNewsCard)
             .border(1.dp, AppColors.borderSubtle, cardShape)
-            .spatialHoverEffect()
+            .subtleSpatialHover()
             .clickable(onClick = onClick)
             .padding(horizontal = 15.dp, vertical = 13.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),

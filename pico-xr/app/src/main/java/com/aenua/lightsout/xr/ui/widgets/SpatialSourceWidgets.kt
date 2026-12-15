@@ -31,7 +31,6 @@ import com.aenua.lightsout.xr.theme.AppColors
 import com.aenua.lightsout.xr.ui.components.*
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
-import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
 import kotlin.math.abs
 
 /**
@@ -209,7 +208,7 @@ private fun SmallNudgeChip(label: String, highlight: Boolean = false, onClick: (
         modifier = Modifier
             .clip(shape)
             .background(if (highlight) AppColors.textPrimary else AppColors.bgPillDark)
-            .spatialHoverEffect()
+            .subtleSpatialHover()
             .clickable(onClick = onClick)
             .padding(horizontal = 7.dp, vertical = 3.5.dp),
         contentAlignment = Alignment.Center,
@@ -556,14 +555,14 @@ fun StageWidgetPickerPanel(
     // Allow picking ANY stock from the watchlist (defaulting to PINNED on focusSymbol so different stocks' cards coexist!)
     var selectedTargetSymbol by remember(focusSymbol) { mutableStateOf(focusSymbol) }
 
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(32.dp)
     Column(
         modifier = Modifier
             .fillMaxSize()
             .clip(shape)
             .background(Color(0xF5222225))
-            .border(1.dp, AppColors.borderStrong, shape)
-            .padding(horizontal = 20.dp, vertical = 16.dp),
+            .border(1.dp, AppColors.borderMedium, shape)
+            .padding(horizontal = 22.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(

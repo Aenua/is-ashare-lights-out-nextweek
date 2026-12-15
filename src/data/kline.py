@@ -187,9 +187,11 @@ async def _fetch_tx_kline_chunk(
             break
     bars = parse_tx_kline_rows(raw_rows, tx_code=tx_code)
     # NEEQ stocks (e.g. 874660 小鸟科技) are indexed under `nq{code}` on Tencent fqkline
+    # Note: Tencent fqkline requires an explicit adjust suffix (e.g. `qfq`) for `nq*` codes or returns empty.
     if not bars and tx_code.lower().startswith("bj") and not tx_code.lower().startswith("bj920"):
         nq_code = "nq" + tx_code[2:]
-        nq_param = f"{nq_code},{period},,{end_date},{count},{adj_param}" if adj_param else f"{nq_code},{period},,{end_date},{count}"
+        eff_nq_adj = adj_param or "qfq"
+        nq_param = f"{nq_code},{period},,{end_date},{count},{eff_nq_adj}"
         nq_resp = await client.get(TX_KLINE_URL, params={"param": nq_param})
         nq_resp.raise_for_status()
         nq_node = (nq_resp.json().get("data") or {}).get(nq_code) or {}
@@ -513,7 +515,7 @@ def parse_tx_intraday_days(raw_days: list[dict[str, Any]], tx_code: str = "") ->
             if not isinstance(row, str):
                 continue
             parts = row.split()
-            if len(parts) < 4:
+            if len(parts) < 3:
                 continue
             hhmm = parts[0].strip()
             if len(hhmm) == 4 and hhmm.isdigit():
@@ -526,7 +528,7 @@ def parse_tx_intraday_days(raw_days: list[dict[str, Any]], tx_code: str = "") ->
             try:
                 price = float(parts[1])
                 cum_vol = float(parts[2])
-                cum_amt = float(parts[3])
+                cum_amt = float(parts[3]) if len(parts) >= 4 else 0.0
             except (TypeError, ValueError):
                 continue
             if price <= 0:
@@ -728,8 +730,15 @@ async def _fetch_intraday_1m_async(tx_code: str, timeout: float = 8.0) -> tuple[
             resp = await client.get(TX_INTRADAY_5D_URL, params={"code": tx_code})
             resp.raise_for_status()
             payload = resp.json()
-        node = (payload.get("data") or {}).get(tx_code) or {}
-        points = parse_tx_intraday_days(node.get("data") or [], tx_code=tx_code)
+            node = (payload.get("data") or {}).get(tx_code) or {}
+            points = parse_tx_intraday_days(node.get("data") or [], tx_code=tx_code)
+            if not points and tx_code.lower().startswith("bj") and not tx_code.lower().startswith("bj920"):
+                nq_code = "nq" + tx_code[2:]
+                nq_resp = await client.get(TX_INTRADAY_5D_URL, params={"code": nq_code})
+                nq_resp.raise_for_status()
+                nq_payload = nq_resp.json()
+                nq_node = (nq_payload.get("data") or {}).get(nq_code) or {}
+                points = parse_tx_intraday_days(nq_node.get("data") or [], tx_code=nq_code)
         if points:
             return points, "tencent_intraday_1m"
     except Exception as exc:

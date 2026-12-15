@@ -532,6 +532,11 @@ data class NearStageCard(
     }
 }
 
+data class WeekPredictionGroup(
+    val weekLabel: String,
+    val versions: List<VersionMeta>,
+)
+
 data class NearStageState(
     val symbol: String,
     val stockName: String,
@@ -542,31 +547,64 @@ data class NearStageState(
     val version: Int,
     val lightsRating: String,
     val versions: List<VersionMeta>,
+    val weekGroups: List<WeekPredictionGroup> = emptyList(),
     val position: T1PositionSnap,
     val activeRun: DebateRunSnap?,
     val failedRuns: List<DebateRunSnap>,
     val cards: List<NearStageCard>,
 ) {
     companion object {
+        private fun parseVersionMeta(v: JSONObject): VersionMeta = VersionMeta(
+            id = v.optInt("id", 0),
+            weekLabel = v.optString("week_label", ""),
+            version = v.optInt("version", 1),
+            lightsRating = v.optString("lights_rating", ""),
+            expectedLowPct = v.optNullableDouble("expected_low_pct"),
+            expectedHighPct = v.optNullableDouble("expected_high_pct"),
+            supportPrice = v.optNullableDouble("support_price"),
+            resistancePrice = v.optNullableDouble("resistance_price"),
+            confidence = v.optNullableInt("confidence"),
+            reviewed = v.optBoolean("reviewed", false),
+            createdAt = v.optString("created_at", ""),
+        )
+
         fun fromJson(obj: JSONObject): NearStageState {
             val vArr = obj.optJSONArray("versions")
             val versions = ArrayList<VersionMeta>()
             if (vArr != null) {
                 for (i in 0 until vArr.length()) {
                     val v = vArr.optJSONObject(i) ?: continue
-                    versions.add(
-                        VersionMeta(
-                            id = v.optInt("id", 0),
-                            weekLabel = v.optString("week_label", ""),
-                            version = v.optInt("version", 1),
-                            lightsRating = v.optString("lights_rating", ""),
-                            expectedLowPct = v.optNullableDouble("expected_low_pct"),
-                            expectedHighPct = v.optNullableDouble("expected_high_pct"),
-                            supportPrice = v.optNullableDouble("support_price"),
-                            resistancePrice = v.optNullableDouble("resistance_price"),
-                            confidence = v.optNullableInt("confidence"),
-                            reviewed = v.optBoolean("reviewed", false),
-                            createdAt = v.optString("created_at", ""),
+                    versions.add(parseVersionMeta(v))
+                }
+            }
+            val wgArr = obj.optJSONArray("week_groups")
+            val weekGroups = ArrayList<WeekPredictionGroup>()
+            if (wgArr != null && wgArr.length() > 0) {
+                for (i in 0 until wgArr.length()) {
+                    val wg = wgArr.optJSONObject(i) ?: continue
+                    val wk = wg.optString("week_label", "")
+                    val wVersArr = wg.optJSONArray("versions")
+                    val wVers = ArrayList<VersionMeta>()
+                    if (wVersArr != null) {
+                        for (j in 0 until wVersArr.length()) {
+                            wVersArr.optJSONObject(j)?.let { wVers.add(parseVersionMeta(it)) }
+                        }
+                    }
+                    if (wVers.isNotEmpty()) {
+                        weekGroups.add(WeekPredictionGroup(weekLabel = wk.ifBlank { "本周推演" }, versions = wVers))
+                    }
+                }
+            } else if (versions.isNotEmpty()) {
+                val grouped = LinkedHashMap<String, MutableList<VersionMeta>>()
+                versions.forEach { vm ->
+                    val wk = vm.weekLabel.ifBlank { "本周推演" }
+                    grouped.getOrPut(wk) { ArrayList() }.add(vm)
+                }
+                grouped.forEach { (wk, list) ->
+                    weekGroups.add(
+                        WeekPredictionGroup(
+                            weekLabel = wk,
+                            versions = list.sortedWith(compareByDescending<VersionMeta> { it.version }.thenByDescending { it.id }),
                         )
                     )
                 }
@@ -606,6 +644,7 @@ data class NearStageState(
                 version = obj.optInt("version", 1),
                 lightsRating = obj.optString("lights_rating", ""),
                 versions = versions,
+                weekGroups = weekGroups,
                 position = T1PositionSnap.fromJson(obj.optJSONObject("position")),
                 activeRun = DebateRunSnap.fromJson(obj.optJSONObject("active_run")),
                 failedRuns = failedRuns,
@@ -766,6 +805,7 @@ data class StockSearchCandidate(
 data class BenchmarkIndexSnap(
     val code: String,
     val name: String,
+    val region: String = "CN",
     val price: Double?,
     val change: Double?,
     val changePct: Double?,
@@ -774,6 +814,7 @@ data class BenchmarkIndexSnap(
         fun fromJson(obj: JSONObject): BenchmarkIndexSnap = BenchmarkIndexSnap(
             code = obj.optString("code", ""),
             name = obj.optString("name", ""),
+            region = obj.optString("region", "CN"),
             price = obj.optNullableDouble("price"),
             change = obj.optNullableDouble("change"),
             changePct = obj.optNullableDouble("change_pct"),

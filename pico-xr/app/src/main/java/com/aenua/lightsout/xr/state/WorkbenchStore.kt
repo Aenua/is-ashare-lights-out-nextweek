@@ -4,6 +4,7 @@ import android.content.Context
 import com.aenua.lightsout.xr.*
 import com.aenua.lightsout.xr.bridge.PythonBridge
 import com.aenua.lightsout.xr.model.*
+import com.aenua.lightsout.xr.theme.AppColors
 import com.aenua.lightsout.xr.ui.components.SpatialTopTab
 import com.pico.spatial.ui.platform.ability.UpperLimbRenderMode
 import com.pico.spatial.ui.platform.containers.OpenStageResult
@@ -32,8 +33,8 @@ data class WorkbenchUiState(
     val workbenchOpen: Boolean = false,
     val showWidgetCatalogWindow: Boolean = false,
     val mixedStageActive: Boolean = false,
-    val widgetDrawerVisible: Boolean = true,
-    val spotlightReplayNonce: Int = 0,
+    val widgetDrawerVisible: Boolean = false,
+    val lightsOutDimmingActive: Boolean = false,
 
     // Watchlist & Multi-Stock Selection (#1 歌尔股份 002241, #2 视涯科技 688781)
     val watchlist: List<WatchlistItem> = emptyList(),
@@ -97,6 +98,7 @@ object WorkbenchStore {
     private var widgetRefreshJob: Job? = null
     private var quoteTickerJob: Job? = null
     private var initialSideWindowsDispatched: Boolean = false
+    private var debateStageOpen: Boolean = false
 
     fun consumeInitialSideWindowsAutoOpen(): Boolean {
         if (initialSideWindowsDispatched) return false
@@ -152,83 +154,77 @@ object WorkbenchStore {
     }
 
     fun setWidgetDrawerVisible(visible: Boolean) {
-        _state.update { it.copy(widgetDrawerVisible = visible) }
-    }
-
-    fun triggerSpotlightReplay() {
-        _state.update { it.copy(spotlightReplayNonce = it.spotlightReplayNonce + 1) }
-    }
-
-    private fun minimizeCockpitWindows(navigator: SpatialNavigator) {
-        runCatching { navigator.closeWindowContainer(CONTAINER_DEBATE_REPORT, TAG_DEBATE_REPORT) }
-        runCatching { navigator.closeWindowContainer(CONTAINER_DEBATE_WORKBENCH, TAG_DEBATE_WORKBENCH) }
-        runCatching { navigator.closeWindowContainer(CONTAINER_WIDGET_CATALOG, TAG_WIDGET_CATALOG) }
-        runCatching { navigator.minimizeWindowContainer(CONTAINER_LEFT_WATCHLIST, TAG_LEFT_WATCHLIST) }
-        runCatching { navigator.minimizeWindowContainer(CONTAINER_RIGHT_NEWS, TAG_RIGHT_NEWS) }
-        runCatching { navigator.minimizeWindowContainer(CONTAINER_CENTER_MARKET) }
-    }
-
-    private fun restoreCockpitWindows(navigator: SpatialNavigator) {
-        val restoredCenter = runCatching {
-            navigator.restoreWindowContainer(CONTAINER_CENTER_MARKET)
-        }.getOrDefault(false)
-        if (!restoredCenter) {
-            runCatching { navigator.openWindowContainer(CONTAINER_CENTER_MARKET) }
+        _state.update {
+            it.copy(
+                widgetDrawerVisible = visible,
+                expandedCardKey = if (visible) null else it.expandedCardKey,
+            )
         }
-        if (_state.value.multiWindowExpanded) {
-            val rLeft = runCatching {
-                navigator.restoreWindowContainer(CONTAINER_LEFT_WATCHLIST, TAG_LEFT_WATCHLIST)
-            }.getOrDefault(false)
-            if (!rLeft) {
-                runCatching { navigator.openWindowContainer(CONTAINER_LEFT_WATCHLIST, TAG_LEFT_WATCHLIST) }
-            }
-            val rRight = runCatching {
-                navigator.restoreWindowContainer(CONTAINER_RIGHT_NEWS, TAG_RIGHT_NEWS)
-            }.getOrDefault(false)
-            if (!rRight) {
-                runCatching { navigator.openWindowContainer(CONTAINER_RIGHT_NEWS, TAG_RIGHT_NEWS) }
-            }
+    }
+
+    fun clearLightsOutDimming() {
+        if (_state.value.lightsOutDimmingActive) {
+            _state.update { it.copy(lightsOutDimmingActive = false) }
         }
     }
 
     /**
-     * Top Tab 1 (`自选`): Return to Shared Space 3-screen cockpit (`LeftWatchlist` + `CenterMarket` + `RightNews`).
+     * Top Tab 1 (`自选`): Close the bottom `DebateWorkbenchWindow`, any open report/widget-catalog popups,
+     * and the `推演` Stage; the 3 cockpit windows stay open untouched and any lights-out dimming is restored.
      */
     fun switchToWatchlistTab(navigator: SpatialNavigator) {
         widgetRefreshJob?.cancel()
+        debateStageOpen = false
         _state.update {
             it.copy(
                 activeTopTab = SpatialTopTab.WATCHLIST,
                 workbenchOpen = false,
                 mixedStageActive = false,
+                widgetDrawerVisible = false,
                 expandedCardKey = null,
                 showWidgetCatalogWindow = false,
+                lightsOutDimmingActive = false,
             )
         }
+        runCatching { navigator.closeWindowContainer(CONTAINER_DEBATE_REPORT, TAG_DEBATE_REPORT) }
+        runCatching { navigator.closeWindowContainer(CONTAINER_WIDGET_CATALOG, TAG_WIDGET_CATALOG) }
+        runCatching { navigator.closeWindowContainer(CONTAINER_DEBATE_WORKBENCH, TAG_DEBATE_WORKBENCH) }
         scope.launch {
-            restoreCockpitWindows(navigator)
-            delay(40L)
             runCatching { navigator.closeStage() }
         }
     }
 
     /**
-     * Top Tab 2 (`推演`): Transition from Window mode into Darkened Immersive Spotlight Stage (`STAGE_IMMERSIVE_DEBATE`),
-     * placing frameless individual desktop `.pred-card`s at `40 cm` direct hand-touch reach under a dynamic spotlight beam.
+     * Top Tab 2 (`推演`):
+     * - Opens `DebateWorkbenchWindow` right below `CenterMarketWindow` (`Placement.bottom`) so the playing cards
+     *   coexist cleanly with all 3 cockpit windows with ZERO occlusion (PICO OS 6 always renders WindowContainers
+     *   in front of Stage).
+     * - Simultaneously opens `STAGE_IMMERSIVE_DEBATE` (`StageStyle.Mixed`, `Brightness.Automatic`) for 45-source
+     *   room-anchored 3D spatial widgets and on-demand smooth `关灯预警` room dimming behind the windows.
      */
     fun switchToDebateImmersiveTab(navigator: SpatialNavigator, autoStartDebate: Boolean = false) {
-        widgetRefreshJob?.cancel()
         _state.update {
             it.copy(
                 activeTopTab = SpatialTopTab.DEBATE,
                 workbenchOpen = true,
-                mixedStageActive = false,
+                mixedStageActive = true,
+                widgetDrawerVisible = false,
                 expandedCardKey = null,
                 showWidgetCatalogWindow = false,
-                spotlightReplayNonce = it.spotlightReplayNonce + 1,
+                lightsOutDimmingActive = false,
             )
         }
         refreshNearStageCards()
+        loadSpatialWidgets(refreshData = true)
+        startWidgetAutoRefresh()
+        // Cards live directly inside CenterMarketWindow's immovable near-field foreground Augment
+        // so they ALWAYS render in front of all 3 windows with zero bottom close bar!
+        if (debateStageOpen) {
+            if (autoStartDebate) {
+                startWeeklyDebate()
+            }
+            return
+        }
         scope.launch {
             val res = runCatching {
                 navigator.openStage(
@@ -238,67 +234,23 @@ object WorkbenchStore {
                 )
             }.getOrNull()
             if (res is OpenStageResult.Allowed) {
-                delay(60L)
-                minimizeCockpitWindows(navigator)
-                if (autoStartDebate) {
-                    startWeeklyDebate()
-                }
+                debateStageOpen = true
             } else {
-                _state.update {
-                    it.copy(
-                        activeTopTab = SpatialTopTab.WATCHLIST,
-                        workbenchOpen = false,
-                    )
-                }
-            }
-        }
-    }
-
-    /**
-     * Top Tab 3 (`空间组件`): Enter normal real-world VST Stage (`STAGE_MIXED_RESEARCH`) where the user can pick
-     * any stock's 45-source mini-cards, drag them freely in 3D space, and pin/anchor them in the room.
-     */
-    fun switchToSpatialWidgetsTab(navigator: SpatialNavigator) {
-        _state.update {
-            it.copy(
-                activeTopTab = SpatialTopTab.WIDGETS,
-                workbenchOpen = false,
-                mixedStageActive = true,
-                widgetDrawerVisible = true,
-                expandedCardKey = null,
-                showWidgetCatalogWindow = false,
-            )
-        }
-        loadSpatialWidgets(refreshData = true)
-        startWidgetAutoRefresh()
-        scope.launch {
-            val res = runCatching {
-                navigator.openStage(
-                    STAGE_MIXED_RESEARCH,
-                    style = StageStyle.Mixed,
-                    upperLimbRenderMode = UpperLimbRenderMode.Visible,
-                )
-            }.getOrNull()
-            if (res is OpenStageResult.Allowed) {
-                delay(60L)
-                minimizeCockpitWindows(navigator)
-            } else {
+                debateStageOpen = false
                 widgetRefreshJob?.cancel()
-                _state.update {
-                    it.copy(
-                        activeTopTab = SpatialTopTab.WATCHLIST,
-                        mixedStageActive = false,
-                    )
-                }
+                _state.update { it.copy(mixedStageActive = false) }
+            }
+            if (autoStartDebate) {
+                startWeeklyDebate()
             }
         }
     }
 
     /**
-     * Safety net when the user exits an immersive Stage via PICO system Home / Back gesture:
-     * restores the 3-screen `自选` cockpit so windows never stay minimized.
+     * Safety net when the user exits the `推演` Stage via PICO system Home / Back gesture.
      */
     fun onStageDisposedExternally(disposedTab: SpatialTopTab, navigator: SpatialNavigator) {
+        debateStageOpen = false
         if (_state.value.activeTopTab == disposedTab) {
             widgetRefreshJob?.cancel()
             _state.update {
@@ -306,19 +258,21 @@ object WorkbenchStore {
                     activeTopTab = SpatialTopTab.WATCHLIST,
                     workbenchOpen = false,
                     mixedStageActive = false,
+                    widgetDrawerVisible = false,
                     expandedCardKey = null,
+                    showWidgetCatalogWindow = false,
+                    lightsOutDimmingActive = false,
                 )
             }
-            scope.launch {
-                restoreCockpitWindows(navigator)
-            }
+            runCatching { navigator.closeWindowContainer(CONTAINER_DEBATE_REPORT, TAG_DEBATE_REPORT) }
+            runCatching { navigator.closeWindowContainer(CONTAINER_WIDGET_CATALOG, TAG_WIDGET_CATALOG) }
+            runCatching { navigator.closeWindowContainer(CONTAINER_DEBATE_WORKBENCH, TAG_DEBATE_WORKBENCH) }
         }
     }
 
     /**
      * Called when the primary `CenterMarketWindow` is closed/destroyed so all companion windows
-     * (`LeftWatchlistWindow`, `RightNewsWindow`, `DebateWorkbenchWindow`, `DebateReportWindow`,
-     * `WidgetCatalogWindow`) and `MixedResearchStage` close synchronously with zero orphan windows.
+     * and the `推演` Stage close synchronously with zero orphan windows.
      */
     fun closeAllCompanionContainersOnMainExit(
         navigator: SpatialNavigator,
@@ -329,6 +283,7 @@ object WorkbenchStore {
         }
         widgetRefreshJob?.cancel()
         initialSideWindowsDispatched = false
+        debateStageOpen = false
         _state.update {
             it.copy(
                 activeTopTab = SpatialTopTab.WATCHLIST,
@@ -338,6 +293,8 @@ object WorkbenchStore {
                 showWidgetCatalogWindow = false,
                 showStageWidgetPicker = false,
                 mixedStageActive = false,
+                widgetDrawerVisible = false,
+                lightsOutDimmingActive = false,
             )
         }
         scope.launch {
@@ -438,8 +395,8 @@ object WorkbenchStore {
                 }
                 val keptSelected = if (initialBoot) emptyList() else cur.selectedSymbols.filter { it in validCodes }
                 val nextSelected = when {
-                    keptSelected.isNotEmpty() -> keptSelected
-                    nextFocus.isNotEmpty() -> listOf(nextFocus)
+                    initialBoot && nextFocus.isNotEmpty() -> listOf(nextFocus)
+                    !initialBoot -> keptSelected
                     else -> emptyList()
                 }
                 _state.update {
@@ -483,6 +440,7 @@ object WorkbenchStore {
                 selectedSymbols = nextSelected,
                 centerPageIndex = targetPage,
                 expandedCardKey = null,
+                lightsOutDimmingActive = false,
             )
         }
         if (changedSet) {
@@ -496,28 +454,32 @@ object WorkbenchStore {
     }
 
     /**
-     * Left Window checkbox toggle: add or remove stock from simultaneous multi-stock Center display.
+     * Left Window `+` / `-` toggle: add or remove stock from Center display (allowed down to 0 empty canvas).
      */
     fun toggleMultiSelectStock(symbol: String) {
         val cur = _state.value
         val nextSelected = if (symbol in cur.selectedSymbols) {
-            if (cur.selectedSymbols.size <= 1) cur.selectedSymbols else cur.selectedSymbols - symbol
+            cur.selectedSymbols - symbol
         } else {
             cur.selectedSymbols + symbol
         }
-        val nextFocus = if (cur.focusSymbol in nextSelected) cur.focusSymbol else nextSelected.firstOrNull().orEmpty()
+        val nextFocus = when {
+            cur.focusSymbol in nextSelected -> cur.focusSymbol
+            nextSelected.isNotEmpty() -> nextSelected.first()
+            else -> cur.focusSymbol
+        }
         val maxPage = ((nextSelected.size - 1).coerceAtLeast(0)) / 4
         _state.update {
             it.copy(
                 selectedSymbols = nextSelected,
                 focusSymbol = nextFocus,
                 centerPageIndex = it.centerPageIndex.coerceIn(0, maxPage),
+                marketPanels = if (nextSelected.isEmpty()) emptyList() else it.marketPanels.filter { p -> p.symbol in nextSelected },
+                lightsOutDimmingActive = if (nextFocus != cur.focusSymbol) false else it.lightsOutDimmingActive,
             )
         }
         refreshCenterMarketPanels()
-        if (_state.value.newsScopeAllSelected || nextFocus != cur.focusSymbol) {
-            refreshNewsFeed()
-        }
+        refreshNewsFeed()
         if (nextFocus != cur.focusSymbol) {
             refreshNearStageCards()
         }
@@ -648,10 +610,12 @@ object WorkbenchStore {
 
     fun refreshNewsFeed() {
         val cur = _state.value
-        val targetSyms = if (cur.newsScopeAllSelected) {
-            cur.selectedSymbols.take(4)
-        } else {
-            listOfNotNull(cur.focusSymbol.takeIf { it.isNotBlank() })
+        // Automatically show multi-stock news whenever multiple stocks are selected; no manual toggle needed.
+        val targetSyms = when {
+            cur.selectedSymbols.size > 1 -> cur.selectedSymbols.take(4)
+            cur.selectedSymbols.size == 1 -> listOf(cur.selectedSymbols.first())
+            cur.focusSymbol.isNotBlank() -> listOf(cur.focusSymbol)
+            else -> emptyList()
         }
         if (targetSyms.isEmpty()) return
         scope.launch {
@@ -673,7 +637,10 @@ object WorkbenchStore {
     fun toggleExpandedNearCard(cardKey: String?) {
         _state.update { cur ->
             val next = if (cardKey == null || cur.expandedCardKey == cardKey) null else cardKey
-            cur.copy(expandedCardKey = next)
+            cur.copy(
+                expandedCardKey = next,
+                lightsOutDimmingActive = if (next != null) false else cur.lightsOutDimmingActive,
+            )
         }
     }
 
@@ -682,6 +649,7 @@ object WorkbenchStore {
             it.copy(
                 expandedCardKey = cardKey,
                 nearPopupMode = if (cardKey == "LIVE_LOG") "LIVE_LOG" else "REPORT",
+                lightsOutDimmingActive = if (cardKey != null) false else it.lightsOutDimmingActive,
             )
         }
     }
@@ -692,6 +660,8 @@ object WorkbenchStore {
                 nearPopupMode = "REPORT",
                 inspectingRunId = null,
                 expandedCardKey = sectionKey,
+                widgetDrawerVisible = false,
+                lightsOutDimmingActive = false,
             )
         }
         refreshNearStageCards(predictionId = predictionId)
@@ -703,6 +673,8 @@ object WorkbenchStore {
                 nearPopupMode = "LIVE_LOG",
                 inspectingRunId = runId,
                 expandedCardKey = "LIVE_LOG",
+                widgetDrawerVisible = false,
+                lightsOutDimmingActive = false,
             )
         }
     }
@@ -726,7 +698,10 @@ object WorkbenchStore {
         refreshNearStageCards(predictionId = predictionId)
     }
 
-    fun refreshNearStageCards(predictionId: Int? = null) {
+    fun refreshNearStageCards(
+        predictionId: Int? = null,
+        onLoaded: ((NearStageState) -> Unit)? = null,
+    ) {
         val sym = _state.value.focusSymbol
         if (sym.isBlank()) return
         scope.launch {
@@ -746,6 +721,7 @@ object WorkbenchStore {
                         activeDebateRun = hydratedRun ?: it.activeDebateRun?.takeIf { r -> r.status == "RUNNING" && r.symbol == sym },
                     )
                 }
+                onLoaded?.invoke(stage)
                 if (stage.activeRun?.status == "RUNNING") {
                     monitorDebateRun(stage.activeRun.id)
                 }
@@ -765,6 +741,7 @@ object WorkbenchStore {
         _state.update {
             it.copy(
                 statusBanner = null,
+                lightsOutDimmingActive = false,
                 activeDebateRun = DebateRunSnap(
                     id = -1,
                     symbol = sym,
@@ -831,7 +808,20 @@ object WorkbenchStore {
                         loadSettings()
                         refreshWatchlist(silent = true)
                         refreshCenterMarketPanels()
-                        refreshNearStageCards(predictionId = run.predictionId)
+                        refreshNearStageCards(predictionId = run.predictionId) { stage ->
+                            val completedVer = stage.versions.firstOrNull { it.id == run.predictionId }
+                                ?: stage.versions.firstOrNull()
+                            val completedRating = completedVer?.lightsRating?.takeIf { it.isNotBlank() }
+                                ?: stage.lightsRating
+                            val cur = _state.value
+                            if (
+                                cur.activeTopTab == SpatialTopTab.DEBATE &&
+                                cur.focusSymbol == run.symbol &&
+                                AppColors.isLightsOutWarning(completedRating)
+                            ) {
+                                _state.update { it.copy(lightsOutDimmingActive = true) }
+                            }
+                        }
                         delay(1_200L)
                         _state.update { cur ->
                             if (cur.activeDebateRun?.id == run.id && cur.activeDebateRun.status == "COMPLETED") {
@@ -852,7 +842,12 @@ object WorkbenchStore {
     fun runMidweekPatrol(userNote: String = "") {
         val pid = _state.value.nearStage?.selectedPredictionId ?: return
         scope.launch {
-            _state.update { it.copy(busyActionLabel = "正在执行盘中 T+1 纪律快检 & 联网查证...") }
+            _state.update {
+                it.copy(
+                    busyActionLabel = "正在执行盘中 T+1 纪律快检 & 联网查证...",
+                    lightsOutDimmingActive = false,
+                )
+            }
             val payload = JSONObject().apply {
                 put("prediction_id", pid)
                 put("user_note", userNote)
@@ -872,7 +867,12 @@ object WorkbenchStore {
     fun runWeekendReview() {
         val pid = _state.value.nearStage?.selectedPredictionId ?: return
         scope.launch {
-            _state.update { it.copy(busyActionLabel = "正在执行周末开卷复盘与盲点记忆证伪...") }
+            _state.update {
+                it.copy(
+                    busyActionLabel = "正在执行周末开卷复盘与盲点记忆证伪...",
+                    lightsOutDimmingActive = false,
+                )
+            }
             val payload = JSONObject().put("prediction_id", pid)
             PythonBridge.call(appContext, "run_weekend_review", payload).onSuccess {
                 _state.update { it.copy(busyActionLabel = null, expandedCardKey = "REVIEW") }
@@ -918,8 +918,21 @@ object WorkbenchStore {
             }
             PythonBridge.call(appContext, "add_watchlist", payload).onSuccess { data ->
                 val addedCode = data.optString("symbol", symbol)
-                _state.update { it.copy(showAddStockModal = false, searchCandidates = emptyList(), focusSymbol = addedCode) }
+                _state.update { cur ->
+                    val nextSelected = if (cur.selectedSymbols.size <= 1) listOf(addedCode)
+                    else if (addedCode in cur.selectedSymbols) cur.selectedSymbols
+                    else cur.selectedSymbols + addedCode
+                    cur.copy(
+                        showAddStockModal = false,
+                        searchCandidates = emptyList(),
+                        focusSymbol = addedCode,
+                        selectedSymbols = nextSelected,
+                        lightsOutDimmingActive = false,
+                    )
+                }
                 refreshWatchlist()
+                refreshCenterMarketPanels()
+                refreshNewsFeed()
                 showBanner("已添加自选股 ${data.optString("name")} ($addedCode)")
             }.onFailure { err ->
                 showBanner("添加失败：${err.message}")
@@ -929,8 +942,33 @@ object WorkbenchStore {
 
     fun removeStockFromWatchlist(symbol: String) {
         scope.launch {
+            val targetName = _state.value.watchlist.firstOrNull { it.symbol == symbol }?.name ?: symbol
             PythonBridge.call(appContext, "remove_watchlist", JSONObject().put("symbol", symbol)).onSuccess {
-                refreshWatchlist()
+                _state.update { cur ->
+                    val remainingWatchlist = cur.watchlist.filterNot { it.symbol == symbol }
+                    val remainingSelected = cur.selectedSymbols.filterNot { it == symbol }.ifEmpty {
+                        remainingWatchlist.firstOrNull()?.let { listOf(it.symbol) } ?: emptyList()
+                    }
+                    val nextFocus = if (cur.focusSymbol == symbol || cur.focusSymbol !in remainingSelected) {
+                        remainingSelected.firstOrNull().orEmpty()
+                    } else {
+                        cur.focusSymbol
+                    }
+                    cur.copy(
+                        watchlist = remainingWatchlist,
+                        selectedSymbols = remainingSelected,
+                        focusSymbol = nextFocus,
+                        marketPanels = cur.marketPanels.filterNot { it.symbol == symbol },
+                        lightsOutDimmingActive = false,
+                    )
+                }
+                refreshWatchlist(silent = true)
+                refreshCenterMarketPanels()
+                refreshNewsFeed()
+                refreshNearStageCards()
+                showBanner("已从自选移除 $targetName ($symbol)")
+            }.onFailure { err ->
+                showBanner("删去自选失败：${err.message}")
             }
         }
     }
