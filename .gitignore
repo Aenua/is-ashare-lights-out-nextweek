@@ -45,3 +45,14 @@ logs/
 .idea/
 .DS_Store
 Thumbs.db
+
+# PICO Spatial XR Android Build Artifacts
+pico-xr/.gradle/
+pico-xr/build/
+pico-xr/app/build/
+pico-xr/local.properties
+pico-xr/performance-check/
+pico-xr/GEMINI.md
+*.apk
+*.aab
+

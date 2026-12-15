@@ -34,6 +34,8 @@ EM_HEADERS = {
 
 
 def _em_secid(code: str, market: str) -> str:
+    if market == "hk":
+        return f"116.{code}"
     return f"1.{code}" if market == "sh" else f"0.{code}"
 
 

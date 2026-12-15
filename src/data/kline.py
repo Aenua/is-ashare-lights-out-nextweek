@@ -14,9 +14,12 @@ from src.data.symbols import normalize_a_share_symbol
 logger = logging.getLogger(__name__)
 
 TX_KLINE_URL = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
+TX_HK_KLINE_URL = "https://web.ifzq.gtimg.cn/appstock/app/hkfqkline/get"
 TX_INTRADAY_5D_URL = "https://web.ifzq.gtimg.cn/appstock/app/day/query"
 EM_KLINE_URL = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
+EM_DELAY_KLINE_URL = "https://push2delay.eastmoney.com/api/qt/stock/kline/get"
 EM_TRENDS_URL = "https://push2his.eastmoney.com/api/qt/stock/trends2/get"
+EM_DELAY_TRENDS_URL = "https://push2delay.eastmoney.com/api/qt/stock/trends2/get"
 SINA_KLINE_URL = "https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData"
 HEADERS = {
     "User-Agent": (
@@ -33,13 +36,16 @@ EM_HEADERS = {
 
 def _to_tx_code(symbol: str) -> str:
     s = symbol.strip()
-    if s.lower().startswith(("sh", "sz", "bj")):
+    if s.lower().startswith(("sh", "sz", "bj", "hk")):
         return s.lower()
     return normalize_a_share_symbol(s).tx_code
 
 
 def _to_em_secid(tx_code: str) -> str:
-    prefix = "1" if tx_code.startswith("sh") else "0"
+    low = tx_code.lower()
+    if low.startswith("hk"):
+        return f"116.{tx_code[2:]}"
+    prefix = "1" if low.startswith("sh") else "0"
     return f"{prefix}.{tx_code[2:]}"
 
 
@@ -89,16 +95,19 @@ async def _fetch_em_kline_async(
         "fields1": "f1,f2,f3,f4,f5,f6",
         "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61",
     }
-    try:
-        async with httpx.AsyncClient(timeout=timeout, trust_env=False, headers=EM_HEADERS) as client:
-            resp = await client.get(EM_KLINE_URL, params=params)
-            resp.raise_for_status()
-            payload = resp.json()
-        raw_lines = (payload.get("data") or {}).get("klines") or []
-        return parse_em_kline_rows(raw_lines)
-    except Exception as exc:
-        logger.debug("_fetch_em_kline_async(%s) fallback to Tencent: %s", tx_code, exc)
-        return []
+    for em_url in (EM_KLINE_URL, EM_DELAY_KLINE_URL):
+        try:
+            async with httpx.AsyncClient(timeout=timeout, trust_env=False, headers=EM_HEADERS) as client:
+                resp = await client.get(em_url, params=params)
+                resp.raise_for_status()
+                payload = resp.json()
+            raw_lines = (payload.get("data") or {}).get("klines") or []
+            bars = parse_em_kline_rows(raw_lines)
+            if bars:
+                return bars
+        except Exception as exc:
+            logger.debug("_fetch_em_kline_async(%s, %s) fallback: %s", tx_code, em_url, exc)
+    return []
 
 
 def enrich_bars_turnover(
@@ -125,8 +134,9 @@ def enrich_bars_turnover(
 
 def parse_tx_kline_rows(raw_rows: list[list[Any]], tx_code: str = "") -> list[dict[str, Any]]:
     bars: list[dict[str, Any]] = []
-    # Tencent fqkline reports STAR Market (sh688/sh689) volume in SHARES instead of LOTS (100 shares)
-    vol_div = 100.0 if str(tx_code or "").lower().startswith(("sh688", "sh689")) else 1.0
+    low_tx = str(tx_code or "").lower()
+    # Tencent fqkline reports STAR Market (sh688/sh689) and HK (hk*) volume in SHARES instead of LOTS (100 shares)
+    vol_div = 100.0 if low_tx.startswith(("sh688", "sh689", "hk")) else 1.0
     for row in raw_rows:
         if not isinstance(row, list) or len(row) < 6:
             continue
@@ -155,16 +165,19 @@ async def _fetch_tx_kline_chunk(
     adj_param: str,
     end_date: str = "",
 ) -> list[dict[str, Any]]:
-    if adj_param:
-        param = f"{tx_code},{period},,{end_date},{count},{adj_param}"
+    is_hk = tx_code.lower().startswith("hk")
+    target_url = TX_HK_KLINE_URL if is_hk else TX_KLINE_URL
+    eff_adj = (adj_param or "qfq") if is_hk else adj_param
+    if eff_adj:
+        param = f"{tx_code},{period},,{end_date},{count},{eff_adj}"
     else:
         param = f"{tx_code},{period},,{end_date},{count}"
-    resp = await client.get(TX_KLINE_URL, params={"param": param})
+    resp = await client.get(target_url, params={"param": param})
     resp.raise_for_status()
     payload = resp.json()
     node = (payload.get("data") or {}).get(tx_code) or {}
     if adj_param:
-        key_candidates = [f"{adj_param}{period}", period]
+        key_candidates = [f"{adj_param}{period}", period, f"qfq{period}"]
     else:
         key_candidates = [period, f"qfq{period}"]
     raw_rows: list[list[Any]] = []
@@ -172,7 +185,20 @@ async def _fetch_tx_kline_chunk(
         if k in node and isinstance(node[k], list):
             raw_rows = node[k]
             break
-    return parse_tx_kline_rows(raw_rows, tx_code=tx_code)
+    bars = parse_tx_kline_rows(raw_rows, tx_code=tx_code)
+    # NEEQ stocks (e.g. 874660 小鸟科技) are indexed under `nq{code}` on Tencent fqkline
+    if not bars and tx_code.lower().startswith("bj") and not tx_code.lower().startswith("bj920"):
+        nq_code = "nq" + tx_code[2:]
+        nq_param = f"{nq_code},{period},,{end_date},{count},{adj_param}" if adj_param else f"{nq_code},{period},,{end_date},{count}"
+        nq_resp = await client.get(TX_KLINE_URL, params={"param": nq_param})
+        nq_resp.raise_for_status()
+        nq_node = (nq_resp.json().get("data") or {}).get(nq_code) or {}
+        for k in key_candidates:
+            if k in nq_node and isinstance(nq_node[k], list):
+                bars = parse_tx_kline_rows(nq_node[k], tx_code=nq_code)
+                if bars:
+                    break
+    return bars
 
 
 async def _fetch_sina_kline_async(
@@ -461,8 +487,9 @@ def parse_em_trends_rows(
     return points
 
 
-def parse_tx_intraday_days(raw_days: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def parse_tx_intraday_days(raw_days: list[dict[str, Any]], tx_code: str = "") -> list[dict[str, Any]]:
     """Parse Tencent `app/day/query` multi-day intraday data into chronological minute points."""
+    max_hhmm = "1610" if str(tx_code or "").lower().startswith("hk") else "1500"
     sorted_days = sorted(
         [d for d in raw_days if isinstance(d, dict) and d.get("date")],
         key=lambda x: str(x.get("date")),
@@ -490,8 +517,8 @@ def parse_tx_intraday_days(raw_days: list[dict[str, Any]]) -> list[dict[str, Any
                 continue
             hhmm = parts[0].strip()
             if len(hhmm) == 4 and hhmm.isdigit():
-                # Keep standard continuous-auction trading minutes 09:30~15:00
-                if hhmm < "0930" or hhmm > "1500":
+                # Keep continuous-auction trading minutes (A-share 09:30~15:00 skipping 15:05 STAR fixed-price, HKEX up to 16:00)
+                if hhmm < "0930" or hhmm > max_hhmm:
                     continue
                 time_str = f"{hhmm[:2]}:{hhmm[2:]}"
             else:
@@ -675,25 +702,26 @@ def parse_sina_5m_rows(raw_rows: list[dict[str, Any]], max_days: int = 20) -> li
 
 async def _fetch_intraday_1m_async(tx_code: str, timeout: float = 8.0) -> tuple[list[dict[str, Any]], str]:
     """Fetch recent 5 trading days of 1-minute intraday data (Eastmoney primary, Tencent fallback)."""
-    try:
-        params = {
-            "fields1": "f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13",
-            "fields2": "f51,f52,f53,f54,f55,f56,f57,f58",
-            "ndays": "5",
-            "secid": _to_em_secid(tx_code),
-        }
-        async with httpx.AsyncClient(timeout=timeout, trust_env=False, headers=EM_HEADERS) as client:
-            resp = await client.get(EM_TRENDS_URL, params=params)
-            resp.raise_for_status()
-            payload = resp.json()
-        data_node = payload.get("data") or {}
-        raw_trends = data_node.get("trends") or []
-        pre_close = data_node.get("preClose")
-        points = parse_em_trends_rows(raw_trends, latest_pre_close=float(pre_close) if pre_close else None)
-        if points:
-            return points, "eastmoney_intraday_1m"
-    except Exception as exc:
-        logger.debug("Eastmoney 1m intraday(%s) fallback to Tencent: %s", tx_code, exc)
+    params = {
+        "fields1": "f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13",
+        "fields2": "f51,f52,f53,f54,f55,f56,f57,f58",
+        "ndays": "5",
+        "secid": _to_em_secid(tx_code),
+    }
+    for em_url in (EM_TRENDS_URL, EM_DELAY_TRENDS_URL):
+        try:
+            async with httpx.AsyncClient(timeout=timeout, trust_env=False, headers=EM_HEADERS) as client:
+                resp = await client.get(em_url, params=params)
+                resp.raise_for_status()
+                payload = resp.json()
+            data_node = payload.get("data") or {}
+            raw_trends = data_node.get("trends") or []
+            pre_close = data_node.get("preClose")
+            points = parse_em_trends_rows(raw_trends, latest_pre_close=float(pre_close) if pre_close else None)
+            if points:
+                return points, "eastmoney_intraday_1m"
+        except Exception as exc:
+            logger.debug("Eastmoney 1m intraday(%s, %s) fallback: %s", tx_code, em_url, exc)
 
     try:
         async with httpx.AsyncClient(timeout=timeout, trust_env=False, headers=HEADERS) as client:
@@ -701,7 +729,7 @@ async def _fetch_intraday_1m_async(tx_code: str, timeout: float = 8.0) -> tuple[
             resp.raise_for_status()
             payload = resp.json()
         node = (payload.get("data") or {}).get(tx_code) or {}
-        points = parse_tx_intraday_days(node.get("data") or [])
+        points = parse_tx_intraday_days(node.get("data") or [], tx_code=tx_code)
         if points:
             return points, "tencent_intraday_1m"
     except Exception as exc:
@@ -719,26 +747,27 @@ async def _fetch_intraday_5m_async(
     max_days = max(5, min(30, int(days)))
     lmt = (max_days + 2) * 48
 
-    try:
-        params = {
-            "secid": _to_em_secid(tx_code),
-            "klt": "5",
-            "fqt": "1",
-            "lmt": str(lmt),
-            "end": "20500101",
-            "fields1": "f1,f2,f3,f4,f5,f6",
-            "fields2": "f51,f52,f53,f54,f55,f56,f57,f58",
-        }
-        async with httpx.AsyncClient(timeout=timeout, trust_env=False, headers=EM_HEADERS) as client:
-            resp = await client.get(EM_KLINE_URL, params=params)
-            resp.raise_for_status()
-            payload = resp.json()
-        klines = (payload.get("data") or {}).get("klines") or []
-        points = parse_em_5m_rows(klines, max_days=max_days)
-        if points:
-            return points, "eastmoney_intraday_5m"
-    except Exception as exc:
-        logger.debug("Eastmoney 5m intraday(%s) fallback to Sina: %s", tx_code, exc)
+    params_5m = {
+        "secid": _to_em_secid(tx_code),
+        "klt": "5",
+        "fqt": "1",
+        "lmt": str(lmt),
+        "end": "20500101",
+        "fields1": "f1,f2,f3,f4,f5,f6",
+        "fields2": "f51,f52,f53,f54,f55,f56,f57,f58",
+    }
+    for em_url in (EM_KLINE_URL, EM_DELAY_KLINE_URL):
+        try:
+            async with httpx.AsyncClient(timeout=timeout, trust_env=False, headers=EM_HEADERS) as client:
+                resp = await client.get(em_url, params=params_5m)
+                resp.raise_for_status()
+                payload = resp.json()
+            klines = (payload.get("data") or {}).get("klines") or []
+            points = parse_em_5m_rows(klines, max_days=max_days)
+            if points:
+                return points, "eastmoney_intraday_5m"
+        except Exception as exc:
+            logger.debug("Eastmoney 5m intraday(%s, %s) fallback: %s", tx_code, em_url, exc)
 
     try:
         sina_headers = {"User-Agent": HEADERS["User-Agent"], "Referer": "https://finance.sina.com.cn/"}

@@ -192,6 +192,18 @@ Prompts are split so open-source users or external agents can modify analytical 
 | `usage_events` | Append-only per-operation billing ledger (`id`, `op_type` in `DEBATE/CHECK/REVISE/REVIEW`, `op_label`, `symbol`, `stock_name`, `ref_id`, `token_usage_json`, `created_at`). |
 | `app_settings` | Key-value configuration (`gemini_api_key`, `gemini_model`, `cleaning_gemini_model`, `gemini_proxy`, `prompt_overrides_json`, fee rates, etc.). |
 | `data_cache` | TTL JSON cache for market-wide feeds (`cache_key`, `payload_json`, `fetched_at`, `expires_at`). |
+| `xr_spatial_widgets` | PICO Spatial XR 45-source anchored widget instances (`source_key`, `scope`, `bind_mode` in `MARKET/FOLLOW_FOCUS/PINNED`, `pinned_symbol`, `template_type`, `anchor_uuid`, `pos_x/y/z`, `rot_pitch/yaw/roll`, `scale`). |
+
+---
+
+## 6.5 PICO OS 6 Spatial XR Presentation Layer (`pico-xr/` & `src/xr_bridge.py`)
+
+- **Monorepo Zero-Duplication Rule**: XR is strictly a spatial presentation layer (`pico-xr/`, package `com.aenua.lightsout.xr`) embedding the exact same Python `src/` engine inside the APK via **Chaquopy (Python 3.12)** and calling `src/xr_bridge.py` (`call_json(action, payload_json)` on a single persistent background `asyncio` loop). Never duplicate financial calculations, `T+1` math, or debate prompts in Kotlin.
+- **3-Tab Native Spatial Architecture** (driven by a floating `#1C1C1E` `Augment` dark tab bar `[ 自选 | 推演 | 空间组件 ]` above `CenterMarketWindow`):
+  1. **Tab 1 `自选` (Default Shared Space 3-Screen Cockpit)**: Auto-opens `LeftWatchlistWindow` (`330×820 dp`, long-press drag-to-reorder across A-Share, STAR, NEEQ & HKEX stocks), `CenterMarketWindow` (`1280×820 dp` up to `1800 dp` dynamic vertical multi-stock stacking with a shared master timeline range slider), and `RightNewsWindow` (`380×820 dp` announcements, stock news & 7×24 CLS telegraph).
+  2. **Tab 2 `推演` (`ImmersiveDebateStage`)**: Transitions into a darkened immersive spotlight scene (`Brightness.Dark` + theatrical dark dome preserving real hands) with frameless standalone desktop `.pred-card`s at **`40 cm` (`0.40 m`)** direct finger-poke reach (`+` launch card -> adjacent rising-liquid running card -> completed history cards -> near-ground editorial report popup) under an **overhead volumetric spotlight beam** reacting to the verdict (brightens on bullish, extinguishes on bearish, flickers like a broken bulb on volatile/neutral).
+  3. **Tab 3 `空间组件` (`MixedResearchStage`)**: Normal bright real-world VST (`StageStyle.Mixed`) where users can pick any stock's **45-source mini-cards** (`12` market-wide + `33` stock-level across multiple stocks), freely drag them in 3D room coordinates, and pin them in space (`WorldAnchor` + SQLite pose persistence).
+- **SpatialUI Hard Constraint**: Inside `pico-xr/`, all 2D UI uses `com.pico.spatial.ui.design.*` wrapped in `PicoTheme`; `androidx.compose.material*` is forbidden. See `pico-xr/AGENTS.md`.
 
 ---
 

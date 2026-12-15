@@ -174,6 +174,25 @@ CREATE TABLE IF NOT EXISTS usage_events (
 
 CREATE INDEX IF NOT EXISTS idx_usage_events_id_desc ON usage_events(id DESC);
 CREATE INDEX IF NOT EXISTS idx_usage_events_ref ON usage_events(op_type, ref_id);
+
+CREATE TABLE IF NOT EXISTS xr_spatial_widgets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    anchor_uuid TEXT NOT NULL DEFAULT '',
+    source_key TEXT NOT NULL,
+    bind_mode TEXT NOT NULL DEFAULT 'FOLLOW_FOCUS' CHECK (bind_mode IN ('GLOBAL', 'FOLLOW_FOCUS', 'PINNED')),
+    pinned_symbol TEXT NOT NULL DEFAULT '',
+    pos_x REAL NOT NULL DEFAULT 0.0,
+    pos_y REAL NOT NULL DEFAULT 1.35,
+    pos_z REAL NOT NULL DEFAULT -1.45,
+    rot_pitch REAL NOT NULL DEFAULT 0.0,
+    rot_yaw REAL NOT NULL DEFAULT 0.0,
+    rot_roll REAL NOT NULL DEFAULT 0.0,
+    scale REAL NOT NULL DEFAULT 1.0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_xr_widgets_source ON xr_spatial_widgets(source_key);
 """
 
 
