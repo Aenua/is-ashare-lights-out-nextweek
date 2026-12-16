@@ -530,7 +530,8 @@ object WorkbenchStore {
                 )
             )
         }
-        scheduleNewsFeedRefresh(delayMs = 160L)
+        // Defer news refresh strictly past the 680ms spatial glide/merge so RightNewsScreen never contends on RenderThread!
+        scheduleNewsFeedRefresh(delayMs = 760L)
     }
 
     /**
@@ -751,7 +752,8 @@ object WorkbenchStore {
                 lightsOutDimmingActive = false,
             )
         }
-        scheduleNewsFeedRefresh(delayMs = 160L)
+        // Defer news refresh strictly past the 680ms spatial glide/merge so RightNewsScreen never contends on RenderThread!
+        scheduleNewsFeedRefresh(delayMs = 760L)
         refreshNearStageCards()
         if (_state.value.mixedStageActive && _state.value.spatialWidgets.any { it.bindMode == "FOLLOW_FOCUS" }) {
             refreshWidgetsData(forceFresh = false)
@@ -797,15 +799,25 @@ object WorkbenchStore {
             )
             hydrateAllBoardsInstant(updated)
         }
+        val affectedBoardId = existingOwner
+            ?: cur.marketBoards.firstOrNull { it.boardId == cur.activeMarketScreenId }?.boardId
+            ?: cur.marketBoards.firstOrNull()?.boardId
+        val prevSymCount = cur.marketBoards.firstOrNull { it.boardId == affectedBoardId }?.selectedSymbols?.size ?: 0
+        val nextSymCount = nextBoards.firstOrNull { it.boardId == affectedBoardId }?.selectedSymbols?.size ?: 0
+        val causesVerticalHeightMorph = prevSymCount != nextSymCount && (prevSymCount >= 3 || nextSymCount >= 3)
+
         if (!isRemoving && allRemaining.isNotEmpty()) {
             refreshCenterMarketPanels(onlyMissingOrStale = true)
         } else if (allRemaining.isEmpty()) {
             marketPanelJob?.cancel()
             _state.update { it.copy(loadingMarket = false) }
         }
-        scheduleNewsFeedRefresh(delayMs = 200L)
+        // Defer RightNewsScreen Python/JSON/RenderThread update past vertical board expansion/shrink (`~680ms`)!
+        scheduleNewsFeedRefresh(delayMs = if (causesVerticalHeightMorph) 740L else 220L)
         if (nextFocus != cur.focusSymbol) {
-            refreshNearStageCards()
+            if (_state.value.activeTopTab == SpatialTopTab.DEBATE || _state.value.workbenchOpen) {
+                refreshNearStageCards()
+            }
             if (_state.value.mixedStageActive && _state.value.spatialWidgets.any { it.bindMode == "FOLLOW_FOCUS" }) {
                 refreshWidgetsData(forceFresh = false)
             }

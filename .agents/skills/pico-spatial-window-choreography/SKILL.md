@@ -16,8 +16,8 @@ Apply these hardware-verified rules whenever building or modifying multi-window 
 ## Core Compositor Constraints (Why Standard Compose Transitions Flash VST)
 
 1. **`PXR-HWUI: Resize` UV Stretch (2–4 VSyncs)**:
-   - Changing an `Augment`'s outer width/height updates the 3D quad immediately while `PXR-HWUI`'s swapchain buffer lags 2–4 VSyncs, stretching the old `UV [0..1]` texture across the new quad.
-   - **Rule**: Keep every `Augment`'s outer width **immutable for life** (`1280.dp` `@wide` vs `780.dp` `@multi`). For vertical multi-stock expansion, step the outer envelope height once before growing and once after shrinking while animating the clipped inner card in 2D.
+   - Changing an `Augment`'s outer width/height while visible updates the 3D quad immediately while `PXR-HWUI`'s swapchain buffer lags 2–4 VSyncs, stretching/squashing the old `UV [0..1]` texture across the new quad.
+   - **Rule**: Keep every `Augment`'s outer width **immutable for life** (`1280.dp` `@wide` vs `780.dp` `@multi`), fit `0..2` stocks inside tight `820.dp` (`303.dp` cells), and perform any `2 ↔ 3+` vertical height reallocation **off-screen on an `alpha = 0f` ping-pong stunt `Augment`** (waiting for `onSizeChanged` measured height + 7 VSyncs before promoting at `zBoost = 0f` with a 6-VSync `-0.45.dp` backing hold, sharing one `BoardModeChoreographer` in `BoardVisualSession`, and trimming retired shells only in post-animation idle so shared `RenderThread` never stalls mid-glide). Never mutate `outerHeightDp` on a shell with `windowAlpha > 0f`.
 
 2. **`SPR-SpriteSurface` Unsorted 3D Depth-Buffer Occlusion (`DepthTest = ON`, `DepthWrite = ON`)**:
    - `SPR` draws `Augment` quads in `WindowManager` window-list order without per-frame back-to-front Z-sorting.
@@ -37,12 +37,19 @@ Apply these hardware-verified rules whenever building or modifying multi-window 
      - **`1 → 2` (`HOLD_WIDE_BACKING_OUT`)**: Hold back `1280.dp` `@wide` at `alpha = 1.0f, z = 14.0.dp` for ~10 VSyncs (`t < 0.16`) behind the waking `1.0f` front wings (`z = 16.4 / 15.2.dp`) before parking `@wide` at `alpha = 0f, z = 6.0.dp`.
      - **`2 → 1` (`PREPARE_WIDE_BACKING_IN`)**: Wake `1280.dp` `@wide` to `alpha = 1.0f, z = 14.0.dp` ~14 VSyncs early (`t >= 0.78`) while 100% covered by the converging `1.0f` docked wings (`x = ±250.dp` -> `[-640..+640 dp]`) before parking the wings at `t = 1.0`.
 
+5. **`WorldScale.Dynamic` Seated Viewing Sphere (`R_eye ≈ 1820 dp`, Right-Handed `+Y = Up` Yaw)**:
+   - `Augment` `Rotation3D(degree, RotationAxis3D.Y)` is right-handed `+Y = Up` (**`+yawDeg > 0` on left panels `x < 0`**, **`-yawDeg < 0` on right panels `x > 0`**). Size the concave tangent-arc viewing radius to **`R_eye ≈ 1820 dp` (~1.32 m)** (`2 boards: ±12.3°`, `3 boards: 0° / ±24.7°`, `5 boards: 0° / ±24.7° / ±49.3°`, rails `±66.8°`) so every board faces the wearer's eyes without over-folding outer rails.
+
+6. **Kotlin 2.0 Compose Conditional-Lambda Slot-Table Stability & Heterogeneous-Height `1 ↔ 2` Morph**:
+   - **Never** pass conditional inline lambdas (`if (cond) { { ... } } else null`) inside `key(slot.instanceKey)` — Kotlin 2.0's Compose compiler emits an asymmetric `startReplaceGroup` only in the `if` branch, shifting the Slot Table and destroying/recreating `SpatialWindow` `Dialog`s (~330 ms freeze) whenever `cond` flips. Pass stable `MutableFloatState` + plain `Boolean` flags and pin sleeping shells to `STATIC_DORMANT_PARKED_POSE`.
+   - When `boardCount <= 2` and a board has `3..5` stocks (`H_max > 820.dp`), pre-warm `@wide`, `@multi_0`, and `@multi_1` outer envelopes to `H_max` in idle (`+740 / +880 ms`, `0` `PXR-HWUI: Resize` during `1 ↔ 2`!), put the **taller** wing at front Z (`16.4.dp > 15.2.dp`), and morph the shorter wing's 2D card height inside `Modifier.layout` while keeping the `1280.dp` backdrop at fixed `.wrapContentSize(align = CenterStart / CenterEnd, unbounded = true).size(1280.dp, wideCardHeightDp)` (`0` recompositions, `0` K-line re-measurements, locked 90fps).
+
 ## Mandatory Implementation Checklist for `1 ↔ 2` In-Wing 2D Morph
 
 - **Resident Pre-Warmed Pool**: Keep `__resident_wide_board__` (`1280.dp`) and `__resident_multi_0__` / `__resident_multi_1__` (`780.dp`) permanently mounted under stable `key(slot.instanceKey)` keys; park dormant slots in `DORMANT_HIDDEN` (`alpha = 0f`, `z = 6.0.dp`, `FLAG_NOT_TOUCHABLE`, suspended `StateFlow` collection, permanently attached `.graphicsLayer`).
 - **Unbounded Slice Alignment**: Render the `1280.dp` backdrop slice inside each `780.dp` wing with:
-  `Modifier.wrapContentWidth(align = if (isLeftMorphWing) Alignment.Start else Alignment.End, unbounded = true).width(1280.dp)`
-  (never `requiredWidth(1280.dp)`, which centers at `-250.dp`).
+  `Modifier.wrapContentSize(align = if (isLeftMorphWing) Alignment.CenterStart else Alignment.CenterEnd, unbounded = true).size(1280.dp, wideCardHeightDp)`
+  (never `requiredWidth(1280.dp)`, which centers at `-250.dp`, and never `fillMaxHeight()` during height morphs, which re-measures K-line charts every frame).
 - **Backdrop Input & Semantics Isolation**: Apply `.clearAndSetSemantics {}` and a passive touch-consuming overlay `Box` over the `1280.dp` backdrop slice so background clicks on the `780.dp` card never fall through.
 
 ## Hardware Verification Commands
