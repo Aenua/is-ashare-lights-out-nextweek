@@ -8115,69 +8115,6 @@ const FALLBACK_PROVIDER_CATALOG = [
     ],
   },
   {
-    id: "deepseek",
-    name: "DeepSeek",
-    vendor: "深度求索",
-    tier: "more",
-    api_key_field: "deepseek_api_key",
-    reasoning_model_field: "deepseek_reasoning_model",
-    fast_model_field: "deepseek_fast_model",
-    base_url_field: "deepseek_base_url",
-    proxy_field: "deepseek_proxy",
-    enable_search_field: "deepseek_enable_search",
-    default_base_url: "https://api.deepseek.com/v1",
-    key_placeholder: "输入 DeepSeek API Key",
-    search_provider_id: "deepseek_search",
-    reasoning_models: [
-      { id: "deepseek-v4-pro", label: "DeepSeek V4 Pro" },
-    ],
-    fast_models: [
-      { id: "deepseek-v4-pro", label: "DeepSeek V4 Pro" },
-    ],
-  },
-  {
-    id: "qwen",
-    name: "千问",
-    vendor: "阿里云百炼",
-    tier: "more",
-    api_key_field: "qwen_api_key",
-    reasoning_model_field: "qwen_model",
-    fast_model_field: "qwen_fast_model",
-    base_url_field: "qwen_base_url",
-    proxy_field: "qwen_proxy",
-    enable_search_field: "qwen_enable_search",
-    default_base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    key_placeholder: "输入阿里云百炼 API Key",
-    search_provider_id: "qwen_search",
-    reasoning_models: [
-      { id: "qwen4-max", label: "Qwen 4 Max" },
-    ],
-    fast_models: [
-      { id: "qwen4-max", label: "Qwen 4 Max" },
-    ],
-  },
-  {
-    id: "volcengine",
-    name: "豆包",
-    vendor: "火山方舟",
-    tier: "more",
-    api_key_field: "volcengine_api_key",
-    reasoning_model_field: "volcengine_model",
-    fast_model_field: "volcengine_fast_model",
-    base_url_field: "volcengine_base_url",
-    proxy_field: "volcengine_proxy",
-    enable_search_field: "volcengine_enable_search",
-    default_base_url: "https://ark.cn-beijing.volces.com/api/v3",
-    key_placeholder: "输入豆包 API Key",
-    search_provider_id: "volcengine_search",
-    reasoning_models: [
-      { id: "doubao-seed-2-1-pro-260915", label: "Doubao Seed 2.1 Pro" },
-    ],
-    fast_models: [
-      { id: "doubao-seed-2-1-pro-260915", label: "Doubao Seed 2.1 Pro" },
-    ],
-  },
-  {
     id: "kimi",
     name: "Kimi",
     vendor: "月之暗面",
@@ -8199,8 +8136,50 @@ const FALLBACK_PROVIDER_CATALOG = [
     ],
   },
   {
+    id: "qwen",
+    name: "千问",
+    vendor: "阿里云百炼",
+    tier: "more",
+    api_key_field: "qwen_api_key",
+    reasoning_model_field: "qwen_model",
+    fast_model_field: "qwen_fast_model",
+    base_url_field: "qwen_base_url",
+    proxy_field: "qwen_proxy",
+    enable_search_field: "qwen_enable_search",
+    default_base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    key_placeholder: "输入千问 API Key",
+    search_provider_id: "qwen_search",
+    reasoning_models: [
+      { id: "qwen4-max", label: "Qwen 4 Max" },
+    ],
+    fast_models: [
+      { id: "qwen4-max", label: "Qwen 4 Max" },
+    ],
+  },
+  {
+    id: "deepseek",
+    name: "DeepSeek",
+    vendor: "深度求索",
+    tier: "more",
+    api_key_field: "deepseek_api_key",
+    reasoning_model_field: "deepseek_reasoning_model",
+    fast_model_field: "deepseek_fast_model",
+    base_url_field: "deepseek_base_url",
+    proxy_field: "deepseek_proxy",
+    enable_search_field: "deepseek_enable_search",
+    default_base_url: "https://api.deepseek.com/v1",
+    key_placeholder: "输入 DeepSeek API Key",
+    search_provider_id: "deepseek_search",
+    reasoning_models: [
+      { id: "deepseek-v4-pro", label: "DeepSeek V4 Pro" },
+    ],
+    fast_models: [
+      { id: "deepseek-v4-pro", label: "DeepSeek V4 Pro" },
+    ],
+  },
+  {
     id: "glm",
-    name: "GLM",
+    name: "智谱",
     vendor: "智谱清言",
     tier: "more",
     api_key_field: "glm_api_key",
@@ -8210,13 +8189,34 @@ const FALLBACK_PROVIDER_CATALOG = [
     proxy_field: "glm_proxy",
     enable_search_field: "glm_enable_search",
     default_base_url: "https://open.bigmodel.cn/api/paas/v4",
-    key_placeholder: "输入智谱 GLM API Key",
+    key_placeholder: "输入智谱 API Key",
     search_provider_id: "glm_search",
     reasoning_models: [
       { id: "glm-5.4", label: "GLM-5.4" },
     ],
     fast_models: [
       { id: "glm-5.4", label: "GLM-5.4" },
+    ],
+  },
+  {
+    id: "volcengine",
+    name: "豆包",
+    vendor: "火山方舟",
+    tier: "more",
+    api_key_field: "volcengine_api_key",
+    reasoning_model_field: "volcengine_model",
+    fast_model_field: "volcengine_fast_model",
+    base_url_field: "volcengine_base_url",
+    proxy_field: "volcengine_proxy",
+    enable_search_field: "volcengine_enable_search",
+    default_base_url: "https://ark.cn-beijing.volces.com/api/v3",
+    key_placeholder: "输入豆包 API Key",
+    search_provider_id: "volcengine_search",
+    reasoning_models: [
+      { id: "doubao-seed-2-1-pro-260915", label: "Doubao Seed 2.1 Pro" },
+    ],
+    fast_models: [
+      { id: "doubao-seed-2-1-pro-260915", label: "Doubao Seed 2.1 Pro" },
     ],
   },
 ];
@@ -8250,7 +8250,50 @@ function stripParentheticalNotes(labelText) {
     .trim();
 }
 
-function populateDynamicModelSelect(selectId, inputId, presets, currentValue, customPlaceholder) {
+const RETIRED_BUILTIN_MODELS = new Set([
+  "gemini-2.5-pro",
+  "gemini-3.1-pro-preview",
+  "gemini-3.8-flash",
+  "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
+  "gemini-4-argon",
+  "gpt-5.2",
+  "o3",
+  "gpt-4o",
+  "gpt-4o-mini",
+  "gpt-6-luna",
+  "claude-opus-4-6",
+  "claude-sonnet-4-6",
+  "claude-haiku-5-5",
+  "claude-haiku-4-5",
+  "deepseek-flash",
+  "deepseek-chat",
+  "deepseek-reasoner",
+  "qwen3.8-max",
+  "qwen3.7-plus",
+  "qwen3.7-flash",
+  "qwen3.5-flash",
+  "qwen-max-latest",
+  "qwen-plus-latest",
+  "qwen-turbo-latest",
+  "doubao-seed-2-1-turbo-260628",
+  "doubao-seed-2-1-lite-260915",
+  "doubao-seed-evolving",
+  "kimi-k3",
+  "kimi-k3.1-pro-highspeed",
+  "kimi-k2-thinking",
+  "kimi-k2-turbo-preview",
+  "moonshot-v1-128k",
+  "moonshot-v1-32k",
+  "glm-5.3",
+  "glm-5.3-flash",
+  "glm-5.3-flashx",
+  "glm-4-plus",
+  "glm-4-air",
+  "glm-4-flash",
+]);
+
+function populateDynamicModelSelect(selectId, inputId, presets, currentValue, customPlaceholder, allowCustomFallback = true) {
   const sel = document.getElementById(selectId);
   const inp = document.getElementById(inputId);
   if (!sel || !inp) return;
@@ -8265,7 +8308,7 @@ function populateDynamicModelSelect(selectId, inputId, presets, currentValue, cu
     sel.value = val;
     inp.value = val;
     inp.style.display = "none";
-  } else if (val) {
+  } else if (val && allowCustomFallback && !RETIRED_BUILTIN_MODELS.has(val)) {
     sel.value = "__custom__";
     inp.value = val;
     inp.style.display = "block";
@@ -8422,6 +8465,7 @@ function openProviderConfigView(providerId, originView = "primary") {
   if (rLabel) rLabel.textContent = "推理与评估";
   if (fLabel) fLabel.textContent = "清洗与检索";
 
+  const configured = hasProviderKeyConfigured(spec);
   const curRModel = state.settings?.[spec.reasoning_model_field] || spec.reasoning_models?.[0]?.id || "";
   const curFModel = state.settings?.[spec.fast_model_field] || spec.fast_models?.[0]?.id || "";
   populateDynamicModelSelect(
@@ -8429,14 +8473,16 @@ function openProviderConfigView(providerId, originView = "primary") {
     "cfg-reasoning-model-input",
     spec.reasoning_models,
     curRModel,
-    isVolc ? "输入豆包模型名或 ep-xxxx 接入点 ID" : `输入 ${spec.name} 模型 ID`
+    isVolc ? "输入豆包模型名或 ep-xxxx 接入点 ID" : `输入 ${spec.name} 模型 ID`,
+    configured
   );
   populateDynamicModelSelect(
     "cfg-fast-model-select",
     "cfg-fast-model-input",
     spec.fast_models,
     curFModel,
-    isVolc ? "输入豆包模型名或 ep-xxxx 接入点 ID" : `输入 ${spec.name} 模型 ID`
+    isVolc ? "输入豆包模型名或 ep-xxxx 接入点 ID" : `输入 ${spec.name} 模型 ID`,
+    configured
   );
 
   const foldWrap = document.getElementById("cfg-baseurl-fold");

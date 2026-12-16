@@ -36,6 +36,7 @@ from src.config import (
     PROVIDER_CATALOG,
     SECRET_SETTING_KEYS,
     UNRECOMMENDED_MODELS_WARNING,
+    XR_PROVIDER_CATALOG,
     resolve_active_provider_id,
     sanitize_settings_for_client,
 )
@@ -2021,7 +2022,7 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
         raw_s = db.get_all_settings()
         return {
             "settings": sanitize_settings_for_client(raw_s),
-            "providers": PROVIDER_CATALOG,
+            "providers": XR_PROVIDER_CATALOG,
             "unrecommended_warning": UNRECOMMENDED_MODELS_WARNING,
             "cloud": {
                 "logged_in": bool((raw_s.get("cloud_auth_token") or "").strip()),
@@ -2044,7 +2045,7 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
         updated = db.update_settings(clean_updates)
         return {
             "settings": sanitize_settings_for_client(updated),
-            "providers": PROVIDER_CATALOG,
+            "providers": XR_PROVIDER_CATALOG,
             "unrecommended_warning": UNRECOMMENDED_MODELS_WARNING,
         }
 
@@ -2146,7 +2147,7 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
             "ok": True,
             "saved": True,
             "settings": sanitize_settings_for_client(updated),
-            "providers": PROVIDER_CATALOG,
+            "providers": XR_PROVIDER_CATALOG,
             "unrecommended_warning": UNRECOMMENDED_MODELS_WARNING,
             "results": results,
         }

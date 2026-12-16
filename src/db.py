@@ -265,11 +265,33 @@ class Database:
                     "INSERT OR IGNORE INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)",
                     (key, default_val, ts),
                 )
-            # Upgrade retired default model ID to gemini-4-carbon automatically
-            conn.execute(
-                "UPDATE app_settings SET value = 'gemini-4-carbon', updated_at = ? WHERE key = 'gemini_model' AND value = 'gemini-2.5-pro'",
-                (ts,),
-            )
+            # Upgrade retired default model IDs seeded by earlier versions automatically
+            stale_model_migrations: list[tuple[str, tuple[str, ...], str]] = [
+                ("gemini_model", ("gemini-2.5-pro", "gemini-3.1-pro-preview", "gemini-3.8-flash", "gemini-4-argon"), "gemini-4-carbon"),
+                ("cleaning_gemini_model", ("gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-4-argon"), "gemini-4-neon"),
+                ("search_gemini_model", ("gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-4-argon"), "gemini-4-neon"),
+                ("chatgpt_model", ("gpt-5.2", "o3", "gpt-4o", "gpt-4o-mini", "gpt-6-luna"), "gpt-6.3-astra"),
+                ("chatgpt_fast_model", ("gpt-5.2", "o3", "gpt-4o", "gpt-4o-mini", "gpt-6-luna"), "gpt-6.1-terra"),
+                ("claude_model", ("claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-5-5", "claude-haiku-4-5"), "claude-opus-5-5"),
+                ("claude_fast_model", ("claude-haiku-5-5", "claude-haiku-4-5", "claude-opus-4-6", "claude-sonnet-4-6"), "claude-sonnet-5-5"),
+                ("deepseek_reasoning_model", ("deepseek-flash", "deepseek-chat", "deepseek-reasoner"), "deepseek-v4-pro"),
+                ("deepseek_fast_model", ("deepseek-flash", "deepseek-chat", "deepseek-reasoner"), "deepseek-v4-pro"),
+                ("deepseek_model", ("deepseek-flash", "deepseek-chat", "deepseek-reasoner"), "deepseek-v4-pro"),
+                ("qwen_model", ("qwen3.8-max", "qwen3.7-plus", "qwen3.7-flash", "qwen3.5-flash", "qwen-max-latest", "qwen-plus-latest", "qwen-turbo-latest"), "qwen4-max"),
+                ("qwen_fast_model", ("qwen3.8-max", "qwen3.7-plus", "qwen3.7-flash", "qwen3.5-flash", "qwen-max-latest", "qwen-plus-latest", "qwen-turbo-latest"), "qwen4-max"),
+                ("volcengine_model", ("doubao-seed-2-1-turbo-260628", "doubao-seed-2-1-lite-260915", "doubao-seed-evolving"), "doubao-seed-2-1-pro-260915"),
+                ("volcengine_fast_model", ("doubao-seed-2-1-turbo-260628", "doubao-seed-2-1-lite-260915", "doubao-seed-evolving"), "doubao-seed-2-1-pro-260915"),
+                ("kimi_model", ("kimi-k3", "kimi-k3.1-pro-highspeed", "kimi-k2-thinking", "kimi-k2-turbo-preview", "moonshot-v1-128k", "moonshot-v1-32k"), "kimi-k3.1-pro"),
+                ("kimi_fast_model", ("kimi-k3", "kimi-k3.1-pro-highspeed", "kimi-k2-thinking", "kimi-k2-turbo-preview", "moonshot-v1-128k", "moonshot-v1-32k"), "kimi-k3.1-pro"),
+                ("glm_model", ("glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-4-plus", "glm-4-air", "glm-4-flash"), "glm-5.4"),
+                ("glm_fast_model", ("glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-4-plus", "glm-4-air", "glm-4-flash"), "glm-5.4"),
+            ]
+            for setting_key, old_vals, target_val in stale_model_migrations:
+                placeholders = ",".join("?" for _ in old_vals)
+                conn.execute(
+                    f"UPDATE app_settings SET value = ?, updated_at = ? WHERE key = ? AND value IN ({placeholders})",
+                    (target_val, ts, setting_key, *old_vals),
+                )
         self._migrate_decouple_watchlist_fk()
         self._migrate_watchlist_sort_order()
         self._migrate_weekly_reviews_v2()

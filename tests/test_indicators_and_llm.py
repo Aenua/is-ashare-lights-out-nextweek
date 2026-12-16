@@ -93,8 +93,9 @@ def test_evaluate_objective_hit() -> None:
     assert evaluate_objective_hit(pred_side, 1.1) == (1, 1)
 
 
-def test_eight_provider_catalog_and_warning_contract() -> None:
-    from src.config import PROVIDER_CATALOG, UNRECOMMENDED_MODELS_WARNING
+def test_eight_provider_catalog_and_warning_contract(tmp_path) -> None:
+    from src.config import PROVIDER_CATALOG, UNRECOMMENDED_MODELS_WARNING, XR_PROVIDER_CATALOG
+    from src.db import Database
 
     expected_warning = (
         "系统锚定顶级模型推理上限，为收敛 Harness Debt 允许模型高自主推演；"
@@ -105,10 +106,16 @@ def test_eight_provider_catalog_and_warning_contract() -> None:
     primary = [p["id"] for p in PROVIDER_CATALOG if p["tier"] == "primary"]
     more = [p["id"] for p in PROVIDER_CATALOG if p["tier"] == "more"]
     assert primary == ["gemini", "chatgpt", "claude"]
-    assert more == ["deepseek", "qwen", "volcengine", "kimi", "glm"]
+    assert more == ["kimi", "qwen", "deepseek", "glm", "volcengine"]
+
+    xr_primary = [p["id"] for p in XR_PROVIDER_CATALOG if p["tier"] == "primary"]
+    xr_more = [p["id"] for p in XR_PROVIDER_CATALOG if p["tier"] == "more"]
+    assert xr_primary == ["gemini", "chatgpt", "claude", "volcengine"]
+    assert xr_more == ["kimi", "qwen", "deepseek", "glm"]
 
     by_id = {p["id"]: p for p in PROVIDER_CATALOG}
     assert by_id["volcengine"]["name"] == "豆包"
+    assert by_id["glm"]["name"] == "智谱"
     assert [m["id"] for m in by_id["gemini"]["reasoning_models"]] == [
         "gemini-4-carbon",
         "gemini-4-neon",
@@ -117,6 +124,24 @@ def test_eight_provider_catalog_and_warning_contract() -> None:
     for more_id in more:
         assert len(by_id[more_id]["reasoning_models"]) == 1
         assert len(by_id[more_id]["fast_models"]) == 1
+
+    # Verify stale fast_model values from earlier DB snapshots migrate cleanly to current flagship presets
+    db = Database(tmp_path / "stale_models.db")
+    db.init_schema()
+    db.update_settings({
+        "qwen_fast_model": "qwen3.7-flash",
+        "deepseek_fast_model": "deepseek-flash",
+        "volcengine_fast_model": "doubao-seed-2-1-turbo-260628",
+        "kimi_fast_model": "kimi-k3",
+        "glm_fast_model": "glm-5.3-flash",
+    })
+    db.init_schema()
+    migrated = db.get_all_settings()
+    assert migrated["qwen_fast_model"] == "qwen4-max"
+    assert migrated["deepseek_fast_model"] == "deepseek-v4-pro"
+    assert migrated["volcengine_fast_model"] == "doubao-seed-2-1-pro-260915"
+    assert migrated["kimi_fast_model"] == "kimi-k3.1-pro"
+    assert migrated["glm_fast_model"] == "glm-5.4"
 
     banned_legacy_or_tiny = {
         "gpt-4o",

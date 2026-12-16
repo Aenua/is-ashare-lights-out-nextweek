@@ -225,8 +225,8 @@ def test_xr_eight_providers_settings_and_verify_and_save(tmp_path: Path, monkeyp
 
     gs = _rpc("get_settings")
     providers = gs["providers"]
-    assert [p["id"] for p in providers if p["tier"] == "primary"] == ["gemini", "chatgpt", "claude"]
-    assert [p["id"] for p in providers if p["tier"] == "more"] == ["deepseek", "qwen", "volcengine", "kimi", "glm"]
+    assert [p["id"] for p in providers if p["tier"] == "primary"] == ["gemini", "chatgpt", "claude", "volcengine"]
+    assert [p["id"] for p in providers if p["tier"] == "more"] == ["kimi", "qwen", "deepseek", "glm"]
     assert gs["unrecommended_warning"] == UNRECOMMENDED_MODELS_WARNING
 
     # Missing key blocks verify_and_save_settings without corrupting DB

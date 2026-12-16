@@ -1594,7 +1594,7 @@ class GLMProviderClient(_BaseOpenAIChatMixin):
     """Zhipu AI BigModel v4 (智谱 GLM) client with native `web_search` Search Pro tool & citations."""
 
     provider_id = "glm"
-    provider_label = "GLM"
+    provider_label = "智谱"
     default_trust_env = False
 
     def __init__(

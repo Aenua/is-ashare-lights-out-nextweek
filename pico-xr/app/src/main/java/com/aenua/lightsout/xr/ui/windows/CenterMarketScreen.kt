@@ -2048,8 +2048,14 @@ private fun CloudAndByokSettingsOverlay(
     var editingProviderId by remember { mutableStateOf(state.cloudAccount.resolvedProvider.ifBlank { "gemini" }) }
 
     val allProviders = state.cloudAccount.providers
-    val primaryProviders = remember(allProviders) { allProviders.filter { it.tier == "primary" } }
-    val moreProviders = remember(allProviders) { allProviders.filter { it.tier == "more" } }
+    val primaryProviders = remember(allProviders) {
+        val base = allProviders.filter { it.tier == "primary" }
+        if (base.any { it.id == "volcengine" }) base
+        else base + allProviders.filter { it.id == "volcengine" }.map { it.copy(tier = "primary") }
+    }
+    val moreProviders = remember(allProviders) {
+        allProviders.filter { it.tier == "more" && it.id != "volcengine" }
+    }
     val editingSpec = remember(allProviders, editingProviderId) { state.cloudAccount.findProvider(editingProviderId) }
 
     var apiKey by remember { mutableStateOf("") }
@@ -2063,11 +2069,22 @@ private fun CloudAndByokSettingsOverlay(
         editingProviderId = spec.id
         byokOriginView = origin
         val vals = state.cloudAccount.settingsValues
+        val configured = state.cloudAccount.isProviderConfigured(spec)
         apiKey = ""
-        reasoningModel = vals[spec.reasoningModelField]?.takeIf { it.isNotBlank() }
-            ?: spec.reasoningModels.firstOrNull()?.id.orEmpty()
-        fastModel = vals[spec.fastModelField]?.takeIf { it.isNotBlank() }
-            ?: spec.fastModels.firstOrNull()?.id.orEmpty()
+        val rPresetIds = spec.reasoningModels.map { it.id }.toSet()
+        val fPresetIds = spec.fastModels.map { it.id }.toSet()
+        val savedR = vals[spec.reasoningModelField]?.trim().orEmpty()
+        val savedF = vals[spec.fastModelField]?.trim().orEmpty()
+        reasoningModel = if (savedR.isNotEmpty() && (savedR in rPresetIds || configured)) {
+            savedR
+        } else {
+            spec.reasoningModels.firstOrNull()?.id.orEmpty()
+        }
+        fastModel = if (savedF.isNotEmpty() && (savedF in fPresetIds || configured)) {
+            savedF
+        } else {
+            spec.fastModels.firstOrNull()?.id.orEmpty()
+        }
         val savedBase = vals[spec.baseUrlField]?.takeIf { it.isNotBlank() } ?: spec.defaultBaseUrl
         baseUrl = savedBase
         showAdvancedGateway = savedBase != spec.defaultBaseUrl
