@@ -314,14 +314,16 @@ class TokenTracker:
                 "tool_prompt_tokens": tool_pt,
             }
         )
-        # Auto-attribute Google Search Grounding fees on direct Gemini calls (e.g. fallback R1 or midweek_revision)
+        # Auto-attribute native web-search fees on direct LLM calls (e.g. fallback R1 or midweek_revision)
         if ws_reqs > 0 and stage not in {
             "gemini_search_r1",
             "gemini_search_r2",
             "midweek_web_search",
             "review_web_search",
         }:
-            self.add_search(ws_reqs, provider="gemini_search")
+            prov_key = str(resp.provider or "gemini").strip().lower()
+            sp_id = "gemini_search" if prov_key == "gemini" else f"{prov_key}_search"
+            self.add_search(ws_reqs, provider=sp_id)
 
     def add_search(self, calls: int = 1, provider: str = "bocha") -> None:
         self.search_calls += max(0, int(calls))
@@ -1082,7 +1084,10 @@ async def run_weekly_debate(
     bocha_bear: list[dict[str, str]] = []
     seen_urls: set[str] = set()
     seen_titles: set[str] = set()
-    search_provider_name = (settings.get("search_provider") or "gemini_search").strip().lower()
+    search_provider_name = (
+        getattr(bocha_client, "search_provider_id", "")
+        or (settings.get("search_provider") or "gemini_search")
+    ).strip().lower()
     stock_industry = (
         (str(stock_row["industry"] or "").strip() if "industry" in stock_row.keys() else "")
         or str((packet.get("profile") or {}).get("industry") or "").strip()
@@ -1091,9 +1096,10 @@ async def run_weekly_debate(
 
     if bocha_client.enabled:
         if isinstance(bocha_client, GeminiSearchClient):
+            s_lbl = getattr(bocha_client, "search_label", "Gemini Search")
             await emit(
                 "bocha_search",
-                f"正在通过 Gemini Search ({bocha_client.model} · 3 路并行 Google 降噪探索) 分别深挖个股催化/互动、反共识暗雷与行业海外链...",
+                f"正在通过 {s_lbl} ({bocha_client.model} · 3 路并行降噪探索) 分别深挖个股催化/互动、反共识暗雷与行业海外链...",
                 None,
             )
         else:
@@ -1256,8 +1262,9 @@ async def run_weekly_debate(
         if not pending_r2_queries:
             await emit("bocha_followup", "首轮 45 源卷宗与增量检索已覆盖核心外部事实，无需额外联网追证（0 次调用）。", None)
         else:
+            s_lbl = getattr(bocha_client, "search_label", "Gemini Search")
             r2_msg = (
-                f"第 2 轮定向追证：通过 Gemini Search ({bocha_client.model}) 启动 {len(pending_r2_queries)} 路并行核查外部事实盲区..."
+                f"第 2 轮定向追证：通过 {s_lbl} ({bocha_client.model}) 启动 {len(pending_r2_queries)} 路并行核查外部事实盲区..."
                 if is_gemini_s
                 else f"第 2 轮定向追证：按裁判检索词追加 {len(pending_r2_queries)} 次联网核查并过滤杂讯..."
             )
@@ -1363,13 +1370,14 @@ async def run_weekly_debate(
     ts = now_iso()
     token_usage = tracker.summary()
     model_cfg = {
+        "reasoning_provider": getattr(gemini_client, "provider_id", settings.get("reasoning_provider", "gemini")),
         "gemini_model": gemini_client.model,
         "deepseek_model": deepseek_client.model,
-        "cleaning_provider": settings.get("cleaning_provider", "gemini"),
+        "cleaning_provider": getattr(deepseek_client, "provider_id", settings.get("cleaning_provider", "gemini")),
         "cleaning_model": deepseek_client.model,
         "search_provider": search_provider_name,
         "search_model": getattr(bocha_client, "model", ""),
-        "google_search": gemini_client.enable_search,
+        "google_search": bool(getattr(gemini_client, "enable_search", False)),
         "bocha_enabled": bocha_client.enabled,
         "custom_focus": custom_focus,
         "debate_rounds": debate_rounds,

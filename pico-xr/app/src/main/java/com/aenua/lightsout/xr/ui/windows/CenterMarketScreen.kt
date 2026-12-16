@@ -63,6 +63,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.aenua.lightsout.xr.*
 import com.aenua.lightsout.xr.model.BenchmarkIndexSnap
 import com.aenua.lightsout.xr.model.DebateRunSnap
+import com.aenua.lightsout.xr.model.LlmProviderSpec
 import com.aenua.lightsout.xr.model.NearStageState
 import com.aenua.lightsout.xr.model.StockMarketPanel
 import com.aenua.lightsout.xr.state.MarketBoardState
@@ -2023,24 +2024,80 @@ private fun AppleMultiStockCell(
     }
 }
 
+private fun providerAccentColorFor(providerId: String): Color = when (providerId) {
+    "gemini" -> Color(0xFF60A5FA)
+    "chatgpt" -> Color(0xFF34D399)
+    "claude" -> Color(0xFFE5A96C)
+    "deepseek" -> Color(0xFF6384FF)
+    "qwen" -> Color(0xFFA78BFA)
+    "volcengine" -> Color(0xFF38BDF8)
+    "kimi" -> Color(0xFFF472B6)
+    "glm" -> Color(0xFF2DD4BF)
+    else -> AppColors.accentBlue
+}
+
 /**
- * Ported from `#modal-settings` (`index.html` lines 427-632):
- * `#28282B` dark modal with role-colored left-accent cards (`#60A5FA` blue / `#2DD4BF` teal / `#E5B96E` gold diamond)
- * and monospace `.api-key-box` + 4-digit no-keyboard XR pairing keypad.
+ * Ported 1:1 from Desktop `#modal-settings` two-tier model selector + unified single-key config:
+ * - Level-1 Page (`primary`): 1. Gemini, 2. ChatGPT, 3. Claude + bottom-right `更多 ›`
+ * - Level-2 More Page (`more`): Top Harness-Debt warning banner + 1. DeepSeek, 2. 千问, 3. 火山引擎, 4. Kimi, 5. GLM
+ * - Config Page (`config`): Single unified API Key + quick preset chips + native web search toggle + live verification.
  */
 @Composable
 private fun CloudAndByokSettingsOverlay(
     state: WorkbenchUiState,
     onClose: () -> Unit,
 ) {
-    var tab by remember { mutableIntStateOf(if (state.cloudAccount.computeMode == "cloud" || state.cloudAccount.loggedIn) 0 else 1) }
+    var tab by remember { mutableIntStateOf(if (state.cloudAccount.computeMode == "cloud" && state.cloudAccount.loggedIn) 0 else 1) }
     var pairCode by remember { mutableStateOf("") }
     val cloudUrl by remember { mutableStateOf(state.cloudAccount.baseUrl) }
-    var apiKey by remember { mutableStateOf("") }
-    var geminiModel by remember { mutableStateOf(state.cloudAccount.geminiModel) }
-    var cleaningModel by remember { mutableStateOf(state.cloudAccount.cleaningModel) }
-    var proxy by remember { mutableStateOf(state.cloudAccount.geminiProxy) }
     val clipboard = LocalClipboardManager.current
+
+    // BYOK two-tier navigation state: "primary" | "more" | "config"
+    var byokView by remember { mutableStateOf("primary") }
+    var byokOriginView by remember { mutableStateOf("primary") }
+    var editingProviderId by remember { mutableStateOf(state.cloudAccount.resolvedProvider.ifBlank { "gemini" }) }
+
+    val allProviders = state.cloudAccount.providers
+    val primaryProviders = remember(allProviders) { allProviders.filter { it.tier == "primary" } }
+    val moreProviders = remember(allProviders) { allProviders.filter { it.tier == "more" } }
+    val editingSpec = remember(allProviders, editingProviderId) { state.cloudAccount.findProvider(editingProviderId) }
+
+    var apiKey by remember { mutableStateOf("") }
+    var reasoningModel by remember { mutableStateOf("") }
+    var fastModel by remember { mutableStateOf("") }
+    var baseUrl by remember { mutableStateOf("") }
+    var proxy by remember { mutableStateOf("") }
+    var enableSearch by remember { mutableStateOf(true) }
+
+    fun openProviderConfig(spec: LlmProviderSpec, origin: String) {
+        WorkbenchStore.clearSettingsVerifyError()
+        editingProviderId = spec.id
+        byokOriginView = origin
+        val vals = state.cloudAccount.settingsValues
+        apiKey = ""
+        reasoningModel = vals[spec.reasoningModelField]?.takeIf { it.isNotBlank() }
+            ?: spec.reasoningModels.firstOrNull()?.id.orEmpty()
+        fastModel = vals[spec.fastModelField]?.takeIf { it.isNotBlank() }
+            ?: spec.fastModels.firstOrNull()?.id.orEmpty()
+        baseUrl = vals[spec.baseUrlField]?.takeIf { it.isNotBlank() } ?: spec.defaultBaseUrl
+        proxy = vals[spec.proxyField].orEmpty()
+        val rawEnable = vals[spec.enableSearchField]?.lowercase(Locale.ROOT) ?: "true"
+        val rawSearchProv = vals["search_provider"]?.lowercase(Locale.ROOT).orEmpty()
+        enableSearch = rawEnable != "false" && !(state.cloudAccount.resolvedProvider == spec.id && rawSearchProv == "disabled")
+        byokView = "config"
+    }
+
+    fun handleByokBack() {
+        WorkbenchStore.clearSettingsVerifyError()
+        byokView = if (byokView == "config") byokOriginView else "primary"
+    }
+
+    val headerTitle = when {
+        tab == 0 -> "模型和费用"
+        byokView == "more" -> "更多模型"
+        byokView == "config" -> "${editingSpec.name} 接入配置"
+        else -> "模型和费用"
+    }
 
     Box(
         modifier = Modifier
@@ -2052,7 +2109,8 @@ private fun CloudAndByokSettingsOverlay(
         val modalShape = RoundedCornerShape(18.dp)
         Column(
             modifier = Modifier
-                .width(620.dp)
+                .width(660.dp)
+                .heightIn(max = 740.dp)
                 .clip(modalShape)
                 .background(AppColors.bgModal)
                 .border(1.dp, AppColors.borderStrong, modalShape)
@@ -2062,15 +2120,28 @@ private fun CloudAndByokSettingsOverlay(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 15.dp),
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "模型和费用",
-                    style = PicoTheme.typography.titleMedium.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold),
-                    color = AppColors.textPrimary,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (tab == 1 && byokView != "primary") {
+                        SleekPillButton(
+                            label = if (byokView == "config" && byokOriginView == "more") "‹ 更多模型" else "‹ 返回",
+                            small = true,
+                            variant = PillVariant.Ghost,
+                            onClick = ::handleByokBack,
+                        )
+                    }
+                    Text(
+                        text = headerTitle,
+                        style = PicoTheme.typography.titleMedium.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold),
+                        color = AppColors.textPrimary,
+                    )
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2078,9 +2149,14 @@ private fun CloudAndByokSettingsOverlay(
                     CapsuleSegGroup(
                         options = listOf("◆ 云算力 4位配对", "自备密钥 BYOK"),
                         selectedIndex = tab,
-                        onSelect = { tab = it },
+                        onSelect = { nextTab ->
+                            tab = nextTab
+                            if (nextTab == 1) {
+                                WorkbenchStore.clearSettingsVerifyError()
+                            }
+                        },
                     )
-                    IconSquareBtn(glyph = "✕", size = 28.dp, onClick = onClose)
+                    IconSquareBtn(glyph = "✕", size = 32.dp, onClick = onClose)
                 }
             }
             EditorialHairline()
@@ -2089,11 +2165,10 @@ private fun CloudAndByokSettingsOverlay(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(13.dp),
             ) {
                 if (tab == 0) {
                     if (state.cloudAccount.loggedIn) {
-                        // `.cloud-wallet-row`
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2211,111 +2286,555 @@ private fun CloudAndByokSettingsOverlay(
                         }
                     }
                 } else {
-                    // BYOK Settings Cards (`.role-card-eval` blue left border + `.role-card-clean` teal left border)
-                    Column(
-                        modifier = Modifier.verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        RoleSettingsCard(
-                            title = "推理与评估",
-                            providerTag = "Gemini + Google Search",
-                            accentColor = AppColors.accentBlue,
-                            configured = state.cloudAccount.hasGeminiKey,
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .height(44.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(Color(0x12FFFFFF))
-                                        .border(1.dp, AppColors.borderSubtle, RoundedCornerShape(8.dp))
-                                        .padding(horizontal = 10.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = "API Key",
-                                        style = PicoTheme.typography.bodyTiny.copy(
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = FontFamily.Monospace,
-                                        ),
-                                        color = AppColors.textSecondary,
+                    val isCloudNow = state.cloudAccount.computeMode == "cloud" && state.cloudAccount.loggedIn
+                    val activePid = state.cloudAccount.resolvedProvider
+
+                    when (byokView) {
+                        "primary" -> {
+                            Text(
+                                text = "选择全链路推演模型（单一密钥同时驱动盲测推演、数据清洗与原生联网检索）",
+                                style = PicoTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                                color = AppColors.textSecondary,
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                primaryProviders.forEachIndexed { idx, spec ->
+                                    val configured = state.cloudAccount.isProviderConfigured(spec)
+                                    val activeHere = !isCloudNow && activePid == spec.id && configured
+                                    val savedModel = state.cloudAccount.settingsValues[spec.reasoningModelField]
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?: spec.reasoningModels.firstOrNull()?.id.orEmpty()
+                                    XrProviderOptionCard(
+                                        rank = idx + 1,
+                                        spec = spec,
+                                        configured = configured,
+                                        isActive = activeHere,
+                                        modelPreview = if (configured) savedModel else "",
+                                        onClick = { openProviderConfig(spec, "primary") },
                                     )
                                 }
-                                TextField(
-                                    value = apiKey,
-                                    onValueChange = { apiKey = it },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(44.dp),
-                                    placeholder = {
-                                        Text(if (state.cloudAccount.hasGeminiKey) "已保存密钥，留空保持不变" else "输入 AIza... 密钥")
-                                    },
-                                )
+                            }
+                            // Bottom bar: active Tier-2 warning shortcut on left + `更多 ›` strictly at bottom-right!
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                val activeSpec = state.cloudAccount.findProvider(activePid)
+                                if (!isCloudNow && activeSpec.tier == "more" && state.cloudAccount.isProviderConfigured(activeSpec)) {
+                                    val warnChipShape = RoundedCornerShape(999.dp)
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(warnChipShape)
+                                            .background(Color(0x1FF5A623))
+                                            .border(1.dp, Color(0x55F5A623), warnChipShape)
+                                            .subtleSpatialHover()
+                                            .clickable { openProviderConfig(activeSpec, "more") }
+                                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        Text(
+                                            text = "当前启用：${activeSpec.name}（不建议模型）· 查看配置",
+                                            style = PicoTheme.typography.bodyTiny.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                                            color = AppColors.warnAmber,
+                                        )
+                                    }
+                                } else {
+                                    Spacer(Modifier.width(4.dp))
+                                }
+
                                 SleekPillButton(
-                                    label = "粘贴",
+                                    label = "更多 ›",
                                     small = true,
                                     variant = PillVariant.Dark,
-                                    modifier = Modifier.height(44.dp),
                                     onClick = {
-                                        clipboard.getText()?.text?.trim()?.let { if (it.isNotEmpty()) apiKey = it }
+                                        WorkbenchStore.clearSettingsVerifyError()
+                                        byokView = "more"
                                     },
                                 )
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text("主推理模型", style = PicoTheme.typography.bodyTiny, color = AppColors.textSecondary)
-                                    TextField(value = geminiModel, onValueChange = { geminiModel = it }, modifier = Modifier.fillMaxWidth())
-                                }
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text("清洗/快检模型", style = PicoTheme.typography.bodyTiny, color = AppColors.textSecondary)
-                                    TextField(value = cleaningModel, onValueChange = { cleaningModel = it }, modifier = Modifier.fillMaxWidth())
+                        }
+
+                        "more" -> {
+                            Column(
+                                modifier = Modifier.verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                XrHarnessDebtWarningBanner(text = state.cloudAccount.unrecommendedWarning)
+                                moreProviders.forEachIndexed { idx, spec ->
+                                    val configured = state.cloudAccount.isProviderConfigured(spec)
+                                    val activeHere = !isCloudNow && activePid == spec.id && configured
+                                    val savedModel = state.cloudAccount.settingsValues[spec.reasoningModelField]
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?: spec.reasoningModels.firstOrNull()?.id.orEmpty()
+                                    XrProviderOptionCard(
+                                        rank = idx + 1,
+                                        spec = spec,
+                                        configured = configured,
+                                        isActive = activeHere,
+                                        modelPreview = if (configured) savedModel else "",
+                                        onClick = { openProviderConfig(spec, "more") },
+                                    )
                                 }
                             }
                         }
 
-                        RoleSettingsCard(
-                            title = "网络代理",
-                            providerTag = "仅海外推理网关使用",
-                            accentColor = AppColors.roleCleanTeal,
-                            configured = proxy.isNotBlank(),
-                        ) {
-                            TextField(
-                                value = proxy,
-                                onValueChange = { proxy = it },
-                                modifier = Modifier.fillMaxWidth(),
-                                placeholder = { Text("选填，如 http://192.168.1.10:7890（国内45源强制直连）") },
-                            )
-                        }
+                        else -> {
+                            // Single-Key Unified Provider Configuration Page
+                            val configured = state.cloudAccount.isProviderConfigured(editingSpec)
+                            val accent = providerAccentColorFor(editingSpec.id)
+                            Column(
+                                modifier = Modifier.verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(11.dp),
+                            ) {
+                                if (editingSpec.tier == "more") {
+                                    XrHarnessDebtWarningBanner(text = state.cloudAccount.unrecommendedWarning, compact = true)
+                                }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                        ) {
-                            SleekPillButton(label = "关闭", small = true, variant = PillVariant.Ghost, onClick = onClose)
-                            SleekPillButton(
-                                label = "保存设置",
-                                small = true,
-                                variant = PillVariant.Primary,
-                                onClick = {
-                                    WorkbenchStore.saveByokSettings(
-                                        apiKey = apiKey,
-                                        geminiModel = geminiModel,
-                                        cleaningModel = cleaningModel,
-                                        proxy = proxy,
-                                        computeMode = "byok",
+                                RoleSettingsCard(
+                                    title = "${editingSpec.name} 全链路接入",
+                                    providerTag = editingSpec.vendor,
+                                    accentColor = accent,
+                                    configured = configured,
+                                ) {
+                                    Text(
+                                        text = "${editingSpec.tagline} · 单一密钥驱动推理、清洗快检与原生联网检索",
+                                        style = PicoTheme.typography.bodyTiny.copy(fontSize = 11.5.sp),
+                                        color = AppColors.textMuted,
                                     )
-                                },
-                            )
+
+                                    // 1. Unified API Key Input + Clipboard Paste
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .height(42.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(Color(0x12FFFFFF))
+                                                .border(1.dp, AppColors.borderSubtle, RoundedCornerShape(8.dp))
+                                                .padding(horizontal = 10.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = "API Key",
+                                                style = PicoTheme.typography.bodyTiny.copy(
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontFamily = FontFamily.Monospace,
+                                                ),
+                                                color = AppColors.textSecondary,
+                                            )
+                                        }
+                                        TextField(
+                                            value = apiKey,
+                                            onValueChange = { apiKey = it },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(42.dp),
+                                            placeholder = {
+                                                Text(
+                                                    if (configured) "已保存密钥（${state.cloudAccount.settingsValues[editingSpec.apiKeyField].orEmpty()}），留空保持不变"
+                                                    else editingSpec.keyPlaceholder
+                                                )
+                                            },
+                                        )
+                                        SleekPillButton(
+                                            label = "粘贴",
+                                            small = true,
+                                            variant = PillVariant.Dark,
+                                            modifier = Modifier.height(42.dp),
+                                            onClick = {
+                                                clipboard.getText()?.text?.trim()?.let { if (it.isNotEmpty()) apiKey = it }
+                                            },
+                                        )
+                                    }
+
+                                    // 2. Main Reasoning Model + Quick Preset Chips
+                                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        Text(
+                                            text = if (editingSpec.id == "volcengine") "推理与评估主模型 / 方舟接入点 (ep-...)" else "推理与评估主模型",
+                                            style = PicoTheme.typography.bodyTiny,
+                                            color = AppColors.textSecondary,
+                                        )
+                                        if (editingSpec.reasoningModels.isNotEmpty()) {
+                                            Row(
+                                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                editingSpec.reasoningModels.forEach { opt ->
+                                                    val sel = reasoningModel.trim() == opt.id
+                                                    XrPresetModelChip(
+                                                        label = opt.id,
+                                                        selected = sel,
+                                                        accent = accent,
+                                                        onClick = { reasoningModel = opt.id },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        TextField(
+                                            value = reasoningModel,
+                                            onValueChange = { reasoningModel = it },
+                                            modifier = Modifier.fillMaxWidth().height(40.dp),
+                                            placeholder = { Text("输入模型 ID") },
+                                        )
+                                    }
+
+                                    // 3. Fast Cleaning & Search Model + Quick Preset Chips
+                                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        Text(
+                                            text = if (editingSpec.id == "volcengine") "轻量清洗与检索模型 / 方舟接入点 (ep-...)" else "轻量清洗与检索模型",
+                                            style = PicoTheme.typography.bodyTiny,
+                                            color = AppColors.textSecondary,
+                                        )
+                                        if (editingSpec.fastModels.isNotEmpty()) {
+                                            Row(
+                                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                editingSpec.fastModels.forEach { opt ->
+                                                    val sel = fastModel.trim() == opt.id
+                                                    XrPresetModelChip(
+                                                        label = opt.id,
+                                                        selected = sel,
+                                                        accent = accent,
+                                                        onClick = { fastModel = opt.id },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        TextField(
+                                            value = fastModel,
+                                            onValueChange = { fastModel = it },
+                                            modifier = Modifier.fillMaxWidth().height(40.dp),
+                                            placeholder = { Text("输入轻量检索模型 ID") },
+                                        )
+                                    }
+
+                                    // 4. Native Web Search Toggle + Gateway / Proxy
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text("原生联网搜索链路", style = PicoTheme.typography.bodyTiny, color = AppColors.textSecondary)
+                                            CapsuleSegGroup(
+                                                options = listOf("开启原生联网（推荐）", "关闭联网"),
+                                                selectedIndex = if (enableSearch) 0 else 1,
+                                                onSelect = { enableSearch = (it == 0) },
+                                            )
+                                        }
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            if (editingSpec.isOverseas) {
+                                                Text("网络代理（选填）", style = PicoTheme.typography.bodyTiny, color = AppColors.textSecondary)
+                                                TextField(
+                                                    value = proxy,
+                                                    onValueChange = { proxy = it },
+                                                    modifier = Modifier.fillMaxWidth().height(40.dp),
+                                                    placeholder = { Text("如 http://192.168.1.10:7890") },
+                                                )
+                                            } else {
+                                                Text("API Base URL", style = PicoTheme.typography.bodyTiny, color = AppColors.textSecondary)
+                                                TextField(
+                                                    value = baseUrl,
+                                                    onValueChange = { baseUrl = it },
+                                                    modifier = Modifier.fillMaxWidth().height(40.dp),
+                                                    placeholder = { Text(editingSpec.defaultBaseUrl) },
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (editingSpec.isOverseas) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text("API Base URL（中转网关可改，官方直连保持默认）", style = PicoTheme.typography.bodyTiny, color = AppColors.textMuted)
+                                            TextField(
+                                                value = baseUrl,
+                                                onValueChange = { baseUrl = it },
+                                                modifier = Modifier.fillMaxWidth().height(38.dp),
+                                                placeholder = { Text(editingSpec.defaultBaseUrl) },
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (!state.settingsVerifyError.isNullOrBlank()) {
+                                    val errShape = RoundedCornerShape(10.dp)
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(errShape)
+                                            .background(Color(0x22E25352))
+                                            .border(1.dp, AppColors.bullRedBorder, errShape)
+                                            .padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(
+                                            text = "连接验证未通过（未覆盖原配置）：",
+                                            style = PicoTheme.typography.bodyTiny.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                                            color = AppColors.bullRed,
+                                        )
+                                        Text(
+                                            text = state.settingsVerifyError,
+                                            style = PicoTheme.typography.bodyTiny.copy(fontSize = 11.5.sp),
+                                            color = AppColors.textPrimary,
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    SleekPillButton(
+                                        label = "‹ 返回列表",
+                                        small = true,
+                                        variant = PillVariant.Ghost,
+                                        enabled = !state.verifyingSettings,
+                                        onClick = ::handleByokBack,
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        SleekPillButton(
+                                            label = "关闭",
+                                            small = true,
+                                            variant = PillVariant.Ghost,
+                                            enabled = !state.verifyingSettings,
+                                            onClick = onClose,
+                                        )
+                                        SleekPillButton(
+                                            label = if (state.verifyingSettings) "验证连接与联网中..." else "保存并启用",
+                                            small = true,
+                                            variant = PillVariant.Primary,
+                                            enabled = !state.verifyingSettings,
+                                            onClick = {
+                                                WorkbenchStore.verifyAndSaveProviderSettings(
+                                                    spec = editingSpec,
+                                                    apiKey = apiKey,
+                                                    reasoningModel = reasoningModel,
+                                                    fastModel = fastModel,
+                                                    baseUrl = baseUrl,
+                                                    proxy = proxy,
+                                                    enableSearch = enableSearch,
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun XrHarnessDebtWarningBanner(
+    text: String,
+    compact: Boolean = false,
+) {
+    val shape = RoundedCornerShape(11.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Color(0x1FE25352))
+            .border(1.dp, Color(0x59E25352), shape)
+            .padding(horizontal = 13.dp, vertical = if (compact) 9.dp else 11.dp),
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Text(
+            text = "⚠",
+            style = PicoTheme.typography.labelMedium.copy(fontSize = if (compact) 13.sp else 14.sp, fontWeight = FontWeight.Bold),
+            color = Color(0xFFF87171),
+        )
+        Text(
+            text = text,
+            style = PicoTheme.typography.bodySmall.copy(
+                fontSize = if (compact) 11.5.sp else 12.2.sp,
+                fontWeight = FontWeight.Medium,
+            ),
+            color = Color(0xFFFCA5A5),
+        )
+    }
+}
+
+@Composable
+private fun XrProviderOptionCard(
+    rank: Int,
+    spec: LlmProviderSpec,
+    configured: Boolean,
+    isActive: Boolean,
+    modelPreview: String,
+    onClick: () -> Unit,
+) {
+    val accent = providerAccentColorFor(spec.id)
+    val isMore = spec.tier == "more"
+    val shape = RoundedCornerShape(12.dp)
+    val bg = when {
+        isActive && isMore -> Color(0x24F5A623)
+        isActive -> Color(0x2060A5FA)
+        else -> AppColors.bgRail
+    }
+    val borderCol = when {
+        isActive && isMore -> Color(0x66F5A623)
+        isActive -> Color(0x6693C5FD)
+        else -> AppColors.borderSubtle
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(bg)
+            .border(1.dp, borderCol, shape)
+            .subtleSpatialHover()
+            .clickable(onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(3.5.dp)
+                .height(if (isMore) 58.dp else 64.dp)
+                .background(accent)
+        )
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 14.dp, vertical = if (isMore) 10.dp else 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier.weight(1f).padding(end = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0x14FFFFFF))
+                        .border(1.dp, Color(0x18FFFFFF), RoundedCornerShape(8.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "$rank",
+                        style = PicoTheme.typography.bodyTiny.copy(
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                        ),
+                        color = accent,
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = spec.name,
+                            style = PicoTheme.typography.titleSmall.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Bold),
+                            color = AppColors.textPrimary,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color(0x14FFFFFF))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = spec.vendor,
+                                style = PicoTheme.typography.bodyTiny.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold),
+                                color = AppColors.textSecondary,
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (modelPreview.isNotBlank()) "$modelPreview · ${spec.tagline}" else spec.tagline,
+                        style = PicoTheme.typography.bodyTiny.copy(fontSize = 11.5.sp),
+                        color = AppColors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
+            ) {
+                val pillText = when {
+                    isActive -> "当前启用"
+                    configured -> "已配置"
+                    else -> "未配置"
+                }
+                val pillBg = when {
+                    isActive && isMore -> Color(0x29F5A623)
+                    isActive -> Color(0x2E60A5FA)
+                    configured -> Color(0x222EB86B)
+                    else -> Color(0x12FFFFFF)
+                }
+                val pillFg = when {
+                    isActive && isMore -> Color(0xFFFCD34D)
+                    isActive -> Color(0xFF93C5FD)
+                    configured -> Color(0xFF5CE096)
+                    else -> AppColors.textMuted
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(pillBg)
+                        .padding(horizontal = 9.dp, vertical = 3.dp),
+                ) {
+                    Text(
+                        text = pillText,
+                        style = PicoTheme.typography.bodyTiny.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                        color = pillFg,
+                    )
+                }
+                Text(
+                    text = "›",
+                    style = PicoTheme.typography.titleMedium.copy(fontSize = 17.sp),
+                    color = AppColors.textMuted,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun XrPresetModelChip(
+    label: String,
+    selected: Boolean,
+    accent: Color,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(999.dp)
+    Box(
+        modifier = Modifier
+            .clip(shape)
+            .background(if (selected) accent.copy(alpha = 0.20f) else Color(0x10FFFFFF))
+            .border(1.dp, if (selected) accent.copy(alpha = 0.55f) else AppColors.borderSubtle, shape)
+            .subtleSpatialHover()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+    ) {
+        Text(
+            text = label,
+            style = PicoTheme.typography.bodyTiny.copy(
+                fontSize = 11.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                fontFamily = FontFamily.Monospace,
+            ),
+            color = if (selected) accent else AppColors.textSecondary,
+        )
     }
 }
 

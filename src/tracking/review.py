@@ -167,19 +167,22 @@ def _is_near_duplicate_fact(
 def build_weekly_review_system_prompt(
     prompt_overrides: dict[str, str] | None = None,
     use_google_search: bool = False,
+    provider_id: str = "gemini",
 ) -> str:
     from src.prompts_registry import get_custom_instruction
 
     schema_blk = WEEKLY_REVIEW_GROUNDED_SCHEMA_BLOCK if use_google_search else WEEKLY_REVIEW_SCHEMA_BLOCK
     custom = get_custom_instruction("weekly_review", prompt_overrides)
     if not custom:
-        if use_google_search:
-            return WEEKLY_REVIEW_SYSTEM.replace(WEEKLY_REVIEW_SCHEMA_BLOCK, schema_blk)
-        return WEEKLY_REVIEW_SYSTEM
-    return f"""【角色：A股量化投研复盘教练】
+        base_p = WEEKLY_REVIEW_SYSTEM.replace(WEEKLY_REVIEW_SCHEMA_BLOCK, schema_blk) if use_google_search else WEEKLY_REVIEW_SYSTEM
+    else:
+        base_p = f"""【角色：A股量化投研复盘教练】
 {custom}
 
 {schema_blk}"""
+    if use_google_search and (provider_id or "gemini").lower() != "gemini":
+        base_p = base_p.replace("Google Search", "实时联网搜索工具")
+    return base_p
 
 
 def resolve_benchmark_for_symbol(symbol: str) -> tuple[str, str]:
@@ -931,16 +934,17 @@ async def run_weekly_review(
     bench_code, bench_name = resolve_benchmark_for_symbol(code)
 
     use_main_google_search = (
-        isinstance(gemini_client, GeminiClient)
+        bool(isinstance(gemini_client, GeminiClient) or getattr(gemini_client, "supports_native_search", False))
         and bool(getattr(gemini_client, "enable_search", False))
         and not skip_fact_fetch
         and actual_override is None
     )
+    is_native_llm_search = search_provider_name == "gemini_search" or search_provider_name == "native_search" or search_provider_name.endswith("_search")
     use_fallback_pre_search = (
         not skip_fact_fetch
         and search_client is not None
         and getattr(search_client, "enabled", False)
-        and (not use_main_google_search or search_provider_name != "gemini_search")
+        and (not use_main_google_search or not is_native_llm_search)
     )
     all_bars: list[dict[str, Any]] | None = None
     bench_bars: list[dict[str, Any]] | None = None
@@ -1001,7 +1005,7 @@ async def run_weekly_review(
                         else 1
                     )
                     if billed > 0:
-                        tracker.add_search(billed, provider="gemini_search")
+                        tracker.add_search(billed, provider=getattr(search_client, "search_provider_id", "gemini_search"))
             elif len(gathered) > 2 and isinstance(gathered[2], list):
                 tracker.add_search(1, provider=search_provider_name)
 
@@ -1248,7 +1252,9 @@ async def run_weekly_review(
     )
 
     rev_sys_prompt = build_weekly_review_system_prompt(
-        prompt_overrides, use_google_search=use_main_google_search
+        prompt_overrides,
+        use_google_search=use_main_google_search,
+        provider_id=str(getattr(gemini_client, "provider_id", "gemini") or "gemini"),
     )
     resp = await gemini_client.generate(
         system_prompt=rev_sys_prompt,

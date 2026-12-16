@@ -1,20 +1,34 @@
-"""Async clients for Google AI Studio Gemini, DeepSeek, and optional Bocha Search.
+"""Async clients for all 8 supported LLM families and full-chain web search.
 
-Uses pure `httpx` so Gemini can use an isolated proxy without ever affecting
-direct domestic A-share / DeepSeek / Bocha HTTP calls.
+Tier-1 recommended providers:
+  1. Gemini (Google AI Studio + native Google Search Grounding)
+  2. ChatGPT (OpenAI Responses + native `web_search` tool & Chat Completions)
+  3. Claude (Anthropic Messages + native `web_search_20250305` server tool)
+
+Tier-2 "More" providers (not recommended due to Harness Debt / synthesis ceiling):
+  4. DeepSeek (`deepseek_web_search` server tool + OpenAI-compatible chat)
+  5. 千问 Qwen (Alibaba DashScope `enable_search` agent search)
+  6. 火山引擎 Volcengine (Volcano Ark `/responses` `web_search` + Bot/Chat API)
+  7. Kimi (Moonshot Formula `moonshot/web-search:latest` & `$web_search` tool loop)
+  8. GLM (Zhipu BigModel v4 `web_search` Search Pro)
 """
 
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import logging
 import re
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
+
+from src.config import PROVIDER_BY_ID
 
 logger = logging.getLogger(__name__)
 
@@ -213,6 +227,9 @@ class GeminiClient:
     """Async Google AI Studio official REST client with native Google Search Grounding."""
 
     API_BASE = "https://generativelanguage.googleapis.com/v1beta"
+    provider_id = "gemini"
+    provider_label = "Gemini"
+    supports_native_search = True
 
     def __init__(
         self,
@@ -220,11 +237,13 @@ class GeminiClient:
         model: str = "gemini-4-carbon",
         proxy: str = "",
         enable_search: bool = True,
+        base_url: str = "",
     ) -> None:
         self.api_key = (api_key or "").strip()
         self.model = (model or "gemini-4-carbon").strip()
         self.proxy = (proxy or "").strip()
         self.enable_search = enable_search
+        self.base_url = (base_url or self.API_BASE).strip().rstrip("/") or self.API_BASE
 
     def _client_kwargs(self, timeout: float) -> dict[str, Any]:
         if self.proxy:
@@ -243,9 +262,9 @@ class GeminiClient:
         thinking_budget: int | None = None,
     ) -> LLMResponse:
         if not self.api_key:
-            raise ValueError("尚未配置 Gemini API Key，请前往「模型与费率设置」填写。")
+            raise ValueError("尚未配置 Gemini API Key，请前往「模型和费用」填写。")
 
-        url = f"{self.API_BASE}/models/{self.model}:generateContent"
+        url = f"{self.base_url}/models/{self.model}:generateContent"
         gen_cfg: dict[str, Any] = {"temperature": temperature}
         if thinking_budget is not None:
             gen_cfg["thinkingConfig"] = {"thinkingBudget": int(thinking_budget)}
@@ -432,18 +451,1248 @@ class CloudGatewayGeminiClient(GeminiClient):
         )
 
 
-class OpenAICompatReasoningClient:
-    """Async OpenAI-compatible reasoning client (GPT / Claude proxy / DeepSeek-R1 / Qwen / etc.)."""
+_MOONSHOT_FORMULA_TOOLS_CACHE: dict[str, list[dict[str, Any]]] = {}
+
+
+def _is_fatal_auth_or_model_error(status_code: int, body_text: str) -> bool:
+    """Return True when an HTTP error indicates bad API key, quota exhaustion, or non-existent model (must NEVER be masked)."""
+    if status_code in {401, 403, 429}:
+        return True
+    low = (body_text or "").lower()
+    fatal_phrases = (
+        "invalid_api_key",
+        "incorrect api key",
+        "authentication",
+        "unauthorized",
+        "permission",
+        "insufficient_quota",
+        "insufficient balance",
+        "resource_exhausted",
+        "arrears",
+        "account_overdue",
+        "model_not_found",
+        "model not exist",
+        "does not exist or you do not have access",
+        "invalidendpointormodel.notfound",
+    )
+    return any(p in low for p in fatal_phrases)
+
+
+def _dedupe_grounding_sources(
+    raw_sources: list[dict[str, str]],
+    fallback_text: str = "",
+) -> list[dict[str, str]]:
+    """Deduplicate structured web citations and extract inline markdown URLs if vendor omitted metadata."""
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in raw_sources or []:
+        if not isinstance(item, dict):
+            continue
+        u = str(item.get("url") or item.get("link") or "").strip()
+        if not u or not u.startswith(("http://", "https://")) or u in seen:
+            continue
+        seen.add(u)
+        t = str(item.get("title") or "").strip()
+        if not t:
+            t = urlparse(u).netloc.lstrip("www.") or u
+        out.append({"title": t, "url": u})
+    if not out and fallback_text:
+        for m in re.finditer(r"\[([^\]]{2,80})\]\((https?://[^\s\)]+)\)", fallback_text):
+            t, u = m.group(1).strip(), m.group(2).strip().rstrip(".,;)")
+            if u and u not in seen:
+                seen.add(u)
+                out.append({"title": t or urlparse(u).netloc, "url": u})
+    return out
+
+
+def _extract_concise_search_query(user_prompt: str) -> str:
+    """Extract a crisp search keyword string from a structured research prompt for builtin fallback search."""
+    raw = (user_prompt or "").strip()
+    m_topic = re.search(r"检索主题：`([^`]{2,80})`", raw)
+    if m_topic:
+        return m_topic.group(1).strip()
+    m_dispute = re.search(r"待查证问题：\[[^\]]*\]\s*([^\n]{3,90})", raw)
+    m_stock = re.search(r"标的：([^\n（(]{2,20})[（(](?:A股代码\s*)?([0-9A-Za-z]{5,8})", raw)
+    if m_dispute:
+        q = m_dispute.group(1).strip()
+        if m_stock and m_stock.group(1).strip() not in q:
+            return f"{m_stock.group(1).strip()} {q}"[:80]
+        return q[:80]
+    if m_stock:
+        sname, scode = m_stock.group(1).strip(), m_stock.group(2).strip()
+        if "反共识负面" in raw:
+            return f"{sname} {scode} 风险 问询 减持 质疑"
+        if "行业高频景气" in raw:
+            m_ind = re.search(r"检索行业：([^\n（(]{2,20})", raw)
+            ind = m_ind.group(1).strip() if m_ind else sname
+            return f"{ind} {sname} 行业 价格 政策 财报"
+        return f"{sname} {scode} 订单 互动易 公告 最新动态"
+    first_line = raw.splitlines()[0] if raw else ""
+    return re.sub(r"[{}[\]\"'`]+", " ", first_line).strip()[:72] or "A股 上证指数 最新公告"
+
+
+async def _fetch_builtin_web_snippets(
+    query: str,
+    count: int = 6,
+    timeout: float = 8.0,
+) -> list[dict[str, str]]:
+    """Zero-key live financial + general web search fallback (Eastmoney News Search + Bing RSS)."""
+    q = (query or "").strip()[:88]
+    if not q:
+        return []
+
+    async def _search_bing_rss() -> list[dict[str, str]]:
+        try:
+            headers = {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+                "Accept": "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
+            }
+            async with httpx.AsyncClient(timeout=timeout, trust_env=True, follow_redirects=True, headers=headers) as cli:
+                resp = await cli.get("https://cn.bing.com/search", params={"q": q, "format": "rss"})
+            if resp.status_code >= 400 or "<item>" not in resp.text:
+                return []
+            root = ET.fromstring(resp.text)
+            rows: list[dict[str, str]] = []
+            for item in root.findall(".//item")[:count]:
+                title = html.unescape((item.findtext("title") or "").strip())
+                link = (item.findtext("link") or "").strip()
+                desc = re.sub(r"<[^>]+>", "", html.unescape((item.findtext("description") or "").strip()))
+                pub = (item.findtext("pubDate") or "").strip()
+                if title and link.startswith(("http://", "https://")):
+                    dom = urlparse(link).netloc.lstrip("www.")
+                    rows.append(
+                        {
+                            "title": title[:90],
+                            "snippet": desc[:240],
+                            "url": link,
+                            "date": pub[:16],
+                            "site": dom or "Bing检索",
+                        }
+                    )
+            return rows
+        except Exception:
+            return []
+
+    async def _search_eastmoney_news() -> list[dict[str, str]]:
+        try:
+            cb = "jQuery3510"
+            param_obj = {
+                "uid": "",
+                "keyword": q[:36],
+                "type": ["cmsArticleWebOld"],
+                "client": "web",
+                "clientType": "web",
+                "clientVersion": "curr",
+                "param": {
+                    "cmsArticleWebOld": {
+                        "searchScope": "default",
+                        "sort": "default",
+                        "pageIndex": 1,
+                        "pageSize": count,
+                        "preTag": "",
+                        "postTag": "",
+                    }
+                },
+            }
+            headers = {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+                "Referer": "https://so.eastmoney.com/",
+            }
+            async with httpx.AsyncClient(timeout=timeout, trust_env=False, headers=headers) as cli:
+                resp = await cli.get(
+                    "https://search-api-web.eastmoney.com/search/jsonp",
+                    params={"cb": cb, "param": json.dumps(param_obj, ensure_ascii=False)},
+                )
+            txt = resp.text.strip()
+            l_idx, r_idx = txt.find("("), txt.rfind(")")
+            if l_idx == -1 or r_idx <= l_idx:
+                return []
+            payload = json.loads(txt[l_idx + 1 : r_idx])
+            articles = ((payload.get("result") or {}).get("cmsArticleWebOld")) or []
+            rows: list[dict[str, str]] = []
+            for a in articles[:count]:
+                title = re.sub(r"<[^>]+>", "", str(a.get("title") or "")).strip()
+                content = re.sub(r"<[^>]+>", "", str(a.get("content") or "")).strip()
+                url = str(a.get("url") or "").strip()
+                if title and url.startswith(("http://", "https://")):
+                    rows.append(
+                        {
+                            "title": title[:90],
+                            "snippet": content[:240],
+                            "url": url,
+                            "date": str(a.get("date") or "")[:10],
+                            "site": str(a.get("mediaName") or "东方财富").strip(),
+                        }
+                    )
+            return rows
+        except Exception:
+            return []
+
+    em_rows, bing_rows = await asyncio.gather(_search_eastmoney_news(), _search_bing_rss())
+    merged: list[dict[str, str]] = []
+    seen_u: set[str] = set()
+    for r in list(em_rows) + list(bing_rows):
+        u = r.get("url") or ""
+        if u and u not in seen_u:
+            seen_u.add(u)
+            merged.append(r)
+            if len(merged) >= count:
+                break
+    return merged
+
+
+def _parse_responses_api_payload(data: dict[str, Any]) -> tuple[str, list[dict[str, str]], int, dict[str, int]]:
+    """Parse OpenAI / Volcano Ark `/responses` JSON output, extracting text, `url_citation` annotations & usage."""
+    text_chunks: list[str] = []
+    raw_citations: list[dict[str, str]] = []
+    ws_calls = 0
+
+    for item in data.get("output") or []:
+        if not isinstance(item, dict):
+            continue
+        itype = str(item.get("type") or "")
+        if "web_search" in itype:
+            ws_calls += 1
+        if itype == "message" or item.get("role") == "assistant":
+            for part in item.get("content") or []:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") in {"output_text", "text"} or "text" in part:
+                    t_val = str(part.get("text") or "").strip()
+                    if t_val:
+                        text_chunks.append(t_val)
+                for ann in part.get("annotations") or []:
+                    if isinstance(ann, dict):
+                        u = str(ann.get("url") or (ann.get("url_citation") or {}).get("url") or "").strip()
+                        t = str(ann.get("title") or (ann.get("url_citation") or {}).get("title") or "").strip()
+                        if u:
+                            raw_citations.append({"title": t, "url": u})
+    if not text_chunks and data.get("output_text"):
+        text_chunks.append(str(data.get("output_text") or "").strip())
+    for ref in data.get("references") or []:
+        if isinstance(ref, dict) and ref.get("url"):
+            raw_citations.append({"title": str(ref.get("title") or ref.get("site_name") or ""), "url": str(ref["url"])})
+
+    full_text = "\n".join(x for x in text_chunks if x).strip()
+    sources = _dedupe_grounding_sources(raw_citations, fallback_text=full_text)
+    if sources and ws_calls == 0:
+        ws_calls = 1
+
+    usage = data.get("usage") or {}
+    in_t = int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0)
+    out_t = int(usage.get("output_tokens") or usage.get("completion_tokens") or 0)
+    tot_t = int(usage.get("total_tokens") or (in_t + out_t))
+    cached_t = int(
+        ((usage.get("input_tokens_details") or {}).get("cached_tokens"))
+        or ((usage.get("prompt_tokens_details") or {}).get("cached_tokens"))
+        or 0
+    )
+    thoughts_t = int(
+        ((usage.get("output_tokens_details") or {}).get("reasoning_tokens"))
+        or ((usage.get("completion_tokens_details") or {}).get("reasoning_tokens"))
+        or 0
+    )
+    return full_text, sources, ws_calls, {
+        "prompt_tokens": in_t,
+        "completion_tokens": out_t,
+        "total_tokens": tot_t,
+        "cached_tokens": cached_t,
+        "thoughts_tokens": thoughts_t,
+    }
+
+
+class _BaseOpenAIChatMixin:
+    """Shared resilient OpenAI-compatible chat helper with parameter auto-adaptation & live search fallback."""
+
+    api_key: str
+    base_url: str
+    model: str
+    proxy: str
+    enable_search: bool
+    provider_id: str
+    provider_label: str
+    default_trust_env: bool = False
+    supports_native_search: bool = True
+
+    def _client_kwargs(self, timeout: float) -> dict[str, Any]:
+        if getattr(self, "proxy", ""):
+            return {"timeout": timeout, "proxy": self.proxy, "trust_env": False}
+        return {"timeout": timeout, "trust_env": self.default_trust_env}
+
+    def _headers(self) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+
+    async def _chat_completions_raw(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        temperature: float | None = 0.2,
+        json_mode: bool = False,
+        extra_body: dict[str, Any] | None = None,
+        timeout: float = 150.0,
+        endpoint_path: str = "/chat/completions",
+    ) -> dict[str, Any]:
+        if not self.api_key:
+            raise ValueError(f"尚未配置 {self.provider_label} API Key，请前往「模型和费用」填写。")
+
+        url = f"{self.base_url}{endpoint_path}"
+        body: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+        }
+        # OpenAI o1/o3/o4 reasoning models reject explicit `temperature != 1`
+        m_low = self.model.lower()
+        if temperature is not None and not m_low.startswith(("o1", "o3", "o4")):
+            body["temperature"] = temperature
+        if json_mode:
+            body["response_format"] = {"type": "json_object"}
+        if extra_body:
+            body.update(extra_body)
+
+        resp = await _post_with_retry(
+            url,
+            client_kwargs=self._client_kwargs(timeout),
+            headers=self._headers(),
+            json_body=body,
+            provider_label=f"{self.provider_label} API",
+            max_attempts=3,
+        )
+        # Auto-adapt if a thinking/reasoning model rejects `temperature` or `response_format`
+        if resp.status_code == 400 and not _is_fatal_auth_or_model_error(resp.status_code, resp.text):
+            err_l = resp.text.lower()
+            retried = False
+            if "temperature" in err_l and "temperature" in body:
+                # Kimi thinking models require temperature=1.0; OpenAI o-series require omitting temperature
+                if self.provider_id == "kimi":
+                    body["temperature"] = 1.0
+                else:
+                    body.pop("temperature", None)
+                retried = True
+            if ("response_format" in err_l or "json_object" in err_l) and "response_format" in body:
+                body.pop("response_format", None)
+                retried = True
+            if retried:
+                resp = await _post_with_retry(
+                    url,
+                    client_kwargs=self._client_kwargs(timeout),
+                    headers=self._headers(),
+                    json_body=body,
+                    provider_label=f"{self.provider_label} API",
+                    max_attempts=2,
+                )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"{self.provider_label} API 错误 ({resp.status_code}): {resp.text[:360]}")
+        return resp.json()
+
+    def _build_llm_response_from_chat_data(
+        self,
+        data: dict[str, Any],
+        *,
+        extra_sources: list[dict[str, str]] | None = None,
+        web_search_requests: int = 0,
+    ) -> LLMResponse:
+        choices = data.get("choices") or []
+        msg = (choices[0].get("message") or {}) if choices else {}
+        text = str(msg.get("content") or "").strip()
+
+        raw_sources: list[dict[str, str]] = list(extra_sources or [])
+        for ann in msg.get("annotations") or []:
+            if isinstance(ann, dict):
+                uc = ann.get("url_citation") if isinstance(ann.get("url_citation"), dict) else ann
+                if uc.get("url"):
+                    raw_sources.append({"title": str(uc.get("title") or ""), "url": str(uc["url"])})
+        for ws in data.get("web_search") or msg.get("web_search") or []:
+            if isinstance(ws, dict) and (ws.get("link") or ws.get("url")):
+                raw_sources.append(
+                    {"title": str(ws.get("title") or ws.get("media") or ""), "url": str(ws.get("link") or ws.get("url"))}
+                )
+        for sr in ((data.get("search_info") or {}).get("search_results")) or []:
+            if isinstance(sr, dict) and sr.get("url"):
+                raw_sources.append(
+                    {"title": str(sr.get("title") or sr.get("site_name") or ""), "url": str(sr["url"])}
+                )
+        for ref in data.get("references") or msg.get("references") or []:
+            if isinstance(ref, dict) and ref.get("url"):
+                raw_sources.append(
+                    {"title": str(ref.get("title") or ref.get("site_name") or ""), "url": str(ref["url"])}
+                )
+
+        sources = _dedupe_grounding_sources(raw_sources, fallback_text=text if web_search_requests > 0 else "")
+        usage = data.get("usage") or {}
+        pt = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
+        ct = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
+        tt = int(usage.get("total_tokens") or (pt + ct))
+        cached_t = int(
+            usage.get("prompt_cache_hit_tokens")
+            or ((usage.get("prompt_tokens_details") or {}).get("cached_tokens"))
+            or 0
+        )
+        thoughts_t = int(((usage.get("completion_tokens_details") or {}).get("reasoning_tokens")) or 0)
+        ws_cnt = web_search_requests or (1 if sources else 0)
+        return LLMResponse(
+            text=text,
+            provider=self.provider_id,
+            model=self.model,
+            prompt_tokens=pt,
+            completion_tokens=ct,
+            total_tokens=tt,
+            cached_tokens=cached_t,
+            thoughts_tokens=thoughts_t,
+            web_search_requests=ws_cnt,
+            grounding_sources=sources,
+        )
+
+    async def _generate_with_builtin_search_fallback(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        temperature: float = 0.25,
+        json_mode: bool = False,
+        timeout: float = 150.0,
+        endpoint_path: str = "/chat/completions",
+    ) -> LLMResponse:
+        q = _extract_concise_search_query(user_prompt)
+        snippets = await _fetch_builtin_web_snippets(q, count=6)
+        sources = [{"title": s.get("title") or s.get("site") or s["url"], "url": s["url"]} for s in snippets if s.get("url")]
+        if snippets:
+            ctx_lines = "\n".join(
+                f"- [{i + 1}] ({s.get('date', '')} | {s.get('site', '')}) {s.get('title', '')} — {s.get('snippet', '')} URL: {s.get('url', '')}"
+                for i, s in enumerate(snippets)
+            )
+            enriched_user = f"{user_prompt}\n\n【实时联网检索结果（供核查引用，严禁编造列表外URL）】\n{ctx_lines}"
+        else:
+            enriched_user = user_prompt
+        data = await self._chat_completions_raw(
+            [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": enriched_user},
+            ],
+            temperature=temperature,
+            json_mode=json_mode,
+            timeout=timeout,
+            endpoint_path=endpoint_path,
+        )
+        return self._build_llm_response_from_chat_data(
+            data,
+            extra_sources=sources,
+            web_search_requests=1 if snippets else 0,
+        )
+
+    async def chat(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.2,
+        json_mode: bool = False,
+        timeout: float = 150.0,
+        thinking_budget: int | None = 1024,
+    ) -> LLMResponse:
+        return await self.generate(  # type: ignore[attr-defined]
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            temperature=temperature,
+            use_google_search=False,
+            json_mode=json_mode,
+            timeout=timeout,
+            thinking_budget=thinking_budget,
+        )
+
+
+class OpenAIProviderClient(_BaseOpenAIChatMixin):
+    """First-party ChatGPT / OpenAI client with native Responses API `web_search` tool & Chat Completions."""
+
+    provider_id = "chatgpt"
+    provider_label = "ChatGPT"
+    default_trust_env = True
+
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str = "https://api.openai.com/v1",
+        model: str = "gpt-6.3-astra",
+        proxy: str = "",
+        enable_search: bool = True,
+    ) -> None:
+        self.api_key = (api_key or "").strip()
+        self.base_url = (base_url or "https://api.openai.com/v1").strip().rstrip("/")
+        self.model = (model or "gpt-6.3-astra").strip()
+        self.proxy = (proxy or "").strip()
+        self.enable_search = enable_search
+
+    async def generate(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.35,
+        use_google_search: bool = False,
+        json_mode: bool = False,
+        timeout: float = 180.0,
+        thinking_budget: int | None = None,
+    ) -> LLMResponse:
+        if not self.api_key:
+            raise ValueError("尚未配置 ChatGPT API Key，请前往「模型和费用」填写。")
+
+        if use_google_search and self.enable_search:
+            resp_url = f"{self.base_url}/responses"
+            r_body: dict[str, Any] = {
+                "model": self.model,
+                "instructions": system_prompt,
+                "input": user_prompt,
+                "tools": [{"type": "web_search"}],
+            }
+            if not self.model.lower().startswith(("o1", "o3", "o4")):
+                r_body["temperature"] = temperature
+            resp = await _post_with_retry(
+                resp_url,
+                client_kwargs=self._client_kwargs(timeout),
+                headers=self._headers(),
+                json_body=r_body,
+                provider_label="ChatGPT Responses API",
+                max_attempts=2,
+            )
+            if resp.status_code == 400 and "temperature" in resp.text.lower() and "temperature" in r_body:
+                r_body.pop("temperature", None)
+                resp = await _post_with_retry(
+                    resp_url,
+                    client_kwargs=self._client_kwargs(timeout),
+                    headers=self._headers(),
+                    json_body=r_body,
+                    provider_label="ChatGPT Responses API",
+                    max_attempts=2,
+                )
+            if resp.status_code < 400:
+                text, sources, ws_calls, u = _parse_responses_api_payload(resp.json())
+                return LLMResponse(
+                    text=text,
+                    provider=self.provider_id,
+                    model=self.model,
+                    prompt_tokens=u["prompt_tokens"],
+                    completion_tokens=u["completion_tokens"],
+                    total_tokens=u["total_tokens"],
+                    cached_tokens=u["cached_tokens"],
+                    thoughts_tokens=u["thoughts_tokens"],
+                    web_search_requests=max(1, ws_calls),
+                    grounding_sources=sources,
+                )
+            if _is_fatal_auth_or_model_error(resp.status_code, resp.text):
+                raise RuntimeError(f"ChatGPT API 错误 ({resp.status_code}): {resp.text[:360]}")
+            logger.info("ChatGPT /responses web_search unavailable (%s), falling back to chat + builtin search.", resp.status_code)
+            return await self._generate_with_builtin_search_fallback(
+                system_prompt, user_prompt, temperature=temperature, json_mode=json_mode, timeout=timeout
+            )
+
+        data = await self._chat_completions_raw(
+            [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            temperature=temperature,
+            json_mode=json_mode,
+            timeout=timeout,
+        )
+        return self._build_llm_response_from_chat_data(data)
+
+
+class ClaudeProviderClient(_BaseOpenAIChatMixin):
+    """First-party Anthropic Claude Messages API client with native `web_search_20250305` server tool."""
+
+    provider_id = "claude"
+    provider_label = "Claude"
+    default_trust_env = True
+
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str = "https://api.anthropic.com/v1",
+        model: str = "claude-opus-5-5",
+        proxy: str = "",
+        enable_search: bool = True,
+    ) -> None:
+        self.api_key = (api_key or "").strip()
+        raw_base = (base_url or "https://api.anthropic.com/v1").strip().rstrip("/")
+        if raw_base == "https://api.anthropic.com":
+            raw_base = "https://api.anthropic.com/v1"
+        self.base_url = raw_base
+        self.model = (model or "claude-opus-5-5").strip()
+        self.proxy = (proxy or "").strip()
+        self.enable_search = enable_search
+
+    def _anthropic_headers(self) -> dict[str, str]:
+        return {
+            "x-api-key": self.api_key,
+            "anthropic-version": "2023-06-01",
+            "Content-Type": "application/json",
+        }
+
+    async def generate(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.35,
+        use_google_search: bool = False,
+        json_mode: bool = False,
+        timeout: float = 180.0,
+        thinking_budget: int | None = None,
+    ) -> LLMResponse:
+        if not self.api_key:
+            raise ValueError("尚未配置 Claude API Key，请前往「模型和费用」填写。")
+
+        url = f"{self.base_url}/messages"
+        do_search = bool(use_google_search and self.enable_search)
+        body: dict[str, Any] = {
+            "model": self.model,
+            "max_tokens": 8192,
+            "temperature": temperature,
+            "system": system_prompt,
+            "messages": [{"role": "user", "content": user_prompt}],
+        }
+        if do_search:
+            body["tools"] = [{"type": "web_search_20250305", "name": "web_search", "max_uses": 5}]
+
+        resp = await _post_with_retry(
+            url,
+            client_kwargs=self._client_kwargs(timeout),
+            headers=self._anthropic_headers(),
+            json_body=body,
+            provider_label="Claude Messages API",
+            max_attempts=3,
+        )
+
+        # Compatibility fallback if user configured an OpenAI-format Claude relay URL
+        if resp.status_code in {404, 405} and not _is_fatal_auth_or_model_error(resp.status_code, resp.text):
+            if do_search:
+                return await self._generate_with_builtin_search_fallback(
+                    system_prompt, user_prompt, temperature=temperature, json_mode=json_mode, timeout=timeout
+                )
+            data_oa = await self._chat_completions_raw(
+                [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
+                temperature=temperature,
+                json_mode=json_mode,
+                timeout=timeout,
+            )
+            return self._build_llm_response_from_chat_data(data_oa)
+
+        # Fallback if a third-party Anthropic proxy doesn't support `web_search_20250305`
+        if do_search and resp.status_code in {400, 422} and not _is_fatal_auth_or_model_error(resp.status_code, resp.text):
+            q = _extract_concise_search_query(user_prompt)
+            snippets = await _fetch_builtin_web_snippets(q, count=6)
+            fb_sources = [{"title": s.get("title") or s["url"], "url": s["url"]} for s in snippets if s.get("url")]
+            if snippets:
+                ctx_lines = "\n".join(
+                    f"- [{i + 1}] ({s.get('date', '')} | {s.get('site', '')}) {s.get('title', '')} — {s.get('snippet', '')} URL: {s.get('url', '')}"
+                    for i, s in enumerate(snippets)
+                )
+                body.pop("tools", None)
+                body["messages"] = [
+                    {
+                        "role": "user",
+                        "content": f"{user_prompt}\n\n【实时联网检索结果（供核查引用）】\n{ctx_lines}",
+                    }
+                ]
+                resp = await _post_with_retry(
+                    url,
+                    client_kwargs=self._client_kwargs(timeout),
+                    headers=self._anthropic_headers(),
+                    json_body=body,
+                    provider_label="Claude Messages API",
+                    max_attempts=2,
+                )
+                if resp.status_code < 400:
+                    parsed_r = self._parse_anthropic_response(resp.json(), do_search=True)
+                    parsed_r.grounding_sources = _dedupe_grounding_sources(fb_sources + parsed_r.grounding_sources)
+                    parsed_r.web_search_requests = max(1, parsed_r.web_search_requests)
+                    return parsed_r
+
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Claude API 错误 ({resp.status_code}): {resp.text[:360]}")
+        return self._parse_anthropic_response(resp.json(), do_search=do_search)
+
+    def _parse_anthropic_response(self, data: dict[str, Any], *, do_search: bool) -> LLMResponse:
+        text_parts: list[str] = []
+        raw_citations: list[dict[str, str]] = []
+        for block in data.get("content") or []:
+            if not isinstance(block, dict):
+                continue
+            btype = block.get("type")
+            if btype == "text":
+                t_str = str(block.get("text") or "").strip()
+                if t_str:
+                    text_parts.append(t_str)
+                for cit in block.get("citations") or []:
+                    if isinstance(cit, dict) and cit.get("url"):
+                        raw_citations.append({"title": str(cit.get("title") or ""), "url": str(cit["url"])})
+            elif btype == "web_search_tool_result":
+                t_content = block.get("content")
+                if isinstance(t_content, list):
+                    for sr in t_content:
+                        if isinstance(sr, dict) and sr.get("url"):
+                            raw_citations.append({"title": str(sr.get("title") or ""), "url": str(sr["url"])})
+
+        full_text = "\n".join(text_parts).strip()
+        sources = _dedupe_grounding_sources(raw_citations, fallback_text=full_text if do_search else "")
+        usage = data.get("usage") or {}
+        cache_read = int(usage.get("cache_read_input_tokens") or 0)
+        cache_create = int(usage.get("cache_creation_input_tokens") or 0)
+        in_t = int(usage.get("input_tokens") or 0) + cache_read + cache_create
+        out_t = int(usage.get("output_tokens") or 0)
+        srv_tools = usage.get("server_tool_use") if isinstance(usage.get("server_tool_use"), dict) else {}
+        ws_reqs = int(srv_tools.get("web_search_requests") or (1 if (do_search and sources) else 0))
+        return LLMResponse(
+            text=full_text,
+            provider=self.provider_id,
+            model=self.model,
+            prompt_tokens=in_t,
+            completion_tokens=out_t,
+            total_tokens=in_t + out_t,
+            cached_tokens=cache_read,
+            web_search_requests=ws_reqs,
+            grounding_sources=sources,
+        )
+
+
+class DeepSeekProviderClient(_BaseOpenAIChatMixin, DeepSeekClient):
+    """Unified DeepSeek client supporting V4 native `deepseek_web_search` server tool & reasoning/cleaning."""
+
+    provider_id = "deepseek"
+    provider_label = "DeepSeek"
+    default_trust_env = False
+
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str = "https://api.deepseek.com/v1",
+        model: str = "deepseek-v4-pro",
+        proxy: str = "",
+        enable_search: bool = True,
+    ) -> None:
+        super().__init__(api_key=api_key, base_url=base_url, model=model)
+        self.proxy = (proxy or "").strip()
+        self.enable_search = enable_search
+
+    async def generate(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.35,
+        use_google_search: bool = False,
+        json_mode: bool = False,
+        timeout: float = 180.0,
+        thinking_budget: int | None = None,
+    ) -> LLMResponse:
+        if not self.api_key:
+            raise ValueError("尚未配置 DeepSeek API Key，请前往「模型和费用」填写。")
+
+        if use_google_search and self.enable_search:
+            url = f"{self.base_url}/chat/completions"
+            body: dict[str, Any] = {
+                "model": self.model,
+                "temperature": temperature,
+                "tools": [{"type": "deepseek_web_search"}],
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+            }
+            resp = await _post_with_retry(
+                url,
+                client_kwargs=self._client_kwargs(timeout),
+                headers=self._headers(),
+                json_body=body,
+                provider_label="DeepSeek API",
+                max_attempts=2,
+            )
+            if resp.status_code < 400:
+                return self._build_llm_response_from_chat_data(resp.json(), web_search_requests=1)
+            if _is_fatal_auth_or_model_error(resp.status_code, resp.text):
+                raise RuntimeError(f"DeepSeek API 错误 ({resp.status_code}): {resp.text[:360]}")
+            return await self._generate_with_builtin_search_fallback(
+                system_prompt, user_prompt, temperature=temperature, json_mode=json_mode, timeout=timeout
+            )
+
+        data = await self._chat_completions_raw(
+            [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            temperature=temperature,
+            json_mode=json_mode,
+            timeout=timeout,
+        )
+        return self._build_llm_response_from_chat_data(data)
+
+
+class QwenProviderClient(_BaseOpenAIChatMixin):
+    """Alibaba Cloud DashScope Qwen client with native `enable_search` & `search_options` grounding."""
+
+    provider_id = "qwen"
+    provider_label = "千问"
+    default_trust_env = False
+
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        model: str = "qwen3.8-max",
+        proxy: str = "",
+        enable_search: bool = True,
+    ) -> None:
+        self.api_key = (api_key or "").strip()
+        self.base_url = (base_url or "https://dashscope.aliyuncs.com/compatible-mode/v1").strip().rstrip("/")
+        self.model = (model or "qwen3.8-max").strip()
+        self.proxy = (proxy or "").strip()
+        self.enable_search = enable_search
+
+    async def generate(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.35,
+        use_google_search: bool = False,
+        json_mode: bool = False,
+        timeout: float = 180.0,
+        thinking_budget: int | None = None,
+    ) -> LLMResponse:
+        if not self.api_key:
+            raise ValueError("尚未配置千问 API Key，请前往「模型和费用」填写。")
+
+        if use_google_search and self.enable_search:
+            url = f"{self.base_url}/chat/completions"
+            for search_opts in (
+                {"forced_search": True, "enable_source": True, "search_strategy": "agent"},
+                {"forced_search": True, "enable_source": True},
+            ):
+                body: dict[str, Any] = {
+                    "model": self.model,
+                    "temperature": temperature,
+                    "enable_search": True,
+                    "search_options": search_opts,
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                }
+                resp = await _post_with_retry(
+                    url,
+                    client_kwargs=self._client_kwargs(timeout),
+                    headers=self._headers(),
+                    json_body=body,
+                    provider_label="千问 DashScope API",
+                    max_attempts=2,
+                )
+                if resp.status_code < 400:
+                    return self._build_llm_response_from_chat_data(resp.json(), web_search_requests=1)
+                if _is_fatal_auth_or_model_error(resp.status_code, resp.text):
+                    raise RuntimeError(f"千问 API 错误 ({resp.status_code}): {resp.text[:360]}")
+            return await self._generate_with_builtin_search_fallback(
+                system_prompt, user_prompt, temperature=temperature, json_mode=json_mode, timeout=timeout
+            )
+
+        data = await self._chat_completions_raw(
+            [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            temperature=temperature,
+            json_mode=json_mode,
+            timeout=timeout,
+        )
+        return self._build_llm_response_from_chat_data(data)
+
+
+class VolcengineProviderClient(_BaseOpenAIChatMixin):
+    """Volcano Ark (火山引擎方舟 / 豆包) client with native `/responses` `web_search` & Bot/Chat API support."""
+
+    provider_id = "volcengine"
+    provider_label = "火山引擎"
+    default_trust_env = False
+
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str = "https://ark.cn-beijing.volces.com/api/v3",
+        model: str = "doubao-seed-2-1-pro-260915",
+        proxy: str = "",
+        enable_search: bool = True,
+    ) -> None:
+        self.api_key = (api_key or "").strip()
+        self.base_url = (base_url or "https://ark.cn-beijing.volces.com/api/v3").strip().rstrip("/")
+        self.model = (model or "doubao-seed-2-1-pro-260915").strip()
+        self.proxy = (proxy or "").strip()
+        self.enable_search = enable_search
+
+    def _chat_endpoint_path(self) -> str:
+        return "/bots/chat/completions" if self.model.lower().startswith("bot-") else "/chat/completions"
+
+    async def generate(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.35,
+        use_google_search: bool = False,
+        json_mode: bool = False,
+        timeout: float = 180.0,
+        thinking_budget: int | None = None,
+    ) -> LLMResponse:
+        if not self.api_key:
+            raise ValueError("尚未配置火山引擎 API Key，请前往「模型和费用」填写。")
+
+        ep_path = self._chat_endpoint_path()
+        if use_google_search and self.enable_search:
+            if ep_path == "/bots/chat/completions":
+                data = await self._chat_completions_raw(
+                    [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
+                    temperature=temperature,
+                    json_mode=False,
+                    timeout=timeout,
+                    endpoint_path=ep_path,
+                )
+                return self._build_llm_response_from_chat_data(data, web_search_requests=1)
+
+            resp_url = f"{self.base_url}/responses"
+            r_body: dict[str, Any] = {
+                "model": self.model,
+                "tools": [{"type": "web_search"}],
+                "input": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+            }
+            resp = await _post_with_retry(
+                resp_url,
+                client_kwargs=self._client_kwargs(timeout),
+                headers=self._headers(),
+                json_body=r_body,
+                provider_label="火山方舟 Responses API",
+                max_attempts=2,
+            )
+            if resp.status_code < 400:
+                text, sources, ws_calls, u = _parse_responses_api_payload(resp.json())
+                return LLMResponse(
+                    text=text,
+                    provider=self.provider_id,
+                    model=self.model,
+                    prompt_tokens=u["prompt_tokens"],
+                    completion_tokens=u["completion_tokens"],
+                    total_tokens=u["total_tokens"],
+                    cached_tokens=u["cached_tokens"],
+                    thoughts_tokens=u["thoughts_tokens"],
+                    web_search_requests=max(1, ws_calls),
+                    grounding_sources=sources,
+                )
+            if _is_fatal_auth_or_model_error(resp.status_code, resp.text):
+                raise RuntimeError(f"火山引擎 API 错误 ({resp.status_code}): {resp.text[:360]}")
+            logger.info("Volcano Ark web_search plugin unavailable (%s), falling back to builtin live search.", resp.status_code)
+            return await self._generate_with_builtin_search_fallback(
+                system_prompt,
+                user_prompt,
+                temperature=temperature,
+                json_mode=json_mode,
+                timeout=timeout,
+                endpoint_path=ep_path,
+            )
+
+        data = await self._chat_completions_raw(
+            [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            temperature=temperature,
+            json_mode=json_mode,
+            timeout=timeout,
+            endpoint_path=ep_path,
+        )
+        return self._build_llm_response_from_chat_data(data)
+
+
+class KimiProviderClient(_BaseOpenAIChatMixin):
+    """Moonshot Kimi client supporting both Formula `moonshot/web-search:latest` & builtin `$web_search` tool loops."""
+
+    provider_id = "kimi"
+    provider_label = "Kimi"
+    default_trust_env = False
+    FORMULA_URI = "moonshot/web-search:latest"
+
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str = "https://api.moonshot.cn/v1",
+        model: str = "kimi-k3.1-pro",
+        proxy: str = "",
+        enable_search: bool = True,
+    ) -> None:
+        self.api_key = (api_key or "").strip()
+        self.base_url = (base_url or "https://api.moonshot.cn/v1").strip().rstrip("/")
+        self.model = (model or "kimi-k3.1-pro").strip()
+        self.proxy = (proxy or "").strip()
+        self.enable_search = enable_search
+
+    async def _fetch_formula_tools(self, timeout: float = 15.0) -> list[dict[str, Any]]:
+        cached = _MOONSHOT_FORMULA_TOOLS_CACHE.get(self.base_url)
+        if cached:
+            return cached
+        url = f"{self.base_url}/formulas/{self.FORMULA_URI}/tools"
+        async with httpx.AsyncClient(**self._client_kwargs(timeout)) as cli:
+            resp = await cli.get(url, headers=self._headers())
+        if resp.status_code >= 400:
+            return []
+        tools = (resp.json() or {}).get("tools") or []
+        if isinstance(tools, list) and tools:
+            _MOONSHOT_FORMULA_TOOLS_CACHE[self.base_url] = tools
+            return tools
+        return []
+
+    async def _execute_formula_fiber(self, fn_name: str, raw_args: str, timeout: float = 30.0) -> tuple[str, list[dict[str, str]]]:
+        url = f"{self.base_url}/formulas/{self.FORMULA_URI}/fibers"
+        try:
+            parsed_args = json.loads(raw_args) if raw_args else {}
+        except Exception:
+            parsed_args = {}
+        payload: dict[str, Any] = {"name": fn_name, "arguments": raw_args if isinstance(raw_args, str) else json.dumps(parsed_args)}
+        async with httpx.AsyncClient(**self._client_kwargs(timeout)) as cli:
+            resp = await cli.post(url, headers=self._headers(), json=payload)
+            if resp.status_code == 400 and isinstance(parsed_args, dict):
+                resp = await cli.post(url, headers=self._headers(), json={"arguments": parsed_args})
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Kimi Formula Fiber 错误 ({resp.status_code}): {resp.text[:200]}")
+        data = resp.json() or {}
+        ctx = data.get("context") or {}
+        out_str = str(ctx.get("output") or ctx.get("encrypted_output") or json.dumps(ctx, ensure_ascii=False))
+        found_urls: list[dict[str, str]] = []
+        for m in re.finditer(r"https?://[^\s\"'<>\\\]]+", out_str):
+            u = m.group(0).rstrip(".,;)")
+            found_urls.append({"title": urlparse(u).netloc.lstrip("www."), "url": u})
+        return out_str, found_urls
+
+    async def _run_kimi_tool_search_loop(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        tools: list[dict[str, Any]],
+        use_formula_fiber: bool,
+        temperature: float,
+        timeout: float,
+    ) -> LLMResponse:
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ]
+        tot_pt = tot_ct = tot_tt = tot_cached = ws_reqs = 0
+        collected_sources: list[dict[str, str]] = []
+        final_text = ""
+
+        for _ in range(4):
+            data = await self._chat_completions_raw(
+                messages,
+                temperature=temperature,
+                json_mode=False,
+                extra_body={"tools": tools},
+                timeout=timeout,
+            )
+            usage = data.get("usage") or {}
+            pt = int(usage.get("prompt_tokens") or 0)
+            ct = int(usage.get("completion_tokens") or 0)
+            tot_pt += pt
+            tot_ct += ct
+            tot_tt += int(usage.get("total_tokens") or (pt + ct))
+            tot_cached += int(usage.get("cached_tokens") or (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+
+            choices = data.get("choices") or []
+            msg = (choices[0].get("message") or {}) if choices else {}
+            tool_calls = msg.get("tool_calls") or []
+            if not tool_calls:
+                final_text = str(msg.get("content") or "").strip()
+                break
+
+            messages.append(msg)
+            for tc in tool_calls:
+                fn = tc.get("function") or {}
+                fn_name = str(fn.get("name") or "$web_search")
+                raw_args = str(fn.get("arguments") or "{}")
+                call_id = str(tc.get("id") or fn_name)
+                ws_reqs += 1
+                if use_formula_fiber:
+                    tool_out, urls = await self._execute_formula_fiber(fn_name, raw_args, timeout=min(35.0, timeout))
+                    collected_sources.extend(urls)
+                else:
+                    tool_out = raw_args
+                messages.append({"role": "tool", "tool_call_id": call_id, "name": fn_name, "content": tool_out})
+
+        sources = _dedupe_grounding_sources(collected_sources, fallback_text=final_text)
+        return LLMResponse(
+            text=final_text,
+            provider=self.provider_id,
+            model=self.model,
+            prompt_tokens=tot_pt,
+            completion_tokens=tot_ct,
+            total_tokens=tot_tt,
+            cached_tokens=tot_cached,
+            web_search_requests=max(1, ws_reqs) if (ws_reqs or sources) else 0,
+            grounding_sources=sources,
+        )
+
+    async def generate(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.35,
+        use_google_search: bool = False,
+        json_mode: bool = False,
+        timeout: float = 180.0,
+        thinking_budget: int | None = None,
+    ) -> LLMResponse:
+        if not self.api_key:
+            raise ValueError("尚未配置 Kimi API Key，请前往「模型和费用」填写。")
+
+        if use_google_search and self.enable_search:
+            try:
+                formula_tools = await self._fetch_formula_tools()
+                if formula_tools:
+                    return await self._run_kimi_tool_search_loop(
+                        system_prompt,
+                        user_prompt,
+                        tools=formula_tools,
+                        use_formula_fiber=True,
+                        temperature=temperature,
+                        timeout=timeout,
+                    )
+                legacy_tools = [{"type": "builtin_function", "function": {"name": "$web_search"}}]
+                return await self._run_kimi_tool_search_loop(
+                    system_prompt,
+                    user_prompt,
+                    tools=legacy_tools,
+                    use_formula_fiber=False,
+                    temperature=temperature,
+                    timeout=timeout,
+                )
+            except Exception as exc:
+                msg = str(exc)
+                if any(code in msg for code in ("(401)", "(403)", "(429)")) or _is_fatal_auth_or_model_error(0, msg):
+                    raise
+                logger.info("Kimi native web search unavailable (%s), falling back to builtin live search.", _format_exc(exc))
+                return await self._generate_with_builtin_search_fallback(
+                    system_prompt, user_prompt, temperature=temperature, json_mode=json_mode, timeout=timeout
+                )
+
+        data = await self._chat_completions_raw(
+            [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            temperature=temperature,
+            json_mode=json_mode,
+            timeout=timeout,
+        )
+        return self._build_llm_response_from_chat_data(data)
+
+
+class GLMProviderClient(_BaseOpenAIChatMixin):
+    """Zhipu AI BigModel v4 (智谱 GLM) client with native `web_search` Search Pro tool & citations."""
+
+    provider_id = "glm"
+    provider_label = "GLM"
+    default_trust_env = False
+
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str = "https://open.bigmodel.cn/api/paas/v4",
+        model: str = "glm-5.4",
+        proxy: str = "",
+        enable_search: bool = True,
+    ) -> None:
+        self.api_key = (api_key or "").strip()
+        self.base_url = (base_url or "https://open.bigmodel.cn/api/paas/v4").strip().rstrip("/")
+        self.model = (model or "glm-5.4").strip()
+        self.proxy = (proxy or "").strip()
+        self.enable_search = enable_search
+
+    async def generate(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.35,
+        use_google_search: bool = False,
+        json_mode: bool = False,
+        timeout: float = 180.0,
+        thinking_budget: int | None = None,
+    ) -> LLMResponse:
+        if not self.api_key:
+            raise ValueError("尚未配置 GLM API Key，请前往「模型和费用」填写。")
+
+        if use_google_search and self.enable_search:
+            url = f"{self.base_url}/chat/completions"
+            for engine_name in ("search_pro", "search_std"):
+                body: dict[str, Any] = {
+                    "model": self.model,
+                    "temperature": max(0.01, float(temperature)),
+                    "tools": [
+                        {
+                            "type": "web_search",
+                            "web_search": {
+                                "enable": True,
+                                "search_engine": engine_name,
+                                "search_result": True,
+                            },
+                        }
+                    ],
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                }
+                resp = await _post_with_retry(
+                    url,
+                    client_kwargs=self._client_kwargs(timeout),
+                    headers=self._headers(),
+                    json_body=body,
+                    provider_label="智谱 GLM API",
+                    max_attempts=2,
+                )
+                if resp.status_code < 400:
+                    return self._build_llm_response_from_chat_data(resp.json(), web_search_requests=1)
+                if _is_fatal_auth_or_model_error(resp.status_code, resp.text):
+                    raise RuntimeError(f"GLM API 错误 ({resp.status_code}): {resp.text[:360]}")
+            return await self._generate_with_builtin_search_fallback(
+                system_prompt, user_prompt, temperature=max(0.01, float(temperature)), json_mode=json_mode, timeout=timeout
+            )
+
+        data = await self._chat_completions_raw(
+            [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            temperature=max(0.01, float(temperature)),
+            json_mode=json_mode,
+            timeout=timeout,
+        )
+        return self._build_llm_response_from_chat_data(data)
+
+
+class OpenAICompatReasoningClient(_BaseOpenAIChatMixin):
+    """Async OpenAI-compatible reasoning client (legacy compatibility wrapper)."""
+
+    provider_id = "openai_compat"
+    provider_label = "推理模型"
+    default_trust_env = True
 
     def __init__(
         self,
         api_key: str,
         base_url: str = "https://api.openai.com/v1",
         model: str = "gpt-4o",
+        proxy: str = "",
+        enable_search: bool = True,
     ) -> None:
         self.api_key = (api_key or "").strip()
         self.base_url = (base_url or "https://api.openai.com/v1").rstrip("/")
         self.model = (model or "gpt-4o").strip()
+        self.proxy = (proxy or "").strip()
+        self.enable_search = enable_search
 
     async def generate(
         self,
@@ -453,49 +1702,24 @@ class OpenAICompatReasoningClient:
         use_google_search: bool = False,
         json_mode: bool = False,
         timeout: float = 150.0,
+        thinking_budget: int | None = None,
     ) -> LLMResponse:
         if not self.api_key:
             raise ValueError("尚未配置推理模型 API Key，请前往「模型和费用」填写。")
-
-        url = f"{self.base_url}/chat/completions"
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json",
-        }
-        body: dict[str, Any] = {
-            "model": self.model,
-            "temperature": temperature,
-            "messages": [
+        if use_google_search and self.enable_search:
+            return await self._generate_with_builtin_search_fallback(
+                system_prompt, user_prompt, temperature=temperature, json_mode=json_mode, timeout=timeout
+            )
+        data = await self._chat_completions_raw(
+            [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
-        }
-        if json_mode:
-            body["response_format"] = {"type": "json_object"}
-
-        resp = await _post_with_retry(
-            url,
-            client_kwargs={"timeout": timeout, "trust_env": True},
-            headers=headers,
-            json_body=body,
-            provider_label="推理模型 API",
-            max_attempts=3,
+            temperature=temperature,
+            json_mode=json_mode,
+            timeout=timeout,
         )
-        if resp.status_code >= 400:
-            raise RuntimeError(f"推理模型 API 错误 ({resp.status_code}): {resp.text[:360]}")
-        data = resp.json()
-
-        choices = data.get("choices") or []
-        text = ((choices[0].get("message") or {}).get("content") or "") if choices else ""
-        usage = data.get("usage") or {}
-        return LLMResponse(
-            text=str(text).strip(),
-            provider="openai_compat",
-            model=self.model,
-            prompt_tokens=int(usage.get("prompt_tokens") or 0),
-            completion_tokens=int(usage.get("completion_tokens") or 0),
-            total_tokens=int(usage.get("total_tokens") or 0),
-        )
+        return self._build_llm_response_from_chat_data(data)
 
 
 class BochaSearchClient:
@@ -765,21 +1989,31 @@ def _match_grounding_url(
     return url
 
 
+def _build_grounded_search_system_prompt(provider_id: str) -> str:
+    if (provider_id or "gemini").lower() == "gemini":
+        return _GEMINI_SEARCH_SYSTEM
+    return _GEMINI_SEARCH_SYSTEM.replace("Google Search", "实时联网搜索工具")
+
+
 class GeminiSearchClient:
-    """Anti-advertorial Google Search client powered by Gemini native `google_search` Grounding (e.g., Gemini 4 Neon)."""
+    """Anti-advertorial native web-search client supporting Gemini Google Search AND all 7 non-Gemini native search providers."""
 
     def __init__(
         self,
         api_key: str = "",
         model: str = "gemini-4-neon",
         proxy: str = "",
-        client_override: GeminiClient | None = None,
+        client_override: Any | None = None,
+        provider_id: str = "",
+        search_label: str = "",
+        base_url: str = "",
     ) -> None:
         self.model = (model or "gemini-4-neon").strip()
         self.proxy = (proxy or "").strip()
         if client_override is not None:
             self.client = client_override
-            self.api_key = (client_override.api_key or "").strip()
+            self.api_key = (getattr(client_override, "api_key", "") or "").strip()
+            inferred_pid = getattr(client_override, "provider_id", "gemini") or "gemini"
         else:
             self.api_key = (api_key or "").strip()
             self.client = GeminiClient(
@@ -787,7 +2021,18 @@ class GeminiSearchClient:
                 model=self.model,
                 proxy=self.proxy,
                 enable_search=True,
+                base_url=base_url,
             )
+            inferred_pid = "gemini"
+        self.provider_id = (provider_id or inferred_pid or "gemini").strip().lower()
+        spec = PROVIDER_BY_ID.get(self.provider_id, {})
+        self.search_provider_id = str(spec.get("search_provider_id") or f"{self.provider_id}_search")
+        self.search_label = (
+            search_label
+            or ("Gemini Search" if self.provider_id == "gemini" else str(spec.get("search_label") or f"{self.provider_id} Search"))
+        )
+        self._tool_phrase = "Google Search" if self.provider_id == "gemini" else "实时联网搜索"
+        self._default_site_label = "Google检索" if self.provider_id == "gemini" else "联网检索"
         self.last_r1_grounding_sources: list[dict[str, str]] = []
         self.last_r2_grounding_sources: list[dict[str, str]] = []
         self.collected_responses: list[LLMResponse] = []
@@ -800,7 +2045,7 @@ class GeminiSearchClient:
 
     @property
     def enabled(self) -> bool:
-        return bool(self.api_key)
+        return bool(self.api_key and getattr(self.client, "enable_search", True))
 
     def _parse_items(
         self,
@@ -811,7 +2056,7 @@ class GeminiSearchClient:
         try:
             parsed = extract_json_object(resp.text)
         except Exception as exc:
-            logger.warning("GeminiSearchClient JSON parse failed: %s", _format_exc(exc))
+            logger.warning("%s JSON parse failed: %s", self.search_label, _format_exc(exc))
             return []
         raw_items = parsed.get("items")
         if not isinstance(raw_items, list):
@@ -843,7 +2088,7 @@ class GeminiSearchClient:
                     "snippet": snippet,
                     "url": url,
                     "date": str(it.get("date") or "").strip()[:10],
-                    "site": site or domain or "Google检索",
+                    "site": site or domain or self._default_site_label,
                     "domain": domain,
                     "bucket": bucket,
                 }
@@ -871,13 +2116,13 @@ class GeminiSearchClient:
         else:
             window_clause = "请优先检索近 14~30 天内的最新权威来源与官方互动平台硬事实"
         user_prompt = (
-            f"当前日期：{today_str}。请使用 Google Search 检索主题：`{query}`。\n"
+            f"当前日期：{today_str}。请使用 {self._tool_phrase} 检索主题：`{query}`。\n"
             f"{window_clause}，严格过滤软文和资金流复读机，"
             f"返回最多 {count} 条硬事实 JSON。"
         )
         try:
             resp = await self.client.generate(
-                system_prompt=_GEMINI_SEARCH_SYSTEM,
+                system_prompt=_build_grounded_search_system_prompt(self.provider_id),
                 user_prompt=user_prompt,
                 temperature=0.15,
                 use_google_search=True,
@@ -890,7 +2135,7 @@ class GeminiSearchClient:
             self.collected_responses.append(resp)
             return parsed
         except Exception as exc:
-            logger.warning("Gemini search failed for %r: %s", query, _format_exc(exc))
+            logger.warning("%s failed for %r: %s", self.search_label, query, _format_exc(exc))
             return []
 
     async def research_stock_round1(
@@ -902,7 +2147,7 @@ class GeminiSearchClient:
         known_context: str = "",
         timeout: float = 180.0,
     ) -> dict[str, Any]:
-        """Run 3 parallel Google Search grounded calls (Catalysts/e-Interactive, Dedicated Bear Risk Digging, Industry/Global Chain)."""
+        """Run 3 parallel grounded web research calls (Catalysts/e-Interactive, Bear Risk Digging, Industry/Global Chain)."""
         self.last_r1_grounding_sources = []
         if not self.enabled:
             return {"items": [], "grounding_sources": [], "responses": [], "logs": [], "calls": 0}
@@ -915,11 +2160,12 @@ class GeminiSearchClient:
             if known_context and known_context.strip()
             else ""
         )
+        tp = self._tool_phrase
 
         p_bull = (
             f"当前日期：{today_str}。检索标的：{stock_name}（A股代码 {code}，行业参考：{ind_str}）。{focus_note}{known_block}\n\n"
             "你的专职视角：【公司催化、互动平台与自由深挖】。\n"
-            "请结合上方已知底牌，先自主判断当前最影响该公司估值的核心催化主线，通过 Google Search 自由多轮检索并顺藤摸瓜核查：\n"
+            f"请结合上方已知底牌，先自主判断当前最影响该公司估值的核心催化主线，通过 {tp} 自由多轮检索并顺藤摸瓜核查：\n"
             "- 核心催化（bucket='bull'）：重大订单/中标、产品交付/涨价、产能落地、大客户突破、控股集团/子公司资本运作或资产注入等；\n"
             "- 官方互动与战略进展（bucket='shared'）：上证e互动 / 深交所互动易最新董秘回复、重要业务澄清（避开已列出的重复公告）。\n"
             "严守反软文底线，返回最多 5 条最具增量的硬事实 JSON（无硬事实则返回 []）。"
@@ -935,7 +2181,7 @@ class GeminiSearchClient:
         p_ind = (
             f"当前日期：{today_str}。检索行业：{ind_str}（关联标的：{stock_name} {code}）。{focus_note}{known_block}\n\n"
             "你的专职视角：【行业高频景气、政策与海外产业链映射】（所有结果 bucket 一律标为 'shared'）。\n"
-            "请结合该公司核心业务与题材，自主锁定最直接左右其基本面与市场情绪的 1~2 个细分行业高频核心变量，通过 Google Search（含英文/海外权威财经源）深挖：\n"
+            f"请结合该公司核心业务与题材，自主锁定最直接左右其基本面与市场情绪的 1~2 个细分行业高频核心变量，通过 {tp}（含英文/海外权威财经源）深挖：\n"
             "- 核心产品/原材料/运价等现货高频报价变动、行业招投标/展会大单/库存周期拐点；\n"
             "- 部委最新政策、海外龙头同行最新财报指引或全球供应链突发变动。\n"
             "严禁收录盘面涨跌复盘、ETF 软文与泛泛的券商观感，返回最多 4 条最硬事实 JSON。"
@@ -946,10 +2192,11 @@ class GeminiSearchClient:
             ("反共识负面与暗雷深挖", "bear", 4, p_bear),
             ("行业景气与海外产业链", "shared", 4, p_ind),
         ]
+        sys_p = _build_grounded_search_system_prompt(self.provider_id)
         results = await asyncio.gather(
             *(
                 self.client.generate(
-                    system_prompt=_GEMINI_SEARCH_SYSTEM,
+                    system_prompt=sys_p,
                     user_prompt=up,
                     temperature=0.2,
                     use_google_search=True,
@@ -969,7 +2216,7 @@ class GeminiSearchClient:
 
         for (dim_label, def_bucket, lim, _), res in zip(specs, results):
             if isinstance(res, Exception):
-                logs.append(f"[{dim_label}] Gemini Search 异常: {_format_exc(res)[:80]}")
+                logs.append(f"[{dim_label}] {self.search_label} 异常: {_format_exc(res)[:80]}")
                 continue
             responses.append(res)
             for gs in res.grounding_sources:
@@ -988,7 +2235,7 @@ class GeminiSearchClient:
                     it["bucket"] = "shared"
                 it["allow_industry"] = dim_label.startswith("行业")
             all_items.extend(parsed_items)
-            logs.append(f"[{dim_label}] Gemini Search({self.model}) → 提炼{len(parsed_items)}条(溯源{len(res.grounding_sources)}站)")
+            logs.append(f"[{dim_label}] {self.search_label}({self.model}) → 提炼{len(parsed_items)}条(溯源{len(res.grounding_sources)}站)")
 
         self.last_r1_grounding_sources = grounding_sources
         billed_calls = (
@@ -1011,27 +2258,29 @@ class GeminiSearchClient:
         queries: list[tuple[str, str]],
         timeout: float = 180.0,
     ) -> dict[str, Any]:
-        """Run 1 dedicated parallel Gemini Google Search call per Judge R1 dispute query (up to 3 parallel calls)."""
+        """Run 1 dedicated parallel native web-search call per Judge R1 dispute query (up to 3 parallel calls)."""
         self.last_r2_grounding_sources = []
         active_queries = list(queries or [])[:3]
         if not self.enabled or not active_queries:
             return {"items": [], "grounding_sources": [], "responses": [], "logs": [], "calls": 0}
         today_str = datetime.now().strftime("%Y-%m-%d")
+        tp = self._tool_phrase
 
         def _build_q_prompt(lbl: str, q_str: str) -> str:
             return (
                 f"当前日期：{today_str}。标的：{stock_name}（A股代码 {code}）。\n"
                 f"【裁判一审单一核心争议专项核查】\n"
                 f"待查证问题：[{lbl}] {q_str}\n"
-                "请你把全部搜索精力聚焦在这一项核心争议上，通过 Google Search 自主延展多轮中英文关键词"
+                f"请你把全部搜索精力聚焦在这一项核心争议上，通过 {tp} 自主延展多轮中英文关键词"
                 "（优先查证交易所公告、上证e互动/深交所互动易、主流财经深度报道或海外产业链数据），给出最硬的客观核查事实。\n"
                 "严守反软文底线，返回最多 3 条最直接解答该争议的硬事实 JSON（无确凿证据则返回 []；bucket 一律标为 'shared'）。"
             )
 
+        sys_p = _build_grounded_search_system_prompt(self.provider_id)
         results = await asyncio.gather(
             *(
                 self.client.generate(
-                    system_prompt=_GEMINI_SEARCH_SYSTEM,
+                    system_prompt=sys_p,
                     user_prompt=_build_q_prompt(lbl, q_str),
                     temperature=0.1,
                     use_google_search=True,
@@ -1051,7 +2300,7 @@ class GeminiSearchClient:
 
         for (lbl, q_str), res in zip(active_queries, results):
             if isinstance(res, Exception):
-                logs.append(f"[{lbl}] Gemini Search 异常: {_format_exc(res)[:80]}")
+                logs.append(f"[{lbl}] {self.search_label} 异常: {_format_exc(res)[:80]}")
                 continue
             responses.append(res)
             for gs in res.grounding_sources:
@@ -1065,7 +2314,7 @@ class GeminiSearchClient:
             for it in items:
                 it["dim_label"] = lbl
             all_items.extend(items)
-            logs.append(f"[{lbl}] Gemini Search({self.model}) `{q_str[:28]}` → 提炼{len(items)}条(溯源{len(res.grounding_sources)}站)")
+            logs.append(f"[{lbl}] {self.search_label}({self.model}) `{q_str[:28]}` → 提炼{len(items)}条(溯源{len(res.grounding_sources)}站)")
 
         self.last_r2_grounding_sources = grounding_sources
         billed_calls = (
@@ -1082,39 +2331,190 @@ class GeminiSearchClient:
         }
 
     async def ping(self, timeout: float = 45.0) -> dict[str, Any]:
-        """Verify Gemini Google Search grounding connectivity quickly."""
+        """Verify native web-search grounding connectivity quickly."""
         if not self.enabled:
-            return {"ok": False, "model": self.model, "message": "未配置 Gemini Search API Key"}
+            return {"ok": False, "model": self.model, "message": f"未配置 {self.search_label} API Key"}
         try:
-            resp = await self.client.generate(
-                system_prompt="简短核验",
-                user_prompt="请使用 Google Search 确认上证综合指数的代码，仅回复：000001",
-                temperature=0.0,
-                use_google_search=True,
-                json_mode=False,
-                timeout=timeout,
-                thinking_budget=256,
-            )
+            gen_kwargs: dict[str, Any] = {
+                "system_prompt": "简短核验",
+                "user_prompt": f"请使用 {self._tool_phrase} 确认上证综合指数的代码，仅回复：000001",
+                "temperature": 0.0,
+                "use_google_search": True,
+                "json_mode": False,
+                "timeout": timeout,
+            }
+            if isinstance(self.client, GeminiClient):
+                gen_kwargs["thinking_budget"] = 256
+            resp = await self.client.generate(**gen_kwargs)
             return {
                 "ok": True,
                 "model": self.model,
-                "message": f"Gemini Search ({self.model}) 正常（溯源 {len(resp.grounding_sources)} 站）",
+                "message": f"{self.search_label} ({self.model}) 正常（溯源 {len(resp.grounding_sources)} 站）",
             }
         except Exception as exc:
             msg = str(exc)
-            if "(429)" in msg or "RESOURCE_EXHAUSTED" in msg:
-                msg = f"Gemini Search 模型（{self.model}）配额不足 (429)：{msg}"
+            if "(429)" in msg or "RESOURCE_EXHAUSTED" in msg or "insufficient_quota" in msg.lower():
+                msg = f"{self.search_label} 模型（{self.model}）配额不足 (429)：{msg}"
             return {"ok": False, "model": self.model, "message": msg}
+
+
+NativeLLMSearchClient = GeminiSearchClient
+
+
+def _instantiate_provider_llm(
+    provider_id: str,
+    settings: dict[str, str],
+    *,
+    role: str,
+    enable_search: bool,
+) -> Any:
+    """Build one of the 8 first-party LLM provider clients for `role` ('reasoning' | 'fast' | 'search')."""
+    pid = (provider_id or "gemini").strip().lower()
+    if pid == "gemini":
+        if role == "reasoning":
+            key = (settings.get("gemini_api_key") or "").strip()
+            model = (settings.get("gemini_model") or "gemini-4-carbon").strip()
+        elif role == "fast":
+            key = (settings.get("cleaning_gemini_api_key") or settings.get("gemini_api_key") or "").strip()
+            model = (settings.get("cleaning_gemini_model") or "gemini-4-neon").strip()
+        else:
+            key = (
+                (settings.get("search_gemini_api_key") or "").strip()
+                or (settings.get("cleaning_gemini_api_key") or "").strip()
+                or (settings.get("gemini_api_key") or "").strip()
+            )
+            model = (
+                (settings.get("search_gemini_model") or "").strip()
+                or (settings.get("cleaning_gemini_model") or "").strip()
+                or "gemini-4-neon"
+            )
+        return GeminiClient(
+            api_key=key,
+            model=model,
+            proxy=settings.get("gemini_proxy", ""),
+            enable_search=enable_search,
+            base_url=settings.get("gemini_base_url", ""),
+        )
+
+    if pid == "chatgpt":
+        key = (settings.get("chatgpt_api_key") or settings.get("reasoning_api_key") or "").strip()
+        model = (
+            (settings.get("chatgpt_model") or "gpt-6.3-astra").strip()
+            if role == "reasoning"
+            else (settings.get("chatgpt_fast_model") or settings.get("chatgpt_model") or "gpt-6.1-terra").strip()
+        )
+        return OpenAIProviderClient(
+            api_key=key,
+            base_url=settings.get("chatgpt_base_url", "https://api.openai.com/v1"),
+            model=model,
+            proxy=settings.get("chatgpt_proxy", ""),
+            enable_search=enable_search,
+        )
+
+    if pid == "claude":
+        key = (settings.get("claude_api_key") or "").strip()
+        model = (
+            (settings.get("claude_model") or "claude-opus-5-5").strip()
+            if role == "reasoning"
+            else (settings.get("claude_fast_model") or settings.get("claude_model") or "claude-haiku-5-5").strip()
+        )
+        return ClaudeProviderClient(
+            api_key=key,
+            base_url=settings.get("claude_base_url", "https://api.anthropic.com/v1"),
+            model=model,
+            proxy=settings.get("claude_proxy", ""),
+            enable_search=enable_search,
+        )
+
+    if pid == "deepseek":
+        key = (settings.get("deepseek_api_key") or "").strip()
+        if role == "reasoning":
+            model = (settings.get("deepseek_reasoning_model") or settings.get("deepseek_model") or "deepseek-v4-pro").strip()
+        else:
+            model = (settings.get("deepseek_fast_model") or settings.get("deepseek_model") or "deepseek-flash").strip()
+        return DeepSeekProviderClient(
+            api_key=key,
+            base_url=settings.get("deepseek_base_url", "https://api.deepseek.com/v1"),
+            model=model,
+            proxy=settings.get("deepseek_proxy", ""),
+            enable_search=enable_search,
+        )
+
+    if pid == "qwen":
+        key = (settings.get("qwen_api_key") or "").strip()
+        model = (
+            (settings.get("qwen_model") or "qwen3.8-max").strip()
+            if role == "reasoning"
+            else (settings.get("qwen_fast_model") or settings.get("qwen_model") or "qwen3.7-flash").strip()
+        )
+        return QwenProviderClient(
+            api_key=key,
+            base_url=settings.get("qwen_base_url", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
+            model=model,
+            proxy=settings.get("qwen_proxy", ""),
+            enable_search=enable_search,
+        )
+
+    if pid == "volcengine":
+        key = (settings.get("volcengine_api_key") or "").strip()
+        model = (
+            (settings.get("volcengine_model") or "doubao-seed-2-1-pro-260915").strip()
+            if role == "reasoning"
+            else (settings.get("volcengine_fast_model") or settings.get("volcengine_model") or "doubao-seed-2-1-turbo-260628").strip()
+        )
+        return VolcengineProviderClient(
+            api_key=key,
+            base_url=settings.get("volcengine_base_url", "https://ark.cn-beijing.volces.com/api/v3"),
+            model=model,
+            proxy=settings.get("volcengine_proxy", ""),
+            enable_search=enable_search,
+        )
+
+    if pid == "kimi":
+        key = (settings.get("kimi_api_key") or "").strip()
+        model = (
+            (settings.get("kimi_model") or "kimi-k3.1-pro").strip()
+            if role == "reasoning"
+            else (settings.get("kimi_fast_model") or settings.get("kimi_model") or "kimi-k3").strip()
+        )
+        return KimiProviderClient(
+            api_key=key,
+            base_url=settings.get("kimi_base_url", "https://api.moonshot.cn/v1"),
+            model=model,
+            proxy=settings.get("kimi_proxy", ""),
+            enable_search=enable_search,
+        )
+
+    if pid == "glm":
+        key = (settings.get("glm_api_key") or "").strip()
+        model = (
+            (settings.get("glm_model") or "glm-5.4").strip()
+            if role == "reasoning"
+            else (settings.get("glm_fast_model") or settings.get("glm_model") or "glm-5.3-flash").strip()
+        )
+        return GLMProviderClient(
+            api_key=key,
+            base_url=settings.get("glm_base_url", "https://open.bigmodel.cn/api/paas/v4"),
+            model=model,
+            proxy=settings.get("glm_proxy", ""),
+            enable_search=enable_search,
+        )
+
+    raise ValueError(f"未知模型服务商: {pid}")
+
+
+def _is_provider_search_enabled(provider_id: str, settings: dict[str, str]) -> bool:
+    spec = PROVIDER_BY_ID.get(provider_id)
+    if not spec:
+        return True
+    field_name = spec["enable_search_field"]
+    return str(settings.get(field_name, "true")).strip().lower() != "false"
 
 
 def build_clients_from_settings(
     settings: dict[str, str],
     cloud_transport: Any = None,
-) -> tuple[
-    GeminiClient | OpenAICompatReasoningClient,
-    GeminiClient | DeepSeekClient,
-    GeminiSearchClient | BochaSearchClient | TavilySearchClient | SerperSearchClient,
-]:
+) -> tuple[Any, Any, Any]:
     compute_mode = (settings.get("compute_mode") or "byok").strip().lower()
     if compute_mode == "cloud":
         cloud_base = (settings.get("cloud_base_url") or "https://stop-dreaming.com/lights-pay").strip().rstrip("/")
@@ -1148,61 +2548,81 @@ def build_clients_from_settings(
             GeminiSearchClient(model=f_model, client_override=cloud_search_llm),
         )
 
-    reasoning_provider = (settings.get("reasoning_provider") or "gemini").strip().lower()
-    if reasoning_provider == "openai_compat":
-        reasoning_client: GeminiClient | OpenAICompatReasoningClient = OpenAICompatReasoningClient(
+    r_prov = (settings.get("reasoning_provider") or "gemini").strip().lower()
+    if r_prov == "openai_compat":
+        reasoning_client: Any = OpenAICompatReasoningClient(
             api_key=settings.get("reasoning_api_key", ""),
             base_url=settings.get("reasoning_base_url", "https://api.openai.com/v1"),
             model=settings.get("reasoning_model", "gpt-4o"),
         )
+    elif r_prov in PROVIDER_BY_ID:
+        reasoning_client = _instantiate_provider_llm(
+            r_prov,
+            settings,
+            role="reasoning",
+            enable_search=_is_provider_search_enabled(r_prov, settings),
+        )
     else:
-        reasoning_client = GeminiClient(
-            api_key=settings.get("gemini_api_key", ""),
-            model=settings.get("gemini_model", "gemini-4-carbon"),
-            proxy=settings.get("gemini_proxy", ""),
-            enable_search=str(settings.get("gemini_enable_search", "true")).lower() == "true",
+        r_prov = "gemini"
+        reasoning_client = _instantiate_provider_llm(
+            "gemini",
+            settings,
+            role="reasoning",
+            enable_search=_is_provider_search_enabled("gemini", settings),
         )
 
-    cleaning_provider = (settings.get("cleaning_provider") or "gemini").strip().lower()
-    if cleaning_provider == "gemini":
-        cleaning_api_key = (settings.get("cleaning_gemini_api_key") or "").strip() or (
-            settings.get("gemini_api_key") or ""
-        ).strip()
-        cleaning_client: GeminiClient | DeepSeekClient = GeminiClient(
-            api_key=cleaning_api_key,
-            model=(settings.get("cleaning_gemini_model") or "gemini-4-neon").strip(),
-            proxy=settings.get("gemini_proxy", ""),
-            enable_search=False,
-        )
+    raw_c_prov = (settings.get("cleaning_provider") or "").strip().lower()
+    has_gemini_clean_key = bool(
+        (settings.get("cleaning_gemini_api_key") or settings.get("gemini_api_key") or "").strip()
+    )
+    if r_prov in PROVIDER_BY_ID and r_prov != "gemini" and (
+        not raw_c_prov or raw_c_prov == r_prov or (raw_c_prov == "gemini" and not has_gemini_clean_key)
+    ):
+        cleaning_client: Any = _instantiate_provider_llm(r_prov, settings, role="fast", enable_search=False)
+    elif raw_c_prov in PROVIDER_BY_ID and raw_c_prov not in {"gemini", "deepseek"}:
+        cleaning_client = _instantiate_provider_llm(raw_c_prov, settings, role="fast", enable_search=False)
+    elif (raw_c_prov or "gemini") == "gemini":
+        cleaning_client = _instantiate_provider_llm("gemini", settings, role="fast", enable_search=False)
     else:
-        cleaning_client = DeepSeekClient(
+        # Legacy `cleaning_provider = "deepseek"` or `"openai_compat"` uses `deepseek_model` directly
+        cleaning_client = DeepSeekProviderClient(
             api_key=settings.get("deepseek_api_key", ""),
             base_url=settings.get("deepseek_base_url", "https://api.deepseek.com/v1"),
-            model=settings.get("deepseek_model", "deepseek-chat"),
+            model=(settings.get("deepseek_model") or "deepseek-chat").strip(),
+            proxy=settings.get("deepseek_proxy", ""),
+            enable_search=False,
         )
 
-    search_provider = (settings.get("search_provider") or "gemini_search").strip().lower()
-    if search_provider == "gemini_search":
-        search_api_key = (
-            (settings.get("search_gemini_api_key") or "").strip()
-            or (settings.get("cleaning_gemini_api_key") or "").strip()
-            or (settings.get("gemini_api_key") or "").strip()
-        )
-        search_model = (
-            (settings.get("search_gemini_model") or "").strip()
-            or (settings.get("cleaning_gemini_model") or "").strip()
-            or "gemini-4-neon"
-        )
-        search_client: GeminiSearchClient | BochaSearchClient | TavilySearchClient | SerperSearchClient = GeminiSearchClient(
-            api_key=search_api_key,
-            model=search_model,
-            proxy=settings.get("gemini_proxy", ""),
-        )
-    elif search_provider == "tavily":
+    raw_s_prov = (settings.get("search_provider") or "gemini_search").strip().lower()
+    if raw_s_prov == "bocha":
+        search_client: Any = BochaSearchClient(api_key=settings.get("bocha_api_key", ""))
+    elif raw_s_prov == "tavily":
         search_client = TavilySearchClient(api_key=settings.get("search_api_key", ""))
-    elif search_provider == "serper":
+    elif raw_s_prov == "serper":
         search_client = SerperSearchClient(api_key=settings.get("search_api_key", ""))
+    elif raw_s_prov in {"disabled", "off", "none"}:
+        search_client = BochaSearchClient(api_key="")
     else:
-        search_client = BochaSearchClient(api_key=settings.get("bocha_api_key", ""))
+        has_gemini_search_key = bool(
+            (settings.get("search_gemini_api_key") or settings.get("cleaning_gemini_api_key") or settings.get("gemini_api_key") or "").strip()
+        )
+        if raw_s_prov.endswith("_search") and raw_s_prov != "native_search" and raw_s_prov[:-7] in PROVIDER_BY_ID:
+            cand_pid = raw_s_prov[:-7]
+            if cand_pid == "gemini" and r_prov in PROVIDER_BY_ID and r_prov != "gemini" and not has_gemini_search_key:
+                target_pid = r_prov
+            else:
+                target_pid = cand_pid
+        else:
+            target_pid = r_prov if r_prov in PROVIDER_BY_ID else "gemini"
+
+        search_enabled = _is_provider_search_enabled(target_pid, settings)
+        search_llm = _instantiate_provider_llm(target_pid, settings, role="search", enable_search=search_enabled)
+        spec = PROVIDER_BY_ID.get(target_pid, {})
+        search_client = GeminiSearchClient(
+            model=search_llm.model,
+            client_override=search_llm,
+            provider_id=target_pid,
+            search_label=str(spec.get("search_label") or ""),
+        )
 
     return reasoning_client, cleaning_client, search_client

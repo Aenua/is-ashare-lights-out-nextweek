@@ -525,7 +525,7 @@ async def run_midweek_light_check(
                                 else 1
                             )
                             if billed > 0:
-                                tracker.add_search(billed, provider="gemini_search")
+                                tracker.add_search(billed, provider=getattr(search_client, "search_provider_id", "gemini_search"))
                     else:
                         tracker.add_search(1, provider=search_provider_name)
                     return rows if isinstance(rows, list) else []
@@ -539,7 +539,7 @@ async def run_midweek_light_check(
                     for sr in res.get("responses") or []:
                         tracker.add("midweek_web_search", sr)
                     if int(res.get("calls") or 0) > 0:
-                        tracker.add_search(int(res["calls"]), provider="gemini_search")
+                        tracker.add_search(int(res["calls"]), provider=getattr(search_client, "search_provider_id", "gemini_search"))
                     items = list(res.get("items") or [])
                     if not items:
                         for gs in (res.get("grounding_sources") or [])[:4]:
@@ -1081,7 +1081,18 @@ async def run_midweek_revision(
         json_mode=False,
     )
     tracker.add("midweek_revision", resp)
-    revised_verdict = extract_json_object(resp.text)
+    try:
+        revised_verdict = extract_json_object(resp.text)
+    except ValueError:
+        fix_resp = await gemini_client.generate(
+            system_prompt="你是严格的 JSON 格式化器。将输入内容无损整理为一个合法 JSON 对象，不加任何解释。",
+            user_prompt=resp.text,
+            temperature=0.0,
+            use_google_search=False,
+            json_mode=True,
+        )
+        tracker.add("midweek_revision_json_fix", fix_resp)
+        revised_verdict = extract_json_object(fix_resp.text)
     revised_verdict["web_sources"] = resp.grounding_sources
 
     # Decoupled position advice refresh

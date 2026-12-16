@@ -208,3 +208,89 @@ def test_xr_45_sources_catalog_normalizer_and_spatial_anchors(tmp_path: Path) ->
     over_raw = json.loads(call_json("create_spatial_widget", json.dumps({"source_key": "benchmarks"})))
     assert over_raw["ok"] is False
     assert str(MAX_SPATIAL_WIDGETS) in over_raw["error"]
+
+
+def test_xr_eight_providers_settings_and_verify_and_save(tmp_path: Path, monkeypatch) -> None:
+    from src.config import UNRECOMMENDED_MODELS_WARNING
+    from src.llm.clients import GeminiSearchClient, LLMResponse
+
+    _rpc(
+        "init_runtime",
+        {
+            "app_data_dir": str(tmp_path),
+            "seed_defaults": True,
+            "enable_live_quotes": False,
+        },
+    )
+
+    gs = _rpc("get_settings")
+    providers = gs["providers"]
+    assert [p["id"] for p in providers if p["tier"] == "primary"] == ["gemini", "chatgpt", "claude"]
+    assert [p["id"] for p in providers if p["tier"] == "more"] == ["deepseek", "qwen", "volcengine", "kimi", "glm"]
+    assert gs["unrecommended_warning"] == UNRECOMMENDED_MODELS_WARNING
+
+    # Missing key blocks verify_and_save_settings without corrupting DB
+    fail_res = _rpc(
+        "verify_and_save_settings",
+        {
+            "verify": True,
+            "values": {
+                "reasoning_provider": "claude",
+                "cleaning_provider": "claude",
+                "claude_api_key": "",
+                "claude_model": "claude-opus-5-5",
+            },
+        },
+    )
+    assert fail_res["ok"] is False
+    assert fail_res["saved"] is False
+    assert _rpc("get_settings")["settings"]["resolved_provider"] == "gemini"
+
+    # Mock healthy Claude + Web Search clients and verify single-key save activates Claude end-to-end
+    class _FakeClaude:
+        api_key = "sk-ant-real-123456"
+        model = "claude-opus-5-5"
+        provider_id = "claude"
+        provider_label = "Claude"
+        enable_search = True
+
+        async def generate(self, **kwargs):
+            return LLMResponse(
+                text="000001",
+                provider="claude",
+                model=self.model,
+                web_search_requests=1 if kwargs.get("use_google_search") else 0,
+                grounding_sources=[{"title": "sse.com.cn", "url": "https://www.sse.com.cn"}],
+            )
+
+        async def chat(self, **kwargs):
+            return LLMResponse(text="OK", provider="claude", model="claude-haiku-5-5")
+
+    fake_c = _FakeClaude()
+    fake_s = GeminiSearchClient(model="claude-haiku-5-5", client_override=fake_c, provider_id="claude")
+    monkeypatch.setattr("src.xr_bridge.build_clients_from_settings", lambda _s: (fake_c, fake_c, fake_s))
+
+    ok_res = _rpc(
+        "verify_and_save_settings",
+        {
+            "verify": True,
+            "values": {
+                "compute_mode": "byok",
+                "reasoning_provider": "claude",
+                "cleaning_provider": "claude",
+                "search_provider": "claude_search",
+                "claude_api_key": "sk-ant-real-123456",
+                "claude_model": "claude-opus-5-5",
+                "claude_fast_model": "claude-haiku-5-5",
+            },
+        },
+    )
+    assert ok_res["ok"] is True
+    assert ok_res["saved"] is True
+    assert ok_res["settings"]["resolved_provider"] == "claude"
+    assert ok_res["settings"]["has_claude_api_key"] is True
+    assert "****" in ok_res["settings"]["claude_api_key"]
+
+    usage = _rpc("get_usage_summary")
+    assert usage["active_providers"]["provider_id"] == "claude"
+    assert usage["active_providers"]["provider_name"] == "Claude"

@@ -98,6 +98,8 @@ data class WorkbenchUiState(
     // Modals & Account Settings
     val cloudAccount: CloudAccountState = CloudAccountState(),
     val showSettingsModal: Boolean = false,
+    val verifyingSettings: Boolean = false,
+    val settingsVerifyError: String? = null,
     val showAddStockModal: Boolean = false,
     val searchCandidates: List<StockSearchCandidate> = emptyList(),
     val showTradeModalSymbol: String? = null,
@@ -584,6 +586,27 @@ object WorkbenchStore {
             val s = data.optJSONObject("settings") ?: JSONObject()
             val c = data.optJSONObject("cloud") ?: JSONObject()
             val base = c.optString("base_url", "https://stop-dreaming.com/lights-pay")
+            val valuesMap = HashMap<String, String>()
+            val flagsMap = HashMap<String, Boolean>()
+            val keysIter = s.keys()
+            while (keysIter.hasNext()) {
+                val k = keysIter.next()
+                if (k.startsWith("has_")) {
+                    flagsMap[k] = s.optBoolean(k, false)
+                } else {
+                    valuesMap[k] = s.optString(k, "")
+                }
+            }
+            val provArr = data.optJSONArray("providers")
+            val parsedProviders = ArrayList<LlmProviderSpec>()
+            if (provArr != null) {
+                for (i in 0 until provArr.length()) {
+                    provArr.optJSONObject(i)?.let { parsedProviders.add(LlmProviderSpec.fromJson(it)) }
+                }
+            }
+            val warnTxt = data.optString("unrecommended_warning", DEFAULT_UNRECOMMENDED_MODELS_WARNING)
+                .ifBlank { DEFAULT_UNRECOMMENDED_MODELS_WARNING }
+
             _state.update {
                 it.copy(
                     cloudAccount = CloudAccountState(
@@ -597,6 +620,11 @@ object WorkbenchStore {
                         geminiModel = s.optString("gemini_model", "gemini-4-carbon"),
                         cleaningModel = s.optString("cleaning_gemini_model", "gemini-4-neon"),
                         geminiProxy = s.optString("gemini_proxy", ""),
+                        resolvedProvider = s.optString("resolved_provider", s.optString("reasoning_provider", "gemini")),
+                        settingsValues = valuesMap,
+                        configuredFlags = flagsMap,
+                        providers = parsedProviders.ifEmpty { LlmProviderSpec.defaultCatalog() },
+                        unrecommendedWarning = warnTxt,
                     )
                 )
             }
@@ -1588,10 +1616,14 @@ object WorkbenchStore {
     // -------------------- Cloud Pairing (4-Digit Code) & BYOK Settings --------------------
 
     fun setShowSettingsModal(show: Boolean) {
-        _state.update { it.copy(showSettingsModal = show) }
+        _state.update { it.copy(showSettingsModal = show, settingsVerifyError = null, verifyingSettings = false) }
         if (show) {
             scope.launch { loadSettings() }
         }
+    }
+
+    fun clearSettingsVerifyError() {
+        _state.update { it.copy(settingsVerifyError = null) }
     }
 
     fun exchangeXrPairCode(code4: String, baseUrl: String) {
@@ -1622,25 +1654,74 @@ object WorkbenchStore {
         }
     }
 
-    fun saveByokSettings(apiKey: String, geminiModel: String, cleaningModel: String, proxy: String, computeMode: String) {
+    fun verifyAndSaveProviderSettings(
+        spec: LlmProviderSpec,
+        apiKey: String,
+        reasoningModel: String,
+        fastModel: String,
+        baseUrl: String,
+        proxy: String,
+        enableSearch: Boolean,
+    ) {
         scope.launch {
+            _state.update { it.copy(verifyingSettings = true, settingsVerifyError = null) }
+            val rModelClean = reasoningModel.trim().ifEmpty { spec.reasoningModels.firstOrNull()?.id ?: "" }
+            val fModelClean = fastModel.trim().ifEmpty { spec.fastModels.firstOrNull()?.id ?: rModelClean }
+            val baseClean = baseUrl.trim().ifEmpty { spec.defaultBaseUrl }
             val values = JSONObject().apply {
-                put("compute_mode", computeMode)
-                put("gemini_model", geminiModel)
-                put("cleaning_gemini_model", cleaningModel)
-                put("gemini_proxy", proxy)
+                put("compute_mode", "byok")
+                put("reasoning_provider", spec.id)
+                put("cleaning_provider", spec.id)
+                put(spec.reasoningModelField, rModelClean)
+                put(spec.fastModelField, fModelClean)
+                put(spec.baseUrlField, baseClean)
+                put(spec.proxyField, proxy.trim())
+                put(spec.enableSearchField, if (enableSearch) "true" else "false")
+                put("search_provider", if (enableSearch) spec.searchProviderId else "disabled")
                 if (apiKey.isNotBlank()) {
-                    put("gemini_api_key", apiKey.trim())
-                    put("cleaning_gemini_api_key", apiKey.trim())
-                    put("search_gemini_api_key", apiKey.trim())
+                    put(spec.apiKeyField, apiKey.trim())
+                }
+                if (spec.id == "gemini") {
+                    put("cleaning_gemini_api_key", "")
+                    put("search_gemini_api_key", "")
+                    put("search_gemini_model", fModelClean)
+                } else if (spec.id == "deepseek") {
+                    put("deepseek_model", fModelClean)
                 }
             }
-            PythonBridge.call(appContext, "update_settings", JSONObject().put("values", values)).onSuccess {
-                loadSettings()
-                _state.update { it.copy(showSettingsModal = false) }
-                showBanner("推理引擎设置已保存")
+            val req = JSONObject()
+                .put("values", values)
+                .put("verify", true)
+
+            PythonBridge.call(appContext, "verify_and_save_settings", req).onSuccess { data ->
+                val ok = data.optBoolean("ok", false) && data.optBoolean("saved", false)
+                if (ok) {
+                    loadSettings()
+                    _state.update { it.copy(verifyingSettings = false, settingsVerifyError = null, showSettingsModal = false) }
+                    showBanner("${spec.name} 全链路连接正常，已保存启用")
+                } else {
+                    val results = data.optJSONObject("results") ?: JSONObject()
+                    val lines = ArrayList<String>(3)
+                    listOf(
+                        "主推理模型" to results.optJSONObject("gemini"),
+                        "轻量清洗快检" to results.optJSONObject("deepseek"),
+                        "联网搜索链路" to results.optJSONObject("bocha"),
+                    ).forEach { (label, obj) ->
+                        if (obj != null && !obj.optBoolean("ok", false)) {
+                            val msg = obj.optString("message", "连接验证失败")
+                            lines.add("• $label：$msg")
+                        }
+                    }
+                    val errSummary = if (lines.isNotEmpty()) lines.joinToString("\n") else "连接验证失败，请检查 API Key 与网关配置"
+                    _state.update { it.copy(verifyingSettings = false, settingsVerifyError = errSummary) }
+                }
             }.onFailure { err ->
-                showBanner("保存失败：${err.message}")
+                _state.update {
+                    it.copy(
+                        verifyingSettings = false,
+                        settingsVerifyError = "验证请求异常：${err.message ?: "请检查网络连接"}",
+                    )
+                }
             }
         }
     }

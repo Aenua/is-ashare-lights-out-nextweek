@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>大A下周关灯吗？</title>
-  <link rel="stylesheet" href="static/styles.css?v=20261215b2" />
+  <link rel="stylesheet" href="static/styles.css?v=20261216m1" />
 </head>
 <body>
   <div class="window-root">
@@ -423,11 +423,17 @@
     </div>
   </div>
 
-  <!-- Modal: Settings Popup (Closeable!) -->
+  <!-- Modal: Settings Popup (Two-Tier Model Selector + Unified Single-Key Full-Chain Config) -->
   <div class="modal-backdrop" id="modal-settings">
     <div class="modal modal-wide">
       <div class="modal-header">
-        <h3>模型和费用</h3>
+        <div class="settings-nav-head">
+          <button type="button" class="settings-nav-back" id="btn-settings-nav-back" style="display:none;" title="返回上一页">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
+            <span id="settings-nav-back-text">返回</span>
+          </button>
+          <h3 id="settings-modal-title">模型和费用</h3>
+        </div>
         <div class="modal-header-actions">
           <button type="button" class="beta-brand-btn" id="btn-open-beta-token" title="注册加入内测获取算力 Token">
             <svg class="beta-brand-mark" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -445,186 +451,124 @@
           <button type="button" class="icon-close" data-close-modal="modal-settings" title="关闭">✕</button>
         </div>
       </div>
+
       <form id="settings-form" class="modal-scroll-form">
+        <input type="hidden" name="compute_mode" id="compute-mode-input" value="byok" />
+
         <div class="modal-scroll-body">
-          <input type="hidden" name="compute_mode" id="compute-mode-input" value="byok" />
-          <!-- 1. 推理与评估 -->
-          <div class="surface-card settings-card role-card-eval">
-            <div class="settings-card-head">
-              <div class="settings-card-title">
-                <strong>推理与评估</strong>
-                <select class="provider-select role-eval" name="reasoning_provider" id="reasoning-provider-select" aria-label="推理服务商">
-                  <option value="gemini">Gemini</option>
-                  <option value="openai_compat">其他推理模型（OpenAI 兼容）</option>
-                </select>
-              </div>
-              <span class="status-badge" id="badge-reasoning">未配置</span>
-            </div>
-
-            <!-- Gemini 字段：API Key → 模型 → 其它 -->
-            <div class="form-stack" id="reasoning-gemini-fields">
-              <div class="api-key-box">
-                <span class="api-key-tag">API Key</span>
-                <input type="password" name="gemini_api_key" placeholder="输入密钥" autocomplete="off" />
-              </div>
-              <div class="two-col">
-                <label class="field">
-                  <span>模型</span>
-                  <select id="gemini-model-select">
-                    <option value="gemini-4-carbon">Gemini 4 Carbon</option>
-                    <option value="gemini-4-neon">Gemini 4 Neon</option>
-                    <option value="gemini-4-argon">Gemini 4 Argon</option>
-                    <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
-                    <option value="gemini-3.1-pro-preview">Gemini 3.1 Pro Preview</option>
-                    <option value="__custom__">自定义模型 ID...</option>
-                  </select>
-                  <input type="text" name="gemini_model" id="gemini-model-input" placeholder="输入 Gemini 模型 ID" style="display:none; margin-top:4px;" />
-                </label>
-                <label class="field">
-                  <span>Google Search 联网</span>
-                  <select name="gemini_enable_search">
-                    <option value="true">开启</option>
-                    <option value="false">关闭</option>
-                  </select>
-                </label>
-              </div>
-            </div>
-
-            <!-- 其他推理模型字段：API Key → 模型 → 其它 -->
-            <div class="form-stack" id="reasoning-compat-fields" style="display:none;">
-              <div class="api-key-box">
-                <span class="api-key-tag">API Key</span>
-                <input type="password" name="reasoning_api_key" placeholder="输入密钥" autocomplete="off" />
-              </div>
-              <div class="two-col">
-                <label class="field">
-                  <span>模型</span>
-                  <input type="text" name="reasoning_model" placeholder="如 gpt-4o / claude-sonnet-4" />
-                </label>
-                <label class="field">
-                  <span>API Base URL</span>
-                  <input type="text" name="reasoning_base_url" placeholder="https://api.openai.com/v1" />
-                </label>
-              </div>
+          <!-- 一级页面：核心旗舰模型选择（1. Gemini / 2. ChatGPT / 3. Claude + 右下角「更多」） -->
+          <div id="settings-view-primary" class="settings-tier-view">
+            <div class="settings-tier-subtitle">选择全链路推演模型（单一密钥同时驱动盲测推演、数据清洗与原生联网检索）</div>
+            <div class="provider-option-list" id="primary-provider-list"></div>
+            <div class="settings-primary-footer-bar">
+              <div class="settings-active-other-hint" id="settings-active-other-hint"></div>
+              <button type="button" class="settings-more-entry-btn" id="btn-open-more-models">
+                <span>更多</span>
+                <svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+              </button>
             </div>
           </div>
 
-          <!-- 2. 数据清理（默认 Gemini，保留 DeepSeek / OpenAI 兼容选项） -->
-          <div class="surface-card settings-card role-card-clean">
-            <div class="settings-card-head">
-              <div class="settings-card-title">
-                <strong>数据清理</strong>
-                <select class="provider-select role-clean" name="cleaning_provider" id="cleaning-provider-select" aria-label="数据清理服务商">
-                  <option value="gemini" selected>Gemini</option>
-                  <option value="deepseek">DeepSeek</option>
-                  <option value="openai_compat">其他模型（OpenAI 兼容）</option>
-                </select>
-              </div>
-              <span class="status-badge" id="badge-cleaning">未配置</span>
+          <!-- 二级新页面：更多模型（顶置 Harness Debt 不建议警告 + DeepSeek / 千问 / 火山引擎 / Kimi / GLM） -->
+          <div id="settings-view-more" class="settings-tier-view" style="display:none;">
+            <div class="harness-warning-banner" role="alert">
+              <svg class="harness-warning-icon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                <line x1="12" y1="9" x2="12" y2="13"></line>
+                <line x1="12" y1="17" x2="12.01" y2="17"></line>
+              </svg>
+              <div class="harness-warning-text" id="harness-warning-text">不建议：系统锚定顶级模型推理上限，为收敛 Harness Debt 采用高自主推演架构；本页模型信息整合与抗幻觉能力受限，实测胜率极低，不建议使用。</div>
             </div>
-            <!-- Gemini 清洗字段：与上方一致，选择同为 Gemini 时自动填入相同 API Key -->
-            <div class="form-stack" id="cleaning-gemini-fields">
-              <div class="api-key-box">
-                <span class="api-key-tag">API Key</span>
-                <input type="password" name="cleaning_gemini_api_key" id="cleaning-gemini-api-key-input" placeholder="与上方 Gemini 一致时默认填入相同密钥" autocomplete="off" />
-              </div>
-              <div class="two-col">
-                <label class="field">
-                  <span>模型</span>
-                  <select id="cleaning-gemini-model-select">
-                    <option value="gemini-4-neon">Gemini 4 Neon（推荐）</option>
-                    <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
-                    <option value="gemini-4-carbon">Gemini 4 Carbon</option>
-                    <option value="gemini-4-argon">Gemini 4 Argon</option>
-                    <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
-                    <option value="gemini-2.5-flash-lite">Gemini 2.5 Flash Lite</option>
-                    <option value="__custom__">自定义模型 ID...</option>
-                  </select>
-                  <input type="text" name="cleaning_gemini_model" id="cleaning-gemini-model-input" placeholder="输入 Gemini 清洗模型 ID" style="display:none; margin-top:4px;" />
-                </label>
-                <div class="field">
-                  <span>密钥状态</span>
-                  <div class="muted small" id="cleaning-gemini-key-hint" style="padding:8px 0;">与上方 Gemini 一致，默认同步相同 API Key（也可单独修改）</div>
-                </div>
-              </div>
-            </div>
-            <!-- DeepSeek / OpenAI 兼容字段 -->
-            <div class="form-stack" id="cleaning-compat-fields" style="display:none;">
-              <div class="api-key-box">
-                <span class="api-key-tag">API Key</span>
-                <input type="password" name="deepseek_api_key" placeholder="输入密钥" autocomplete="off" />
-              </div>
-              <div class="two-col">
-                <label class="field">
-                  <span>模型</span>
-                  <select id="deepseek-model-select">
-                    <option value="deepseek-chat">deepseek-chat（快速 · 推荐）</option>
-                    <option value="deepseek-reasoner">deepseek-reasoner（深度推理）</option>
-                    <option value="__custom__">自定义模型 ID...</option>
-                  </select>
-                  <input type="text" name="deepseek_model" id="deepseek-model-input" placeholder="输入模型 ID" style="display:none; margin-top:4px;" />
-                </label>
-                <label class="field">
-                  <span>API Base URL</span>
-                  <input type="text" name="deepseek_base_url" placeholder="https://api.deepseek.com/v1" />
-                </label>
-              </div>
-            </div>
+            <div class="provider-option-list provider-option-list-compact" id="more-provider-list"></div>
           </div>
 
-          <!-- 3. 搜索资料（默认 Gemini Search / Google 降噪检索，保留博查 / Tavily / Serper） -->
-          <div class="surface-card settings-card role-card-search" style="margin-bottom: 0;">
-            <div class="settings-card-head">
-              <div class="settings-card-title">
-                <strong>搜索资料</strong>
-                <select class="provider-select role-search" name="search_provider" id="search-provider-select" aria-label="搜索服务商">
-                  <option value="gemini_search">Gemini Search（推荐 · Google 降噪）</option>
-                  <option value="bocha">博查</option>
-                  <option value="tavily">Tavily</option>
-                  <option value="serper">Serper</option>
-                </select>
-              </div>
-              <span class="status-badge" id="badge-search">未配置</span>
+          <!-- 模型接入配置页：单密钥统一驱动推理、清洗与联网搜索 -->
+          <div id="settings-view-config" class="settings-tier-view" style="display:none;">
+            <div class="harness-warning-banner compact" id="config-harness-warning" style="display:none;" role="alert">
+              <svg class="harness-warning-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                <line x1="12" y1="9" x2="12" y2="13"></line>
+                <line x1="12" y1="17" x2="12.01" y2="17"></line>
+              </svg>
+              <div class="harness-warning-text">不建议：系统锚定顶级模型推理上限，为收敛 Harness Debt 采用高自主推演架构；本页模型信息整合与抗幻觉能力受限，实测胜率极低，不建议使用。</div>
             </div>
-            <!-- Gemini Search（复用 Google Search Grounding + 反软文过滤） -->
-            <div class="form-stack" id="search-gemini-fields">
-              <div class="api-key-box">
-                <span class="api-key-tag">API Key</span>
-                <input type="password" name="search_gemini_api_key" id="search-gemini-api-key-input" placeholder="默认同步上方 Gemini API Key" autocomplete="off" />
-              </div>
-              <div class="two-col">
-                <label class="field">
-                  <span>检索模型</span>
-                  <select id="search-gemini-model-select">
-                    <option value="gemini-4-neon">Gemini 4 Neon（推荐）</option>
-                    <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
-                    <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
-                    <option value="gemini-4-carbon">Gemini 4 Carbon</option>
-                    <option value="__custom__">自定义模型 ID...</option>
-                  </select>
-                  <input type="text" name="search_gemini_model" id="search-gemini-model-input" placeholder="输入 Gemini 检索模型 ID" style="display:none; margin-top:4px;" />
-                </label>
-                <div class="field">
-                  <span>检索模式</span>
-                  <div class="muted small" id="search-gemini-key-hint" style="padding:8px 0;">使用 Google 实时检索与反软文门禁，默认复用上方 Gemini API Key</div>
+
+            <div class="surface-card settings-card role-card-eval" id="unified-provider-card" style="margin-bottom: 0;">
+              <div class="settings-card-head">
+                <div class="settings-card-title">
+                  <strong id="cfg-provider-title">Gemini</strong>
+                  <span class="role-tag role-eval" id="cfg-provider-vendor">Google</span>
                 </div>
+                <span class="status-badge" id="badge-provider-config">未配置</span>
               </div>
-            </div>
-            <div class="api-key-box" id="search-bocha-field" style="display:none;">
-              <span class="api-key-tag">API Key</span>
-              <input type="password" name="bocha_api_key" placeholder="输入密钥" autocomplete="off" />
-            </div>
-            <div class="api-key-box" id="search-other-field" style="display:none;">
-              <span class="api-key-tag">API Key</span>
-              <input type="password" name="search_api_key" placeholder="输入密钥" autocomplete="off" />
+              <div class="provider-chain-caption" id="cfg-provider-tagline">单一 API Key 自动驱动推理评估、卷宗去重快检与原生联网搜索全链路</div>
+
+              <div class="form-stack">
+                <div class="api-key-box">
+                  <span class="api-key-tag">API Key</span>
+                  <input type="password" id="cfg-api-key-input" placeholder="输入密钥" autocomplete="off" />
+                </div>
+
+                <div class="two-col">
+                  <label class="field">
+                    <span id="cfg-reasoning-model-label">推理与评估主模型</span>
+                    <select id="cfg-reasoning-model-select"></select>
+                    <input type="text" id="cfg-reasoning-model-input" placeholder="输入主推理模型 ID" style="display:none; margin-top:4px;" autocomplete="off" />
+                  </label>
+                  <label class="field">
+                    <span id="cfg-fast-model-label">轻量清洗与检索模型</span>
+                    <select id="cfg-fast-model-select"></select>
+                    <input type="text" id="cfg-fast-model-input" placeholder="输入轻量模型 ID" style="display:none; margin-top:4px;" autocomplete="off" />
+                  </label>
+                </div>
+
+                <div class="two-col">
+                  <label class="field">
+                    <span>联网搜索链路</span>
+                    <select id="cfg-search-mode-select">
+                      <option value="native">原生联网搜索（推荐 · 同密钥直连）</option>
+                      <option value="bocha">博查 Bocha（独立搜索 Key）</option>
+                      <option value="tavily">Tavily（独立搜索 Key）</option>
+                      <option value="serper">Serper Google（独立搜索 Key）</option>
+                      <option value="disabled">关闭增量联网搜索</option>
+                    </select>
+                  </label>
+
+                  <label class="field" id="cfg-proxy-field-wrap">
+                    <span>网络代理（选填）</span>
+                    <input type="text" id="cfg-proxy-input" placeholder="留空跟随系统代理，如 http://127.0.0.1:7897" autocomplete="off" />
+                  </label>
+
+                  <label class="field" id="cfg-baseurl-direct-wrap" style="display:none;">
+                    <span>API Base URL</span>
+                    <input type="text" id="cfg-baseurl-direct-input" placeholder="官方 API 地址" autocomplete="off" />
+                  </label>
+                </div>
+
+                <div class="api-key-box" id="cfg-ext-search-key-box" style="display:none;">
+                  <span class="api-key-tag" id="cfg-ext-search-key-tag">搜索 Key</span>
+                  <input type="password" id="cfg-ext-search-key-input" placeholder="输入独立搜索服务 API Key" autocomplete="off" />
+                </div>
+
+                <details class="cfg-advanced-fold" id="cfg-overseas-baseurl-fold">
+                  <summary>高级网关设置（自定义 API Base URL，官方直连保持默认即可）</summary>
+                  <div class="cfg-advanced-fold-body">
+                    <label class="field">
+                      <span>API Base URL</span>
+                      <input type="text" id="cfg-baseurl-fold-input" placeholder="官方默认网关" autocomplete="off" />
+                    </label>
+                  </div>
+                </details>
+              </div>
             </div>
           </div>
         </div>
 
-        <div class="modal-sticky-footer" style="justify-content: flex-end;">
+        <div class="modal-sticky-footer" id="settings-config-footer" style="display:none; justify-content: space-between;">
+          <button type="button" class="pill-btn ghost sm" id="btn-settings-footer-back">‹ 返回列表</button>
           <div style="display:flex; gap:8px;">
             <button type="button" class="pill-btn ghost sm" data-close-modal="modal-settings">关闭</button>
-            <button type="submit" class="pill-btn primary sm" id="btn-save-settings">保存设置</button>
+            <button type="submit" class="pill-btn primary sm" id="btn-save-settings">保存并启用</button>
           </div>
         </div>
       </form>
@@ -1004,6 +948,6 @@
   </div>
 
   <div class="toast" id="toast"></div>
-  <script src="static/app.js?v=20261215b3"></script>
+  <script src="static/app.js?v=20261216m1"></script>
 </body>
 </html>

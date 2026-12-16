@@ -36,18 +36,71 @@ MODEL_PRICING_CNY_PER_1M: list[tuple[str, tuple[float, float]]] = [
     ("2.5-pro", (1.25 * USD_TO_CNY, 10.00 * USD_TO_CNY)),
     # Default Gemini flagship fallback -> Gemini 4 Carbon
     ("gemini", (4.00 * USD_TO_CNY, 20.00 * USD_TO_CNY)),
-    # DeepSeek official RMB pricing
+    # DeepSeek official pricing (V4 series + legacy R1/V3)
+    ("deepseek-v4-pro", (1.32 * USD_TO_CNY, 3.96 * USD_TO_CNY)),
+    ("deepseek-flash", (0.30 * USD_TO_CNY, 1.20 * USD_TO_CNY)),
     ("deepseek-reasoner", (4.0, 16.0)),
     ("deepseek-r1", (4.0, 16.0)),
     ("deepseek", (2.0, 8.0)),
-    # Common OpenAI-compat models
+    # OpenAI / ChatGPT (GPT-6 / GPT-5 / o-series / GPT-4o)
+    ("gpt-6.3-astra", (5.00 * USD_TO_CNY, 20.00 * USD_TO_CNY)),
+    ("gpt-6.2-sol", (2.50 * USD_TO_CNY, 10.00 * USD_TO_CNY)),
+    ("gpt-6.1-terra", (0.60 * USD_TO_CNY, 2.40 * USD_TO_CNY)),
+    ("gpt-6-luna", (0.15 * USD_TO_CNY, 0.60 * USD_TO_CNY)),
+    ("gpt-5", (2.50 * USD_TO_CNY, 10.00 * USD_TO_CNY)),
+    ("o3", (2.00 * USD_TO_CNY, 8.00 * USD_TO_CNY)),
+    ("o4-mini", (1.10 * USD_TO_CNY, 4.40 * USD_TO_CNY)),
     ("gpt-4o-mini", (0.15 * USD_TO_CNY, 0.60 * USD_TO_CNY)),
     ("gpt-4o", (2.50 * USD_TO_CNY, 10.0 * USD_TO_CNY)),
+    ("chatgpt", (2.50 * USD_TO_CNY, 10.0 * USD_TO_CNY)),
+    # Anthropic Claude (Claude 5 / Claude 4.x)
+    ("claude-fable", (10.00 * USD_TO_CNY, 50.00 * USD_TO_CNY)),
+    ("claude-opus-5", (5.00 * USD_TO_CNY, 25.00 * USD_TO_CNY)),
+    ("claude-opus", (5.00 * USD_TO_CNY, 25.00 * USD_TO_CNY)),
+    ("claude-sonnet", (3.00 * USD_TO_CNY, 15.00 * USD_TO_CNY)),
+    ("claude-haiku", (0.80 * USD_TO_CNY, 4.00 * USD_TO_CNY)),
     ("claude", (3.00 * USD_TO_CNY, 15.0 * USD_TO_CNY)),
+    # Alibaba Qwen / DashScope (CNY per 1M)
+    ("qwen3.8-max", (2.4, 9.6)),
+    ("qwen-max", (2.4, 9.6)),
+    ("qwen3.7-plus", (0.8, 2.0)),
+    ("qwen-plus", (0.8, 2.0)),
+    ("qwen3.7-flash", (0.3, 0.6)),
+    ("qwen3.5-flash", (0.3, 0.6)),
+    ("qwen-turbo", (0.3, 0.6)),
+    ("qwen", (0.8, 2.0)),
+    # ByteDance Volcengine / Doubao Seed (CNY per 1M)
+    ("doubao-seed-2-1-pro", (0.8, 2.0)),
+    ("doubao-seed-evolving", (0.8, 2.0)),
+    ("doubao-seed-2-1-turbo", (0.3, 0.6)),
+    ("doubao-seed-2-1-lite", (0.2, 0.5)),
+    ("doubao", (0.8, 2.0)),
+    ("volcengine", (0.8, 2.0)),
+    # Moonshot Kimi (CNY per 1M)
+    ("kimi-k3.1-pro", (4.0, 16.0)),
+    ("kimi-k2-thinking", (4.0, 16.0)),
+    ("kimi-k3", (2.0, 8.0)),
+    ("kimi", (2.0, 8.0)),
+    ("moonshot", (2.0, 8.0)),
+    # Zhipu GLM (CNY per 1M)
+    ("glm-5.4", (5.0, 15.0)),
+    ("glm-5.3-flash", (0.5, 1.5)),
+    ("glm-5.3", (4.0, 12.0)),
+    ("glm-4-plus", (5.0, 15.0)),
+    ("glm-4-flash", (0.1, 0.1)),
+    ("glm", (2.0, 6.0)),
 ]
 
 SEARCH_COST_CNY_PER_CALL: dict[str, float] = {
     "gemini_search": round(0.014 * USD_TO_CNY, 4),  # Gemini 3/4 Google Search Grounding: 每月前 5000 次免费，超额 $14/1000 次
+    "chatgpt_search": round(0.010 * USD_TO_CNY, 4),  # OpenAI Web Search ~$10/1000 次
+    "claude_search": round(0.010 * USD_TO_CNY, 4),   # Anthropic Web Search $10/1000 次
+    "deepseek_search": 0.020,
+    "qwen_search": 0.020,
+    "volcengine_search": 0.020,
+    "kimi_search": 0.030,
+    "glm_search": 0.030,
+    "native_search": 0.020,
     "bocha": 0.036,   # 博查官方约 0.036 元/次
     "tavily": 0.058,  # Tavily 约 $0.008/次
     "serper": 0.007,  # Serper 约 $0.001/次
@@ -208,7 +261,7 @@ def summarize_token_usage_record(
         thoughts = int(c.get("thoughts_tokens") or 0)
         cost = estimate_llm_cost_cny(pt, ct, model=model, provider=prov, cached_tokens=cached)
 
-        if stage in _CLEANING_STAGES or prov == "deepseek":
+        if stage in _CLEANING_STAGES or (not stage and prov == "deepseek"):
             target = cleaning
         else:
             target = reasoning

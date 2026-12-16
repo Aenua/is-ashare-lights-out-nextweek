@@ -91,3 +91,335 @@ def test_evaluate_objective_hit() -> None:
 
     pred_side = {"expected_direction": "SIDEWAYS", "expected_low_pct": -2.0, "expected_high_pct": 2.0}
     assert evaluate_objective_hit(pred_side, 1.1) == (1, 1)
+
+
+def test_eight_provider_catalog_and_warning_contract() -> None:
+    from src.config import PROVIDER_CATALOG, UNRECOMMENDED_MODELS_WARNING
+
+    expected_warning = (
+        "不建议：系统锚定顶级模型推理上限，为收敛 Harness Debt 采用高自主推演架构；"
+        "本页模型信息整合与抗幻觉能力受限，实测胜率极低，不建议使用。"
+    )
+    assert UNRECOMMENDED_MODELS_WARNING == expected_warning
+
+    primary = [p["id"] for p in PROVIDER_CATALOG if p["tier"] == "primary"]
+    more = [p["id"] for p in PROVIDER_CATALOG if p["tier"] == "more"]
+    assert primary == ["gemini", "chatgpt", "claude"]
+    assert more == ["deepseek", "qwen", "volcengine", "kimi", "glm"]
+
+
+def test_all_eight_providers_native_api_and_web_search_full_chain(monkeypatch) -> None:
+    import asyncio
+    import httpx
+    import src.llm.clients as cli_mod
+    from src.llm.clients import GeminiSearchClient, build_clients_from_settings
+
+    sample_grounded_answer = (
+        "核实到歌尔股份在深交所互动易回复了光学模组扩产进展。\n"
+        "```json\n"
+        '{"items": [{"title": "互动易确认光学产线满产交付", "date": "2026-12-12", '
+        '"site": "深交所互动易", "domain": "cninfo.com.cn", '
+        '"snippet": "2026年12月12日公司在互动易明确回复核心光学产线满负荷运转。", '
+        '"url": "", "bucket": "bull"}]}\n'
+        "```"
+    )
+
+    recorded_requests: list[tuple[str, str, dict]] = []
+
+    class _MockTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            method = request.method
+            body = {}
+            if request.content:
+                try:
+                    import json as _json
+                    body = _json.loads(request.content.decode("utf-8"))
+                except Exception:
+                    body = {}
+            recorded_requests.append((method, url, body))
+
+            # 1. Google Gemini official generateContent
+            if "generativelanguage.googleapis.com" in url:
+                has_search = bool(body.get("tools"))
+                payload = {
+                    "candidates": [
+                        {
+                            "content": {"parts": [{"text": sample_grounded_answer if has_search else '{"ok": true}'}]},
+                            "groundingMetadata": (
+                                {
+                                    "webSearchQueries": ["歌尔股份 互动易"],
+                                    "groundingChunks": [
+                                        {"web": {"uri": "https://irm.cninfo.com.cn/ircs/question/101", "title": "cninfo.com.cn"}}
+                                    ],
+                                }
+                                if has_search
+                                else {}
+                            ),
+                        }
+                    ],
+                    "usageMetadata": {"promptTokenCount": 120, "candidatesTokenCount": 60, "totalTokenCount": 180},
+                }
+                return httpx.Response(200, json=payload)
+
+            # 2. OpenAI ChatGPT Responses API (`web_search`) & Chat Completions
+            if "api.openai.com" in url:
+                if url.endswith("/responses"):
+                    assert {"type": "web_search"} in (body.get("tools") or [])
+                    return httpx.Response(
+                        200,
+                        json={
+                            "output": [
+                                {"type": "web_search_call", "status": "completed"},
+                                {
+                                    "type": "message",
+                                    "role": "assistant",
+                                    "content": [
+                                        {
+                                            "type": "output_text",
+                                            "text": sample_grounded_answer,
+                                            "annotations": [
+                                                {
+                                                    "type": "url_citation",
+                                                    "url": "https://www.cninfo.com.cn/new/disclosure/detail?id=202",
+                                                    "title": "巨潮资讯网互动易",
+                                                }
+                                            ],
+                                        }
+                                    ],
+                                },
+                            ],
+                            "usage": {"input_tokens": 150, "output_tokens": 80, "total_tokens": 230},
+                        },
+                    )
+                return httpx.Response(
+                    200,
+                    json={
+                        "choices": [{"message": {"content": '{"ok": true}'}}],
+                        "usage": {"prompt_tokens": 50, "completion_tokens": 15, "total_tokens": 65},
+                    },
+                )
+
+            # 3. Anthropic Claude Messages API (`web_search_20250305`)
+            if "api.anthropic.com" in url:
+                assert request.headers.get("x-api-key") == "sk-ant-test"
+                tools = body.get("tools") or []
+                has_ws = any(t.get("type") == "web_search_20250305" for t in tools)
+                return httpx.Response(
+                    200,
+                    json={
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": sample_grounded_answer if has_ws else '{"ok": true}',
+                                "citations": (
+                                    [{"url": "https://www.cninfo.com.cn/claude-ref", "title": "深交所互动易"}] if has_ws else []
+                                ),
+                            }
+                        ],
+                        "usage": {
+                            "input_tokens": 140,
+                            "output_tokens": 70,
+                            "server_tool_use": {"web_search_requests": 2 if has_ws else 0},
+                        },
+                    },
+                )
+
+            # 4. DeepSeek official API (`deepseek_web_search`)
+            if "api.deepseek.com" in url:
+                has_ds_ws = any(t.get("type") == "deepseek_web_search" for t in (body.get("tools") or []))
+                return httpx.Response(
+                    200,
+                    json={
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": sample_grounded_answer if has_ds_ws else '{"ok": true}',
+                                    "annotations": (
+                                        [{"url_citation": {"url": "https://www.cninfo.com.cn/ds-ref", "title": "cninfo.com.cn"}}]
+                                        if has_ds_ws
+                                        else []
+                                    ),
+                                }
+                            }
+                        ],
+                        "usage": {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150},
+                    },
+                )
+
+            # 5. Alibaba DashScope Qwen (`enable_search` + `search_info.search_results`)
+            if "dashscope.aliyuncs.com" in url:
+                has_qs = bool(body.get("enable_search"))
+                return httpx.Response(
+                    200,
+                    json={
+                        "choices": [{"message": {"content": sample_grounded_answer if has_qs else '{"ok": true}'}}],
+                        "search_info": (
+                            {"search_results": [{"title": "互动易回复", "url": "https://www.cninfo.com.cn/qwen-ref", "site_name": "深交所"}]}
+                            if has_qs
+                            else {}
+                        ),
+                        "usage": {"prompt_tokens": 110, "completion_tokens": 55, "total_tokens": 165},
+                    },
+                )
+
+            # 6. Volcengine Ark (`/api/v3/responses` `web_search` & `/api/v3/chat/completions`)
+            if "ark.cn-beijing.volces.com" in url:
+                if url.endswith("/responses"):
+                    assert {"type": "web_search"} in (body.get("tools") or [])
+                    return httpx.Response(
+                        200,
+                        json={
+                            "output": [
+                                {
+                                    "type": "message",
+                                    "role": "assistant",
+                                    "content": [
+                                        {
+                                            "type": "output_text",
+                                            "text": sample_grounded_answer,
+                                            "annotations": [{"url": "https://www.cninfo.com.cn/ark-ref", "title": "cninfo.com.cn"}],
+                                        }
+                                    ],
+                                }
+                            ],
+                            "usage": {"input_tokens": 130, "output_tokens": 60, "total_tokens": 190},
+                        },
+                    )
+                return httpx.Response(
+                    200,
+                    json={
+                        "choices": [{"message": {"content": '{"ok": true}'}}],
+                        "usage": {"prompt_tokens": 45, "completion_tokens": 15, "total_tokens": 60},
+                    },
+                )
+
+            # 7. Moonshot Kimi Formula API (`formulas/moonshot/web-search:latest/tools` -> `tool_calls` -> `fibers`)
+            if "api.moonshot.cn" in url:
+                if "/formulas/moonshot/web-search:latest/tools" in url:
+                    return httpx.Response(
+                        200,
+                        json={
+                            "tools": [
+                                {
+                                    "type": "function",
+                                    "function": {"name": "web_search", "parameters": {"type": "object"}},
+                                }
+                            ]
+                        },
+                    )
+                if "/formulas/moonshot/web-search:latest/fibers" in url:
+                    return httpx.Response(
+                        200,
+                        json={
+                            "status": "succeeded",
+                            "context": {"output": "核实链接 https://www.cninfo.com.cn/kimi-ref 满产交付"},
+                        },
+                    )
+                msgs = body.get("messages") or []
+                has_tool_reply = any(m.get("role") == "tool" for m in msgs)
+                if body.get("tools") and not has_tool_reply:
+                    return httpx.Response(
+                        200,
+                        json={
+                            "choices": [
+                                {
+                                    "finish_reason": "tool_calls",
+                                    "message": {
+                                        "role": "assistant",
+                                        "content": "",
+                                        "tool_calls": [
+                                            {
+                                                "id": "call_kimi_1",
+                                                "type": "function",
+                                                "function": {"name": "web_search", "arguments": '{"query": "歌尔股份 互动易"}'},
+                                            }
+                                        ],
+                                    },
+                                }
+                            ],
+                            "usage": {"prompt_tokens": 80, "completion_tokens": 20, "total_tokens": 100},
+                        },
+                    )
+                return httpx.Response(
+                    200,
+                    json={
+                        "choices": [{"message": {"content": sample_grounded_answer if has_tool_reply else '{"ok": true}'}}],
+                        "usage": {"prompt_tokens": 90, "completion_tokens": 45, "total_tokens": 135},
+                    },
+                )
+
+            # 8. Zhipu GLM BigModel v4 (`tools=[{"type": "web_search", ...}]` + `web_search` response array)
+            if "open.bigmodel.cn" in url:
+                has_glm_ws = any(t.get("type") == "web_search" for t in (body.get("tools") or []))
+                return httpx.Response(
+                    200,
+                    json={
+                        "choices": [{"message": {"content": sample_grounded_answer if has_glm_ws else '{"ok": true}'}}],
+                        "web_search": (
+                            [{"title": "互动易产线确认", "link": "https://www.cninfo.com.cn/glm-ref", "media": "深交所互动易"}]
+                            if has_glm_ws
+                            else []
+                        ),
+                        "usage": {"prompt_tokens": 115, "completion_tokens": 58, "total_tokens": 173},
+                    },
+                )
+
+            return httpx.Response(404, text=f"Unhandled mock URL: {url}")
+
+    real_async_client = httpx.AsyncClient
+    mock_transport = _MockTransport()
+
+    def _patched_async_client(*args, **kwargs):
+        kwargs.pop("proxy", None)
+        kwargs["transport"] = mock_transport
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(cli_mod.httpx, "AsyncClient", _patched_async_client)
+
+    provider_test_Matrix = [
+        ("gemini", {"gemini_api_key": "AIza-test"}, "cninfo.com.cn"),
+        ("chatgpt", {"chatgpt_api_key": "sk-openai-test"}, "/new/disclosure/detail?id=202"),
+        ("claude", {"claude_api_key": "sk-ant-test"}, "/claude-ref"),
+        ("deepseek", {"deepseek_api_key": "sk-ds-test"}, "/ds-ref"),
+        ("qwen", {"qwen_api_key": "sk-qwen-test"}, "/qwen-ref"),
+        ("volcengine", {"volcengine_api_key": "ark-test-key"}, "/ark-ref"),
+        ("kimi", {"kimi_api_key": "sk-kimi-test"}, "/kimi-ref"),
+        ("glm", {"glm_api_key": "glm-test-key"}, "/glm-ref"),
+    ]
+
+    async def _exercise_all() -> None:
+        for pid, key_dict, expected_url_fragment in provider_test_Matrix:
+            settings = {
+                "compute_mode": "byok",
+                "reasoning_provider": pid,
+                "cleaning_provider": pid,
+                "search_provider": "native_search",
+                **key_dict,
+            }
+            r_cli, c_cli, s_cli = build_clients_from_settings(settings)
+            assert isinstance(s_cli, GeminiSearchClient)
+            assert s_cli.provider_id == pid
+            assert s_cli.enabled is True
+
+            # 1) Main reasoning JSON generation
+            r_out = await r_cli.generate("系统", "请返回JSON", use_google_search=False, json_mode=True)
+            assert extract_json_object(r_out.text) == {"ok": True}
+
+            # 2) Fast cleaning JSON chat
+            c_out = await c_cli.chat("系统", "请返回JSON", json_mode=True)
+            assert extract_json_object(c_out.text) == {"ok": True}
+
+            # 3) Full 3-way parallel Round-1 grounded web research + real URL citation backfill!
+            r1 = await s_cli.research_stock_round1("歌尔股份", "002241", industry="消费电子")
+            assert r1["calls"] >= 3
+            assert len(r1["items"]) == 3
+            assert all(expected_url_fragment in it["url"] for it in r1["items"]), (
+                f"Provider {pid} failed URL citation backfill: {r1['items']}"
+            )
+
+            # 4) Search connectivity ping
+            ping = await s_cli.ping()
+            assert ping["ok"] is True, f"Provider {pid} ping failed: {ping}"
+
+    asyncio.run(_exercise_all())

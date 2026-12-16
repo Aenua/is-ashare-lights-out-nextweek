@@ -822,6 +822,284 @@ data class BenchmarkIndexSnap(
     }
 }
 
+const val DEFAULT_UNRECOMMENDED_MODELS_WARNING =
+    "不建议：系统锚定顶级模型推理上限，为收敛 Harness Debt 采用高自主推演架构；本页模型信息整合与抗幻觉能力受限，实测胜率极低，不建议使用。"
+
+data class LlmModelOption(
+    val id: String,
+    val label: String,
+) {
+    companion object {
+        fun fromJson(obj: JSONObject): LlmModelOption = LlmModelOption(
+            id = obj.optString("id", ""),
+            label = obj.optString("label", obj.optString("id", "")),
+        )
+    }
+}
+
+data class LlmProviderSpec(
+    val id: String,
+    val name: String,
+    val vendor: String,
+    val tier: String, // "primary" | "more"
+    val tagline: String,
+    val apiKeyField: String,
+    val reasoningModelField: String,
+    val fastModelField: String,
+    val baseUrlField: String,
+    val proxyField: String,
+    val enableSearchField: String,
+    val defaultBaseUrl: String,
+    val keyPlaceholder: String,
+    val searchProviderId: String,
+    val reasoningModels: List<LlmModelOption>,
+    val fastModels: List<LlmModelOption>,
+) {
+    val isOverseas: Boolean
+        get() = id == "gemini" || id == "chatgpt" || id == "claude"
+
+    companion object {
+        fun fromJson(obj: JSONObject): LlmProviderSpec {
+            fun parseModels(arr: JSONArray?): List<LlmModelOption> {
+                if (arr == null) return emptyList()
+                val list = ArrayList<LlmModelOption>(arr.length())
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { m ->
+                        val parsed = LlmModelOption.fromJson(m)
+                        if (parsed.id.isNotBlank()) list.add(parsed)
+                    }
+                }
+                return list
+            }
+            val pid = obj.optString("id", "gemini")
+            return LlmProviderSpec(
+                id = pid,
+                name = obj.optString("name", pid),
+                vendor = obj.optString("vendor", ""),
+                tier = obj.optString("tier", "primary"),
+                tagline = obj.optString("tagline", ""),
+                apiKeyField = obj.optString("api_key_field", "${pid}_api_key"),
+                reasoningModelField = obj.optString("reasoning_model_field", "${pid}_model"),
+                fastModelField = obj.optString("fast_model_field", "${pid}_fast_model"),
+                baseUrlField = obj.optString("base_url_field", "${pid}_base_url"),
+                proxyField = obj.optString("proxy_field", "${pid}_proxy"),
+                enableSearchField = obj.optString("enable_search_field", "${pid}_enable_search"),
+                defaultBaseUrl = obj.optString("default_base_url", ""),
+                keyPlaceholder = obj.optString("key_placeholder", "输入 API Key"),
+                searchProviderId = obj.optString("search_provider_id", "${pid}_search"),
+                reasoningModels = parseModels(obj.optJSONArray("reasoning_models")),
+                fastModels = parseModels(obj.optJSONArray("fast_models")),
+            )
+        }
+
+        fun defaultCatalog(): List<LlmProviderSpec> = listOf(
+            LlmProviderSpec(
+                id = "gemini",
+                name = "Gemini",
+                vendor = "Google",
+                tier = "primary",
+                tagline = "Google AI Studio · 原生 Google Search 实时降噪溯源",
+                apiKeyField = "gemini_api_key",
+                reasoningModelField = "gemini_model",
+                fastModelField = "cleaning_gemini_model",
+                baseUrlField = "gemini_base_url",
+                proxyField = "gemini_proxy",
+                enableSearchField = "gemini_enable_search",
+                defaultBaseUrl = "https://generativelanguage.googleapis.com/v1beta",
+                keyPlaceholder = "输入 Google AI Studio API Key (AIza...)",
+                searchProviderId = "gemini_search",
+                reasoningModels = listOf(
+                    LlmModelOption("gemini-4-carbon", "Gemini 4 Carbon"),
+                    LlmModelOption("gemini-4-neon", "Gemini 4 Neon"),
+                    LlmModelOption("gemini-4-argon", "Gemini 4 Argon"),
+                    LlmModelOption("gemini-3.8-flash", "Gemini 3.8 Flash"),
+                ),
+                fastModels = listOf(
+                    LlmModelOption("gemini-4-neon", "Gemini 4 Neon"),
+                    LlmModelOption("gemini-3.8-flash", "Gemini 3.8 Flash"),
+                    LlmModelOption("gemini-2.5-flash", "Gemini 2.5 Flash"),
+                ),
+            ),
+            LlmProviderSpec(
+                id = "chatgpt",
+                name = "ChatGPT",
+                vendor = "OpenAI",
+                tier = "primary",
+                tagline = "OpenAI Responses · 原生 Web Search 深度检索与引文溯源",
+                apiKeyField = "chatgpt_api_key",
+                reasoningModelField = "chatgpt_model",
+                fastModelField = "chatgpt_fast_model",
+                baseUrlField = "chatgpt_base_url",
+                proxyField = "chatgpt_proxy",
+                enableSearchField = "chatgpt_enable_search",
+                defaultBaseUrl = "https://api.openai.com/v1",
+                keyPlaceholder = "输入 OpenAI API Key (sk-...)",
+                searchProviderId = "chatgpt_search",
+                reasoningModels = listOf(
+                    LlmModelOption("gpt-6.3-astra", "GPT-6.3 Astra"),
+                    LlmModelOption("gpt-6.2-sol", "GPT-6.2 Sol"),
+                    LlmModelOption("gpt-6.1-terra", "GPT-6.1 Terra"),
+                    LlmModelOption("gpt-4o", "GPT-4o"),
+                ),
+                fastModels = listOf(
+                    LlmModelOption("gpt-6.1-terra", "GPT-6.1 Terra"),
+                    LlmModelOption("gpt-6-luna", "GPT-6 Luna"),
+                    LlmModelOption("gpt-4o-mini", "GPT-4o mini"),
+                ),
+            ),
+            LlmProviderSpec(
+                id = "claude",
+                name = "Claude",
+                vendor = "Anthropic",
+                tier = "primary",
+                tagline = "Anthropic Messages · 原生 Web Search 服务端检索与精准引文",
+                apiKeyField = "claude_api_key",
+                reasoningModelField = "claude_model",
+                fastModelField = "claude_fast_model",
+                baseUrlField = "claude_base_url",
+                proxyField = "claude_proxy",
+                enableSearchField = "claude_enable_search",
+                defaultBaseUrl = "https://api.anthropic.com/v1",
+                keyPlaceholder = "输入 Anthropic API Key (sk-ant-...)",
+                searchProviderId = "claude_search",
+                reasoningModels = listOf(
+                    LlmModelOption("claude-opus-5-5", "Claude Opus 5.5"),
+                    LlmModelOption("claude-fable-5-2", "Claude Fable 5.2"),
+                    LlmModelOption("claude-sonnet-5-5", "Claude Sonnet 5.5"),
+                ),
+                fastModels = listOf(
+                    LlmModelOption("claude-haiku-5-5", "Claude Haiku 5.5"),
+                    LlmModelOption("claude-sonnet-5-5", "Claude Sonnet 5.5"),
+                ),
+            ),
+            LlmProviderSpec(
+                id = "deepseek",
+                name = "DeepSeek",
+                vendor = "深度求索",
+                tier = "more",
+                tagline = "DeepSeek 官方直连 · 支持 deepseek_web_search 原生联网检索",
+                apiKeyField = "deepseek_api_key",
+                reasoningModelField = "deepseek_reasoning_model",
+                fastModelField = "deepseek_fast_model",
+                baseUrlField = "deepseek_base_url",
+                proxyField = "deepseek_proxy",
+                enableSearchField = "deepseek_enable_search",
+                defaultBaseUrl = "https://api.deepseek.com/v1",
+                keyPlaceholder = "输入 DeepSeek API Key (sk-...)",
+                searchProviderId = "deepseek_search",
+                reasoningModels = listOf(
+                    LlmModelOption("deepseek-v4-pro", "deepseek-v4-pro"),
+                    LlmModelOption("deepseek-flash", "deepseek-flash"),
+                    LlmModelOption("deepseek-reasoner", "deepseek-reasoner"),
+                ),
+                fastModels = listOf(
+                    LlmModelOption("deepseek-flash", "deepseek-flash"),
+                    LlmModelOption("deepseek-chat", "deepseek-chat"),
+                ),
+            ),
+            LlmProviderSpec(
+                id = "qwen",
+                name = "千问",
+                vendor = "阿里云百炼",
+                tier = "more",
+                tagline = "阿里云 DashScope · 原生 enable_search Agent 联网搜索",
+                apiKeyField = "qwen_api_key",
+                reasoningModelField = "qwen_model",
+                fastModelField = "qwen_fast_model",
+                baseUrlField = "qwen_base_url",
+                proxyField = "qwen_proxy",
+                enableSearchField = "qwen_enable_search",
+                defaultBaseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                keyPlaceholder = "输入阿里云百炼 DashScope API Key (sk-...)",
+                searchProviderId = "qwen_search",
+                reasoningModels = listOf(
+                    LlmModelOption("qwen3.8-max", "qwen3.8-max"),
+                    LlmModelOption("qwen3.7-plus", "qwen3.7-plus"),
+                    LlmModelOption("qwen-max-latest", "qwen-max-latest"),
+                ),
+                fastModels = listOf(
+                    LlmModelOption("qwen3.7-flash", "qwen3.7-flash"),
+                    LlmModelOption("qwen3.7-plus", "qwen3.7-plus"),
+                ),
+            ),
+            LlmProviderSpec(
+                id = "volcengine",
+                name = "火山引擎",
+                vendor = "火山方舟",
+                tier = "more",
+                tagline = "火山方舟 Doubao Seed · 支持 Responses web_search 联网组件与 ep-接入点",
+                apiKeyField = "volcengine_api_key",
+                reasoningModelField = "volcengine_model",
+                fastModelField = "volcengine_fast_model",
+                baseUrlField = "volcengine_base_url",
+                proxyField = "volcengine_proxy",
+                enableSearchField = "volcengine_enable_search",
+                defaultBaseUrl = "https://ark.cn-beijing.volces.com/api/v3",
+                keyPlaceholder = "输入火山方舟 ARK API Key",
+                searchProviderId = "volcengine_search",
+                reasoningModels = listOf(
+                    LlmModelOption("doubao-seed-2-1-pro-260915", "doubao-seed-2-1-pro-260915"),
+                    LlmModelOption("doubao-seed-evolving", "doubao-seed-evolving"),
+                ),
+                fastModels = listOf(
+                    LlmModelOption("doubao-seed-2-1-turbo-260628", "doubao-seed-2-1-turbo-260628"),
+                    LlmModelOption("doubao-seed-2-1-lite-260915", "doubao-seed-2-1-lite-260915"),
+                ),
+            ),
+            LlmProviderSpec(
+                id = "kimi",
+                name = "Kimi",
+                vendor = "月之暗面",
+                tier = "more",
+                tagline = "Moonshot AI · 原生 Formula web-search 与 \$web_search 多轮检索",
+                apiKeyField = "kimi_api_key",
+                reasoningModelField = "kimi_model",
+                fastModelField = "kimi_fast_model",
+                baseUrlField = "kimi_base_url",
+                proxyField = "kimi_proxy",
+                enableSearchField = "kimi_enable_search",
+                defaultBaseUrl = "https://api.moonshot.cn/v1",
+                keyPlaceholder = "输入 Moonshot Kimi API Key (sk-...)",
+                searchProviderId = "kimi_search",
+                reasoningModels = listOf(
+                    LlmModelOption("kimi-k3.1-pro", "kimi-k3.1-pro"),
+                    LlmModelOption("kimi-k3", "kimi-k3"),
+                    LlmModelOption("kimi-k2-thinking", "kimi-k2-thinking"),
+                ),
+                fastModels = listOf(
+                    LlmModelOption("kimi-k3", "kimi-k3"),
+                    LlmModelOption("moonshot-v1-32k", "moonshot-v1-32k"),
+                ),
+            ),
+            LlmProviderSpec(
+                id = "glm",
+                name = "GLM",
+                vendor = "智谱清言",
+                tier = "more",
+                tagline = "智谱 BigModel v4 · 原生 Search Pro 实时网页检索与溯源",
+                apiKeyField = "glm_api_key",
+                reasoningModelField = "glm_model",
+                fastModelField = "glm_fast_model",
+                baseUrlField = "glm_base_url",
+                proxyField = "glm_proxy",
+                enableSearchField = "glm_enable_search",
+                defaultBaseUrl = "https://open.bigmodel.cn/api/paas/v4",
+                keyPlaceholder = "输入智谱开放平台 API Key",
+                searchProviderId = "glm_search",
+                reasoningModels = listOf(
+                    LlmModelOption("glm-5.4", "glm-5.4"),
+                    LlmModelOption("glm-5.3", "glm-5.3"),
+                    LlmModelOption("glm-4-plus", "glm-4-plus"),
+                ),
+                fastModels = listOf(
+                    LlmModelOption("glm-5.3-flash", "glm-5.3-flash"),
+                    LlmModelOption("glm-4-flash", "glm-4-flash"),
+                ),
+            ),
+        )
+    }
+}
+
 data class CloudAccountState(
     val computeMode: String = "byok",
     val loggedIn: Boolean = false,
@@ -833,4 +1111,19 @@ data class CloudAccountState(
     val geminiModel: String = "gemini-4-carbon",
     val cleaningModel: String = "gemini-4-neon",
     val geminiProxy: String = "",
-)
+    val resolvedProvider: String = "gemini",
+    val settingsValues: Map<String, String> = emptyMap(),
+    val configuredFlags: Map<String, Boolean> = emptyMap(),
+    val providers: List<LlmProviderSpec> = LlmProviderSpec.defaultCatalog(),
+    val unrecommendedWarning: String = DEFAULT_UNRECOMMENDED_MODELS_WARNING,
+) {
+    fun isProviderConfigured(spec: LlmProviderSpec): Boolean {
+        if (configuredFlags["has_${spec.apiKeyField}"] == true) return true
+        if (spec.id == "gemini" && hasGeminiKey) return true
+        if (spec.id == "chatgpt" && configuredFlags["has_reasoning_api_key"] == true) return true
+        return false
+    }
+
+    fun findProvider(providerId: String): LlmProviderSpec =
+        providers.firstOrNull { it.id == providerId } ?: providers.first()
+}

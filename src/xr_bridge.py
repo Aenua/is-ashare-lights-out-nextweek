@@ -30,7 +30,15 @@ except Exception:
 
 import httpx
 
-from src.config import DEFAULT_SETTINGS, SECRET_SETTING_KEYS, sanitize_settings_for_client
+from src.config import (
+    DEFAULT_SETTINGS,
+    PROVIDER_BY_ID,
+    PROVIDER_CATALOG,
+    SECRET_SETTING_KEYS,
+    UNRECOMMENDED_MODELS_WARNING,
+    resolve_active_provider_id,
+    sanitize_settings_for_client,
+)
 from src.data.indicators import (
     compute_chip_distribution,
     compute_technical_indicators,
@@ -93,6 +101,7 @@ from src.debate.engine import (
     list_predictions,
     run_weekly_debate,
 )
+from src.llm.clients import GeminiSearchClient, build_clients_from_settings
 from src.llm.pricing import aggregate_usage_summaries
 from src.portfolio import FeeConfig, compute_position, estimate_a_share_fee
 from src.tracking.midweek import (
@@ -2012,6 +2021,8 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
         raw_s = db.get_all_settings()
         return {
             "settings": sanitize_settings_for_client(raw_s),
+            "providers": PROVIDER_CATALOG,
+            "unrecommended_warning": UNRECOMMENDED_MODELS_WARNING,
             "cloud": {
                 "logged_in": bool((raw_s.get("cloud_auth_token") or "").strip()),
                 "email": raw_s.get("cloud_user_email") or "",
@@ -2031,7 +2042,114 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
                 continue
             clean_updates[k] = s_val
         updated = db.update_settings(clean_updates)
-        return {"settings": sanitize_settings_for_client(updated)}
+        return {
+            "settings": sanitize_settings_for_client(updated),
+            "providers": PROVIDER_CATALOG,
+            "unrecommended_warning": UNRECOMMENDED_MODELS_WARNING,
+        }
+
+    if action == "verify_and_save_settings":
+        vals = payload.get("values") or {}
+        do_verify = bool(payload.get("verify", True))
+        clean_updates_v: dict[str, str] = {}
+        for k, v in vals.items():
+            if k not in DEFAULT_SETTINGS:
+                continue
+            s_val = str(v if v is not None else "").strip()
+            if k in SECRET_SETTING_KEYS and "****" in s_val:
+                continue
+            clean_updates_v[k] = s_val
+
+        candidate = dict(db.get_all_settings())
+        candidate.update(clean_updates_v)
+
+        async def _verify_candidate() -> dict[str, Any]:
+            r_cli, c_cli, s_cli = build_clients_from_settings(candidate)
+
+            async def _chk_r() -> dict[str, Any]:
+                lbl = getattr(r_cli, "provider_label", "推理模型")
+                if not r_cli.api_key:
+                    return {"ok": False, "message": f"未配置 {lbl} API Key"}
+                t0 = time.perf_counter()
+                try:
+                    r = await r_cli.generate(
+                        system_prompt="简短回复",
+                        user_prompt="请只回复 OK",
+                        temperature=0.0,
+                        use_google_search=False,
+                        timeout=25.0,
+                    )
+                    return {
+                        "ok": True,
+                        "model": r_cli.model,
+                        "latency_ms": int((time.perf_counter() - t0) * 1000),
+                        "reply": r.text[:40],
+                    }
+                except Exception as exc:
+                    return {"ok": False, "model": r_cli.model, "message": str(exc)}
+
+            async def _chk_c() -> dict[str, Any]:
+                lbl = getattr(c_cli, "provider_label", "轻量模型")
+                if not c_cli.api_key:
+                    return {"ok": False, "message": f"未配置 {lbl} API Key"}
+                t0 = time.perf_counter()
+                try:
+                    r = await c_cli.chat(
+                        system_prompt="简短回复",
+                        user_prompt="请只回复 OK",
+                        temperature=0.0,
+                        timeout=20.0,
+                    )
+                    return {
+                        "ok": True,
+                        "model": c_cli.model,
+                        "latency_ms": int((time.perf_counter() - t0) * 1000),
+                        "reply": r.text[:40],
+                    }
+                except Exception as exc:
+                    return {"ok": False, "model": c_cli.model, "message": str(exc)}
+
+            async def _chk_s() -> dict[str, Any]:
+                if isinstance(s_cli, GeminiSearchClient):
+                    s_lbl = getattr(s_cli, "search_label", "联网检索")
+                    if not s_cli.api_key:
+                        return {"ok": False, "model": s_cli.model, "message": f"未配置 {s_lbl} API Key"}
+                    if not getattr(s_cli.client, "enable_search", True):
+                        return {"ok": True, "skipped": True, "model": s_cli.model, "message": "已关闭联网检索（已跳过）"}
+                    t0 = time.perf_counter()
+                    res = await s_cli.ping(timeout=45.0)
+                    res["latency_ms"] = int((time.perf_counter() - t0) * 1000)
+                    return res
+                if not getattr(s_cli, "enabled", False):
+                    return {"ok": True, "skipped": True, "message": "未配置（已跳过）"}
+                t0 = time.perf_counter()
+                items = await s_cli.search("A股 上证指数", count=1)
+                return {
+                    "ok": len(items) > 0,
+                    "latency_ms": int((time.perf_counter() - t0) * 1000),
+                    "message": "连接正常" if items else "未返回搜索结果，请检查搜索 API Key 是否有效",
+                }
+
+            g_res, d_res, b_res = await asyncio.gather(_chk_r(), _chk_c(), _chk_s())
+            return {"gemini": g_res, "deepseek": d_res, "bocha": b_res}
+
+        if do_verify and (candidate.get("compute_mode") or "byok").strip().lower() != "cloud":
+            results = _RUNTIME.run_async(_verify_candidate(), timeout=60.0)
+            all_ok = all(bool(results[k].get("ok")) for k in ("gemini", "deepseek", "bocha"))
+            if not all_ok:
+                return {"ok": False, "saved": False, "results": results}
+        else:
+            results = {}
+
+        updated = db.update_settings(clean_updates_v)
+        return {
+            "ok": True,
+            "saved": True,
+            "settings": sanitize_settings_for_client(updated),
+            "providers": PROVIDER_CATALOG,
+            "unrecommended_warning": UNRECOMMENDED_MODELS_WARNING,
+            "results": results,
+        }
 
     if action == "xr_pair_exchange":
         code = str(payload.get("code") or "").strip()
@@ -2099,7 +2217,19 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
         db.sync_unlogged_predictions_to_usage_events()
         with db.connect() as conn:
             rows = [dict(r) for r in conn.execute("SELECT * FROM usage_events ORDER BY id DESC").fetchall()]
-        return aggregate_usage_summaries(rows)
+        summary = aggregate_usage_summaries(rows)
+        settings = db.get_all_settings()
+        active_pid = resolve_active_provider_id(settings)
+        active_spec = PROVIDER_BY_ID.get(active_pid, {})
+        summary["compute_mode"] = (settings.get("compute_mode") or "byok").strip().lower()
+        summary["active_providers"] = {
+            "provider_id": active_pid,
+            "provider_name": active_spec.get("name", "Gemini"),
+            "reasoning": settings.get("reasoning_provider", "gemini"),
+            "cleaning": settings.get("cleaning_provider", active_pid),
+            "search": settings.get("search_provider", active_spec.get("search_provider_id", "gemini_search")),
+        }
+        return summary
 
     if action == "list_widget_catalog":
         return {"items": WIDGET_SOURCE_CATALOG, "max_widgets": MAX_SPATIAL_WIDGETS}

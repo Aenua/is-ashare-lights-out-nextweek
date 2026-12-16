@@ -19,8 +19,12 @@ from pydantic import BaseModel, Field
 
 from src.config import (
     DEFAULT_SETTINGS,
+    PROVIDER_BY_ID,
+    PROVIDER_CATALOG,
     SECRET_SETTING_KEYS,
     STATIC_DIR,
+    UNRECOMMENDED_MODELS_WARNING,
+    resolve_active_provider_id,
     sanitize_settings_for_client,
 )
 from src.data.kline import enrich_bars_turnover, fetch_intraday_async, fetch_tx_kline_async
@@ -1423,8 +1427,9 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
         gemini, deepseek, bocha = build_clients_from_settings(settings)
 
         async def _check_gemini() -> dict[str, Any]:
+            p_lbl = getattr(gemini, "provider_label", "推理与评估")
             if not gemini.api_key:
-                return {"ok": False, "message": "未配置推理与评估 API Key"}
+                return {"ok": False, "message": f"未配置 {p_lbl} API Key"}
             t0 = time.perf_counter()
             try:
                 r = await gemini.generate(
@@ -1442,13 +1447,14 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
                 }
             except Exception as exc:
                 msg = str(exc)
-                if "(429)" in msg or "RESOURCE_EXHAUSTED" in msg:
+                if "(429)" in msg or "RESOURCE_EXHAUSTED" in msg or "insufficient_quota" in msg.lower():
                     msg = f"当前模型（{gemini.model}）配额不足或无免费额度 (429)，请切换其他模型或在服务商后台检查计费额度。原始信息：{msg}"
                 return {"ok": False, "model": gemini.model, "message": msg}
 
         async def _check_deepseek() -> dict[str, Any]:
+            c_lbl = getattr(deepseek, "provider_label", "数据清理")
             if not deepseek.api_key:
-                return {"ok": False, "message": "未配置数据清理 API Key"}
+                return {"ok": False, "message": f"未配置 {c_lbl} API Key"}
             t0 = time.perf_counter()
             try:
                 r = await deepseek.chat(
@@ -1468,8 +1474,11 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
 
         async def _check_bocha() -> dict[str, Any]:
             if isinstance(bocha, GeminiSearchClient):
-                if not bocha.enabled:
-                    return {"ok": False, "model": bocha.model, "message": "未配置 Gemini Search API Key"}
+                s_lbl = getattr(bocha, "search_label", "Gemini Search")
+                if not bocha.api_key:
+                    return {"ok": False, "model": bocha.model, "message": f"未配置 {s_lbl} API Key"}
+                if not getattr(bocha.client, "enable_search", True):
+                    return {"ok": True, "skipped": True, "model": bocha.model, "message": "已关闭联网检索（已跳过）"}
                 t0 = time.perf_counter()
                 res = await bocha.ping(timeout=45.0)
                 res["latency_ms"] = int((time.perf_counter() - t0) * 1000)
@@ -1489,13 +1498,22 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
 
     @app.get("/api/settings")
     def get_settings() -> dict[str, Any]:
-        return {"settings": sanitize_settings_for_client(db.get_all_settings())}
+        return {
+            "settings": sanitize_settings_for_client(db.get_all_settings()),
+            "providers": PROVIDER_CATALOG,
+            "unrecommended_warning": UNRECOMMENDED_MODELS_WARNING,
+        }
 
     @app.put("/api/settings")
     def put_settings(payload: SettingsUpdateRequest) -> dict[str, Any]:
         updates = _prepare_setting_updates(payload.values)
         updated = db.update_settings(updates)
-        return {"status": "ok", "settings": sanitize_settings_for_client(updated)}
+        return {
+            "status": "ok",
+            "settings": sanitize_settings_for_client(updated),
+            "providers": PROVIDER_CATALOG,
+            "unrecommended_warning": UNRECOMMENDED_MODELS_WARNING,
+        }
 
     @app.post("/api/settings/test")
     async def test_api_connections() -> dict[str, Any]:
@@ -1651,10 +1669,14 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             "email": settings.get("cloud_user_email") or "",
             "balance_credits": int(settings.get("cloud_balance_credits") or 0),
         }
+        active_pid = resolve_active_provider_id(settings)
+        active_spec = PROVIDER_BY_ID.get(active_pid, {})
         summary["active_providers"] = {
+            "provider_id": active_pid,
+            "provider_name": active_spec.get("name", "Gemini"),
             "reasoning": settings.get("reasoning_provider", "gemini"),
-            "cleaning": settings.get("cleaning_provider", "gemini"),
-            "search": settings.get("search_provider", "gemini_search"),
+            "cleaning": settings.get("cleaning_provider", active_pid),
+            "search": settings.get("search_provider", active_spec.get("search_provider_id", "gemini_search")),
         }
         return summary
 

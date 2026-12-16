@@ -428,14 +428,39 @@ function renderUsageStrip() {
   const bucket = scope === "total" ? total : latest;
   const prov = data?.active_providers || {};
 
-  const reasoningLabel = prov.reasoning === "openai_compat" ? "推理模型" : "Gemini 推理";
-  const cleaningLabel =
-    prov.cleaning === "gemini"
-      ? "Gemini 轻量"
-      : (prov.cleaning === "openai_compat" ? "轻量清理" : "DeepSeek");
-  const searchNameMap = { gemini_search: "Gemini Search", bocha: "博查", tavily: "Tavily", serper: "Serper" };
+  const provNameMap = {
+    gemini: "Gemini",
+    chatgpt: "ChatGPT",
+    claude: "Claude",
+    deepseek: "DeepSeek",
+    qwen: "千问",
+    volcengine: "火山引擎",
+    kimi: "Kimi",
+    glm: "GLM",
+    openai_compat: "推理模型",
+  };
+  const activePid = prov.provider_id || prov.reasoning || "gemini";
+  const baseProvName = prov.provider_name || provNameMap[activePid] || "Gemini";
+  const reasoningLabel = activePid === "openai_compat" ? "推理模型" : `${baseProvName} 推理`;
+  const cleanPid = prov.cleaning || activePid;
+  const cleaningLabel = `${provNameMap[cleanPid] || baseProvName} 轻量`;
+  const searchNameMap = {
+    gemini_search: "Google Search",
+    chatgpt_search: "ChatGPT Search",
+    claude_search: "Claude Search",
+    deepseek_search: "DeepSeek 联网",
+    qwen_search: "千问联网",
+    volcengine_search: "火山联网",
+    kimi_search: "Kimi 联网",
+    glm_search: "GLM 联网",
+    native_search: `${baseProvName} 联网`,
+    bocha: "博查",
+    tavily: "Tavily",
+    serper: "Serper",
+    disabled: "未开启联网",
+  };
   const activeSearchKey = bucket?.search?.provider || prov.search || "gemini_search";
-  const searchLabel = searchNameMap[activeSearchKey] || "Gemini Search";
+  const searchLabel = searchNameMap[activeSearchKey] || `${baseProvName} 联网`;
 
   const mainLabelEl = document.getElementById("cost-main-label");
   const deltaMoneyEl = document.getElementById("cost-delta-money");
@@ -7665,11 +7690,21 @@ window.triggerMidweekCheck = async function (predId) {
     return;
   }
   if (state.midweekChecks[predId]?.status === "running") return;
-  const cProv = state.settings?.cleaning_provider || "gemini";
+  const activePidForMw = state.settings?.resolved_provider || state.settings?.reasoning_provider || "gemini";
+  const fastFieldByProv = {
+    gemini: "cleaning_gemini_model",
+    chatgpt: "chatgpt_fast_model",
+    claude: "claude_fast_model",
+    deepseek: "deepseek_fast_model",
+    qwen: "qwen_fast_model",
+    volcengine: "volcengine_fast_model",
+    kimi: "kimi_fast_model",
+    glm: "glm_fast_model",
+  };
   const cModel =
-    cProv === "gemini"
-      ? (state.settings?.cleaning_gemini_model || "gemini-4-neon")
-      : (state.settings?.deepseek_model || "deepseek-chat");
+    state.settings?.[fastFieldByProv[activePidForMw] || "cleaning_gemini_model"] ||
+    state.settings?.deepseek_model ||
+    "轻量模型";
   const note = await showPromptDialog({
     title: "周中快检",
     message: `补充盘中突发消息或关注备注（可选）；留空将由 ${cModel} 自动拉取最新行情、公告与快讯巡检。`,
@@ -7985,15 +8020,275 @@ document.querySelector("#modal-settings .modal-scroll-body")?.addEventListener("
 
 enhanceSettingsSelects();
 
-function syncModelSelectWithInput(selectId, inputId, value) {
+const FALLBACK_UNRECOMMENDED_WARNING =
+  "不建议：系统锚定顶级模型推理上限，为收敛 Harness Debt 采用高自主推演架构；本页模型信息整合与抗幻觉能力受限，实测胜率极低，不建议使用。";
+
+const PROVIDER_ACCENTS = {
+  gemini: "#60a5fa",
+  chatgpt: "#34d399",
+  claude: "#e5a96c",
+  deepseek: "#6384ff",
+  qwen: "#a78bfa",
+  volcengine: "#38bdf8",
+  kimi: "#f472b6",
+  glm: "#2dd4bf",
+};
+
+const FALLBACK_PROVIDER_CATALOG = [
+  {
+    id: "gemini",
+    name: "Gemini",
+    vendor: "Google",
+    tier: "primary",
+    tagline: "Google AI Studio · 原生 Google Search 实时降噪溯源",
+    api_key_field: "gemini_api_key",
+    reasoning_model_field: "gemini_model",
+    fast_model_field: "cleaning_gemini_model",
+    base_url_field: "gemini_base_url",
+    proxy_field: "gemini_proxy",
+    enable_search_field: "gemini_enable_search",
+    default_base_url: "https://generativelanguage.googleapis.com/v1beta",
+    key_placeholder: "输入 Google AI Studio API Key (AIza...)",
+    search_provider_id: "gemini_search",
+    reasoning_models: [
+      { id: "gemini-4-carbon", label: "Gemini 4 Carbon（旗舰推理 · 推荐）" },
+      { id: "gemini-4-neon", label: "Gemini 4 Neon（高速均衡）" },
+      { id: "gemini-4-argon", label: "Gemini 4 Argon" },
+      { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash" },
+      { id: "gemini-3.1-pro-preview", label: "Gemini 3.1 Pro Preview" },
+    ],
+    fast_models: [
+      { id: "gemini-4-neon", label: "Gemini 4 Neon（轻量检索 · 推荐）" },
+      { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash" },
+      { id: "gemini-4-carbon", label: "Gemini 4 Carbon" },
+      { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash" },
+    ],
+  },
+  {
+    id: "chatgpt",
+    name: "ChatGPT",
+    vendor: "OpenAI",
+    tier: "primary",
+    tagline: "OpenAI Responses · 原生 Web Search 深度检索与引文溯源",
+    api_key_field: "chatgpt_api_key",
+    reasoning_model_field: "chatgpt_model",
+    fast_model_field: "chatgpt_fast_model",
+    base_url_field: "chatgpt_base_url",
+    proxy_field: "chatgpt_proxy",
+    enable_search_field: "chatgpt_enable_search",
+    default_base_url: "https://api.openai.com/v1",
+    key_placeholder: "输入 OpenAI API Key (sk-...)",
+    search_provider_id: "chatgpt_search",
+    reasoning_models: [
+      { id: "gpt-6.3-astra", label: "GPT-6.3 Astra（旗舰深度推理 · 推荐）" },
+      { id: "gpt-6.2-sol", label: "GPT-6.2 Sol（均衡主力）" },
+      { id: "gpt-6.1-terra", label: "GPT-6.1 Terra（高速高性价比）" },
+      { id: "gpt-5.2", label: "GPT-5.2" },
+      { id: "o3", label: "OpenAI o3" },
+      { id: "gpt-4o", label: "GPT-4o" },
+    ],
+    fast_models: [
+      { id: "gpt-6.1-terra", label: "GPT-6.1 Terra（轻量检索 · 推荐）" },
+      { id: "gpt-6-luna", label: "GPT-6 Luna（极速轻量）" },
+      { id: "gpt-4o-mini", label: "GPT-4o mini" },
+    ],
+  },
+  {
+    id: "claude",
+    name: "Claude",
+    vendor: "Anthropic",
+    tier: "primary",
+    tagline: "Anthropic Messages · 原生 Web Search 服务端检索与精准引文",
+    api_key_field: "claude_api_key",
+    reasoning_model_field: "claude_model",
+    fast_model_field: "claude_fast_model",
+    base_url_field: "claude_base_url",
+    proxy_field: "claude_proxy",
+    enable_search_field: "claude_enable_search",
+    default_base_url: "https://api.anthropic.com/v1",
+    key_placeholder: "输入 Anthropic API Key (sk-ant-...)",
+    search_provider_id: "claude_search",
+    reasoning_models: [
+      { id: "claude-opus-5-5", label: "Claude Opus 5.5（旗舰深度推理 · 推荐）" },
+      { id: "claude-fable-5-2", label: "Claude Fable 5.2（超长链路研判）" },
+      { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5（均衡主力）" },
+      { id: "claude-opus-4-6", label: "Claude Opus 4.6" },
+      { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6" },
+    ],
+    fast_models: [
+      { id: "claude-haiku-5-5", label: "Claude Haiku 5.5（轻量检索 · 推荐）" },
+      { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
+      { id: "claude-haiku-4-5", label: "Claude Haiku 4.5" },
+    ],
+  },
+  {
+    id: "deepseek",
+    name: "DeepSeek",
+    vendor: "深度求索",
+    tier: "more",
+    tagline: "DeepSeek 官方直连 · 支持 deepseek_web_search 原生联网检索",
+    api_key_field: "deepseek_api_key",
+    reasoning_model_field: "deepseek_reasoning_model",
+    fast_model_field: "deepseek_fast_model",
+    base_url_field: "deepseek_base_url",
+    proxy_field: "deepseek_proxy",
+    enable_search_field: "deepseek_enable_search",
+    default_base_url: "https://api.deepseek.com/v1",
+    key_placeholder: "输入 DeepSeek API Key (sk-...)",
+    search_provider_id: "deepseek_search",
+    reasoning_models: [
+      { id: "deepseek-v4-pro", label: "deepseek-v4-pro（V4 深度推理）" },
+      { id: "deepseek-flash", label: "deepseek-flash（V4.1 Flash 统一思考）" },
+      { id: "deepseek-reasoner", label: "deepseek-reasoner（兼容网关 R1）" },
+      { id: "deepseek-chat", label: "deepseek-chat（兼容网关 V3）" },
+    ],
+    fast_models: [
+      { id: "deepseek-flash", label: "deepseek-flash（轻量与原生搜索）" },
+      { id: "deepseek-v4-pro", label: "deepseek-v4-pro" },
+      { id: "deepseek-chat", label: "deepseek-chat" },
+    ],
+  },
+  {
+    id: "qwen",
+    name: "千问",
+    vendor: "阿里云百炼",
+    tier: "more",
+    tagline: "阿里云 DashScope · 原生 enable_search Agent 联网搜索",
+    api_key_field: "qwen_api_key",
+    reasoning_model_field: "qwen_model",
+    fast_model_field: "qwen_fast_model",
+    base_url_field: "qwen_base_url",
+    proxy_field: "qwen_proxy",
+    enable_search_field: "qwen_enable_search",
+    default_base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    key_placeholder: "输入阿里云百炼 DashScope API Key (sk-...)",
+    search_provider_id: "qwen_search",
+    reasoning_models: [
+      { id: "qwen3.8-max", label: "qwen3.8-max（旗舰 1M 上下文）" },
+      { id: "qwen3.7-plus", label: "qwen3.7-plus（均衡思考）" },
+      { id: "qwen-max-latest", label: "qwen-max-latest" },
+      { id: "qwen-plus-latest", label: "qwen-plus-latest" },
+    ],
+    fast_models: [
+      { id: "qwen3.7-flash", label: "qwen3.7-flash（高速检索与清洗）" },
+      { id: "qwen3.7-plus", label: "qwen3.7-plus" },
+      { id: "qwen-turbo-latest", label: "qwen-turbo-latest" },
+    ],
+  },
+  {
+    id: "volcengine",
+    name: "火山引擎",
+    vendor: "火山方舟",
+    tier: "more",
+    tagline: "火山方舟 Doubao Seed · 支持 Responses web_search 联网组件与 ep-接入点",
+    api_key_field: "volcengine_api_key",
+    reasoning_model_field: "volcengine_model",
+    fast_model_field: "volcengine_fast_model",
+    base_url_field: "volcengine_base_url",
+    proxy_field: "volcengine_proxy",
+    enable_search_field: "volcengine_enable_search",
+    default_base_url: "https://ark.cn-beijing.volces.com/api/v3",
+    key_placeholder: "输入火山方舟 ARK API Key",
+    search_provider_id: "volcengine_search",
+    reasoning_models: [
+      { id: "doubao-seed-2-1-pro-260915", label: "doubao-seed-2-1-pro-260915（深度思考）" },
+      { id: "doubao-seed-evolving", label: "doubao-seed-evolving（动态演进版）" },
+      { id: "doubao-seed-2-1-turbo-260628", label: "doubao-seed-2-1-turbo-260628" },
+    ],
+    fast_models: [
+      { id: "doubao-seed-2-1-turbo-260628", label: "doubao-seed-2-1-turbo-260628（高速检索）" },
+      { id: "doubao-seed-2-1-lite-260915", label: "doubao-seed-2-1-lite-260915（极速轻量）" },
+    ],
+  },
+  {
+    id: "kimi",
+    name: "Kimi",
+    vendor: "月之暗面",
+    tier: "more",
+    tagline: "Moonshot AI · 原生 Formula web-search 与 $web_search 多轮检索",
+    api_key_field: "kimi_api_key",
+    reasoning_model_field: "kimi_model",
+    fast_model_field: "kimi_fast_model",
+    base_url_field: "kimi_base_url",
+    proxy_field: "kimi_proxy",
+    enable_search_field: "kimi_enable_search",
+    default_base_url: "https://api.moonshot.cn/v1",
+    key_placeholder: "输入 Moonshot Kimi API Key (sk-...)",
+    search_provider_id: "kimi_search",
+    reasoning_models: [
+      { id: "kimi-k3.1-pro", label: "kimi-k3.1-pro（K3.1 深度推理）" },
+      { id: "kimi-k3", label: "kimi-k3" },
+      { id: "kimi-k2-thinking", label: "kimi-k2-thinking" },
+      { id: "moonshot-v1-128k", label: "moonshot-v1-128k" },
+    ],
+    fast_models: [
+      { id: "kimi-k3", label: "kimi-k3（轻量检索与清洗）" },
+      { id: "kimi-k3.1-pro", label: "kimi-k3.1-pro" },
+      { id: "moonshot-v1-32k", label: "moonshot-v1-32k" },
+    ],
+  },
+  {
+    id: "glm",
+    name: "GLM",
+    vendor: "智谱清言",
+    tier: "more",
+    tagline: "智谱 BigModel v4 · 原生 Search Pro 实时网页检索与溯源",
+    api_key_field: "glm_api_key",
+    reasoning_model_field: "glm_model",
+    fast_model_field: "glm_fast_model",
+    base_url_field: "glm_base_url",
+    proxy_field: "glm_proxy",
+    enable_search_field: "glm_enable_search",
+    default_base_url: "https://open.bigmodel.cn/api/paas/v4",
+    key_placeholder: "输入智谱开放平台 API Key",
+    search_provider_id: "glm_search",
+    reasoning_models: [
+      { id: "glm-5.4", label: "glm-5.4（GLM-5 旗舰推理）" },
+      { id: "glm-5.3", label: "glm-5.3（长链路 Agent 思考）" },
+      { id: "glm-4-plus", label: "glm-4-plus" },
+    ],
+    fast_models: [
+      { id: "glm-5.3-flash", label: "glm-5.3-flash（高速检索与清洗）" },
+      { id: "glm-4-flash", label: "glm-4-flash" },
+    ],
+  },
+];
+
+const settingsUiState = {
+  view: "primary", // "primary" | "more" | "config"
+  originView: "primary",
+  editingProviderId: "gemini",
+  providers: FALLBACK_PROVIDER_CATALOG,
+  unrecommendedWarning: FALLBACK_UNRECOMMENDED_WARNING,
+};
+
+function getProviderSpec(providerId) {
+  return (
+    (settingsUiState.providers || FALLBACK_PROVIDER_CATALOG).find((p) => p.id === providerId) ||
+    FALLBACK_PROVIDER_CATALOG[0]
+  );
+}
+
+function hasProviderKeyConfigured(spec) {
+  if (!spec || !state.settings) return false;
+  const hasFlag = Boolean(state.settings[`has_${spec.api_key_field}`]);
+  if (hasFlag) return true;
+  if (spec.id === "chatgpt" && state.settings.has_reasoning_api_key) return true;
+  return false;
+}
+
+function populateDynamicModelSelect(selectId, inputId, presets, currentValue, customPlaceholder) {
   const sel = document.getElementById(selectId);
   const inp = document.getElementById(inputId);
   if (!sel || !inp) return;
-  const val = String(value || "").trim();
-  const presetValues = Array.from(sel.options)
-    .map((o) => o.value)
-    .filter((v) => v !== "__custom__");
-  if (val && presetValues.includes(val)) {
+  const list = Array.isArray(presets) && presets.length ? presets : [{ id: currentValue || "default", label: currentValue || "默认模型" }];
+  sel.innerHTML =
+    list.map((m) => `<option value="${esc(m.id)}">${esc(m.label || m.id)}</option>`).join("") +
+    `<option value="__custom__">自定义模型 / 接入点 ID...</option>`;
+  if (customPlaceholder) inp.placeholder = customPlaceholder;
+  const val = String(currentValue || list[0]?.id || "").trim();
+  const presetIds = list.map((m) => m.id);
+  if (val && presetIds.includes(val)) {
     sel.value = val;
     inp.value = val;
     inp.style.display = "none";
@@ -8002,167 +8297,291 @@ function syncModelSelectWithInput(selectId, inputId, value) {
     inp.value = val;
     inp.style.display = "block";
   } else {
-    sel.value = presetValues[0] || "__custom__";
-    inp.value = sel.value === "__custom__" ? "" : sel.value;
-    inp.style.display = sel.value === "__custom__" ? "block" : "none";
+    sel.value = list[0].id;
+    inp.value = list[0].id;
+    inp.style.display = "none";
   }
+  syncCustomSelect(sel);
 }
 
-function syncCleaningGeminiKeyFromReasoning(force = false) {
-  const form = document.getElementById("settings-form");
-  if (!form) return;
-  const rProv = document.getElementById("reasoning-provider-select")?.value || "gemini";
-  const cProv = document.getElementById("cleaning-provider-select")?.value || "gemini";
-  const rKeyInp = form.elements.namedItem("gemini_api_key");
-  const cKeyInp = document.getElementById("cleaning-gemini-api-key-input");
-  const hintEl = document.getElementById("cleaning-gemini-key-hint");
-  if (!rKeyInp || !cKeyInp) return;
+function renderProviderOptionCards() {
+  const primaryBox = document.getElementById("primary-provider-list");
+  const moreBox = document.getElementById("more-provider-list");
+  const activeHintBox = document.getElementById("settings-active-other-hint");
+  const warnTextEl = document.getElementById("harness-warning-text");
+  if (warnTextEl) warnTextEl.textContent = settingsUiState.unrecommendedWarning || FALLBACK_UNRECOMMENDED_WARNING;
 
-  const rVal = (rKeyInp.value || "").trim();
-  const cVal = (cKeyInp.value || "").trim();
-  const isSameProvider = rProv === "gemini" && cProv === "gemini";
+  const isCloud = (state.settings?.compute_mode || "byok").toLowerCase() === "cloud" && !!state.settings?.has_cloud_auth_token;
+  const activePid = state.settings?.resolved_provider || state.settings?.reasoning_provider || "gemini";
+  const allSpecs = settingsUiState.providers || FALLBACK_PROVIDER_CATALOG;
+  const primarySpecs = allSpecs.filter((p) => p.tier === "primary");
+  const moreSpecs = allSpecs.filter((p) => p.tier === "more");
 
-  if (cProv === "gemini" && rVal && (force || !cVal || cKeyInp.dataset.autoSynced === "1")) {
-    cKeyInp.value = rVal;
-    cKeyInp.dataset.autoSynced = "1";
-  }
+  const renderCardHtml = (spec, indexNum) => {
+    const configured = hasProviderKeyConfigured(spec);
+    const isActiveNow = !isCloud && activePid === spec.id && configured;
+    const isSelectedUnconfigured = !isCloud && activePid === spec.id && !configured;
+    const isMoreTier = spec.tier === "more";
+    const accent = PROVIDER_ACCENTS[spec.id] || "#60a5fa";
+    const curModel = state.settings?.[spec.reasoning_model_field] || spec.reasoning_models?.[0]?.id || "";
+    const descLine = configured && curModel ? `${curModel} · ${spec.tagline}` : spec.tagline;
 
-  if (hintEl) {
-    if (isSameProvider && cKeyInp.value && cKeyInp.value.trim() === rVal) {
-      hintEl.textContent = "已与上方 Gemini 自动填入相同 API Key（可按需单独修改）";
-    } else if (cProv === "gemini" && cKeyInp.value.trim()) {
-      hintEl.textContent = "使用下方独立填写的 Gemini API Key";
-    } else {
-      hintEl.textContent = "请输入 Gemini API Key（或先在上方填入后自动同步）";
+    let pillCls = "provider-status-pill";
+    let pillTxt = "未配置";
+    if (isActiveNow) {
+      pillCls += isMoreTier ? " active-warn" : " active-now";
+      pillTxt = "当前启用";
+    } else if (configured) {
+      pillCls += " configured";
+      pillTxt = "已配置";
+    } else if (isSelectedUnconfigured) {
+      pillTxt = "待填密钥";
     }
-  }
-}
 
-function syncSearchGeminiKeyFromReasoning(force = false) {
-  const form = document.getElementById("settings-form");
-  if (!form) return;
-  const rProv = document.getElementById("reasoning-provider-select")?.value || "gemini";
-  const sProv = document.getElementById("search-provider-select")?.value || "gemini_search";
-  const rKeyInp = form.elements.namedItem("gemini_api_key");
-  const sKeyInp = document.getElementById("search-gemini-api-key-input");
-  const hintEl = document.getElementById("search-gemini-key-hint");
-  if (!rKeyInp || !sKeyInp) return;
-
-  const rVal = (rKeyInp.value || "").trim();
-  const sVal = (sKeyInp.value || "").trim();
-  const isSameProvider = rProv === "gemini" && sProv === "gemini_search";
-
-  if (sProv === "gemini_search" && rVal && (force || !sVal || sKeyInp.dataset.autoSynced === "1")) {
-    sKeyInp.value = rVal;
-    sKeyInp.dataset.autoSynced = "1";
-  }
-
-  if (hintEl) {
-    if (isSameProvider && sKeyInp.value && sKeyInp.value.trim() === rVal) {
-      hintEl.textContent = "已与上方 Gemini 自动同步 API Key（Google 实时降噪检索）";
-    } else if (sProv === "gemini_search" && sKeyInp.value.trim()) {
-      hintEl.textContent = "使用下方独立 Gemini API Key 执行 Google 实时检索";
-    } else {
-      hintEl.textContent = "留空保存将默认复用上方 Gemini API Key";
-    }
-  }
-}
-
-function updateSettingsSectionVisibility() {
-  const rProv = document.getElementById("reasoning-provider-select")?.value || "gemini";
-  const cProv = document.getElementById("cleaning-provider-select")?.value || "gemini";
-  const sProv = document.getElementById("search-provider-select")?.value || "gemini_search";
-
-  const gFields = document.getElementById("reasoning-gemini-fields");
-  const cFields = document.getElementById("reasoning-compat-fields");
-  if (gFields) gFields.style.display = rProv === "gemini" ? "flex" : "none";
-  if (cFields) cFields.style.display = rProv === "gemini" ? "none" : "flex";
-
-  const cleanGeminiFields = document.getElementById("cleaning-gemini-fields");
-  const cleanCompatFields = document.getElementById("cleaning-compat-fields");
-  if (cleanGeminiFields) cleanGeminiFields.style.display = cProv === "gemini" ? "flex" : "none";
-  if (cleanCompatFields) cleanCompatFields.style.display = cProv === "gemini" ? "none" : "flex";
-  if (cProv === "gemini") syncCleaningGeminiKeyFromReasoning(false);
-
-  // Cleaning custom provider switches model selector to custom text input if needed
-  const dsSel = document.getElementById("deepseek-model-select");
-  const dsInp = document.getElementById("deepseek-model-input");
-  if (dsSel && dsInp) {
-    if (cProv === "openai_compat") {
-      dsSel.dataset.hiddenByLogic = "1";
-      dsInp.style.display = "block";
-    } else {
-      dsSel.dataset.hiddenByLogic = "0";
-      dsInp.style.display = dsSel.value === "__custom__" ? "block" : "none";
-    }
-    syncCustomSelect(dsSel);
-  }
-
-  const sgField = document.getElementById("search-gemini-fields");
-  const bField = document.getElementById("search-bocha-field");
-  const oField = document.getElementById("search-other-field");
-  if (sgField) sgField.style.display = sProv === "gemini_search" ? "flex" : "none";
-  if (bField) bField.style.display = sProv === "bocha" ? "flex" : "none";
-  if (oField) oField.style.display = (sProv === "tavily" || sProv === "serper") ? "flex" : "none";
-  if (sProv === "gemini_search") syncSearchGeminiKeyFromReasoning(false);
-
-  // Update live status badges based on active provider
-  const setB = (id, ok) => {
-    const el = document.getElementById(id);
-    if (!el) return;
-    el.textContent = ok ? "已配置" : "未配置";
-    el.classList.toggle("ok", !!ok);
+    return `
+      <button
+        type="button"
+        class="provider-option-card ${isActiveNow ? "is-active" : ""} ${isMoreTier ? "is-more-tier" : ""}"
+        style="--prov-accent: ${accent};"
+        data-provider-id="${esc(spec.id)}"
+      >
+        <div class="provider-opt-left">
+          <span class="provider-opt-rank">${indexNum}</span>
+          <div class="provider-opt-main">
+            <div class="provider-opt-title-row">
+              <span class="provider-opt-name">${esc(spec.name)}</span>
+              <span class="provider-opt-vendor">${esc(spec.vendor)}</span>
+            </div>
+            <div class="provider-opt-desc">${esc(descLine)}</div>
+          </div>
+        </div>
+        <div class="provider-opt-right">
+          <span class="${pillCls}">${esc(pillTxt)}</span>
+          <span class="provider-opt-arrow">›</span>
+        </div>
+      </button>
+    `;
   };
-  setB("badge-reasoning", rProv === "gemini" ? state.settings.has_gemini_api_key : state.settings.has_reasoning_api_key);
-  setB(
-    "badge-cleaning",
-    cProv === "gemini"
-      ? (state.settings.has_cleaning_gemini_api_key || state.settings.has_gemini_api_key)
-      : state.settings.has_deepseek_api_key
-  );
-  setB(
-    "badge-search",
-    sProv === "gemini_search"
-      ? (state.settings.has_search_gemini_api_key || state.settings.has_cleaning_gemini_api_key || state.settings.has_gemini_api_key)
-      : (sProv === "bocha" ? state.settings.has_bocha_api_key : state.settings.has_search_api_key)
-  );
+
+  if (primaryBox) {
+    primaryBox.innerHTML = primarySpecs.map((spec, idx) => renderCardHtml(spec, idx + 1)).join("");
+    primaryBox.querySelectorAll(".provider-option-card").forEach((btn) => {
+      btn.addEventListener("click", () => openProviderConfigView(btn.dataset.providerId, "primary"));
+    });
+  }
+
+  if (moreBox) {
+    moreBox.innerHTML = moreSpecs.map((spec, idx) => renderCardHtml(spec, idx + 1)).join("");
+    moreBox.querySelectorAll(".provider-option-card").forEach((btn) => {
+      btn.addEventListener("click", () => openProviderConfigView(btn.dataset.providerId, "more"));
+    });
+  }
+
+  if (activeHintBox) {
+    const activeSpec = getProviderSpec(activePid);
+    if (isCloud) {
+      activeHintBox.innerHTML = `<span class="muted small">当前正在使用内测云端算力 Token</span>`;
+    } else if (activeSpec && activeSpec.tier === "more" && hasProviderKeyConfigured(activeSpec)) {
+      activeHintBox.innerHTML = `<button type="button" class="settings-active-other-btn" id="btn-jump-active-more">当前启用：${esc(activeSpec.name)}（不建议模型）· 查看配置</button>`;
+      document.getElementById("btn-jump-active-more")?.addEventListener("click", () => {
+        openProviderConfigView(activeSpec.id, "more");
+      });
+    } else {
+      activeHintBox.innerHTML = "";
+    }
+  }
 }
 
-async function loadSettings() {
+function updateSearchModeFieldsVisibility() {
+  const mode = document.getElementById("cfg-search-mode-select")?.value || "native";
+  const extBox = document.getElementById("cfg-ext-search-key-box");
+  const extTag = document.getElementById("cfg-ext-search-key-tag");
+  const extInp = document.getElementById("cfg-ext-search-key-input");
+  if (!extBox || !extInp) return;
+  if (mode === "bocha") {
+    extBox.style.display = "flex";
+    if (extTag) extTag.textContent = "博查 Key";
+    extInp.value = state.settings?.bocha_api_key || "";
+    extInp.placeholder = "输入博查 Bocha Web Search API Key";
+  } else if (mode === "tavily" || mode === "serper") {
+    extBox.style.display = "flex";
+    if (extTag) extTag.textContent = mode === "tavily" ? "Tavily Key" : "Serper Key";
+    extInp.value = state.settings?.search_api_key || "";
+    extInp.placeholder = mode === "tavily" ? "输入 Tavily API Key (tvly-...)" : "输入 Serper API Key";
+  } else {
+    extBox.style.display = "none";
+  }
+}
+
+function setSettingsModalView(viewName) {
+  closeActiveCustomMenu();
+  settingsUiState.view = viewName;
+  const vPrimary = document.getElementById("settings-view-primary");
+  const vMore = document.getElementById("settings-view-more");
+  const vConfig = document.getElementById("settings-view-config");
+  const footer = document.getElementById("settings-config-footer");
+  const navBackBtn = document.getElementById("btn-settings-nav-back");
+  const navBackTxt = document.getElementById("settings-nav-back-text");
+  const titleEl = document.getElementById("settings-modal-title");
+
+  if (vPrimary) vPrimary.style.display = viewName === "primary" ? "flex" : "none";
+  if (vMore) vMore.style.display = viewName === "more" ? "flex" : "none";
+  if (vConfig) vConfig.style.display = viewName === "config" ? "flex" : "none";
+  if (footer) footer.style.display = viewName === "config" ? "flex" : "none";
+
+  if (viewName === "primary") {
+    if (navBackBtn) navBackBtn.style.display = "none";
+    if (titleEl) titleEl.textContent = "模型和费用";
+    renderProviderOptionCards();
+  } else if (viewName === "more") {
+    if (navBackBtn) navBackBtn.style.display = "inline-flex";
+    if (navBackTxt) navBackTxt.textContent = "返回";
+    if (titleEl) titleEl.textContent = "更多模型";
+    renderProviderOptionCards();
+  } else if (viewName === "config") {
+    const spec = getProviderSpec(settingsUiState.editingProviderId);
+    if (navBackBtn) navBackBtn.style.display = "inline-flex";
+    if (navBackTxt) navBackTxt.textContent = settingsUiState.originView === "more" ? "更多模型" : "模型列表";
+    if (titleEl) titleEl.textContent = `${spec.name} 接入配置`;
+  }
+}
+
+function openProviderConfigView(providerId, originView = "primary") {
+  const spec = getProviderSpec(providerId);
+  settingsUiState.editingProviderId = spec.id;
+  settingsUiState.originView = originView || (spec.tier === "more" ? "more" : "primary");
+
+  const warnEl = document.getElementById("config-harness-warning");
+  if (warnEl) {
+    warnEl.style.display = spec.tier === "more" ? "flex" : "none";
+    const wt = warnEl.querySelector(".harness-warning-text");
+    if (wt) wt.textContent = settingsUiState.unrecommendedWarning || FALLBACK_UNRECOMMENDED_WARNING;
+  }
+
+  const cardEl = document.getElementById("unified-provider-card");
+  if (cardEl) {
+    cardEl.style.borderLeftColor = PROVIDER_ACCENTS[spec.id] || "#60a5fa";
+  }
+  const titleEl = document.getElementById("cfg-provider-title");
+  const vendorEl = document.getElementById("cfg-provider-vendor");
+  const taglineEl = document.getElementById("cfg-provider-tagline");
+  const badgeEl = document.getElementById("badge-provider-config");
+  if (titleEl) titleEl.textContent = spec.name;
+  if (vendorEl) vendorEl.textContent = spec.vendor;
+  if (taglineEl) taglineEl.textContent = `${spec.tagline} · 单一密钥驱动推理、清洗快检与联网搜索`;
+
+  const configured = hasProviderKeyConfigured(spec);
+  if (badgeEl) {
+    badgeEl.textContent = configured ? "已配置" : "未配置";
+    badgeEl.classList.toggle("ok", configured);
+  }
+
+  const keyInp = document.getElementById("cfg-api-key-input");
+  if (keyInp) {
+    let savedKeyVal = state.settings?.[spec.api_key_field] || "";
+    if (!savedKeyVal && spec.id === "chatgpt" && state.settings?.reasoning_api_key) {
+      savedKeyVal = state.settings.reasoning_api_key;
+    }
+    keyInp.value = savedKeyVal;
+    keyInp.placeholder = spec.key_placeholder || "输入 API Key";
+  }
+
+  const rLabel = document.getElementById("cfg-reasoning-model-label");
+  const fLabel = document.getElementById("cfg-fast-model-label");
+  const isVolc = spec.id === "volcengine";
+  if (rLabel) rLabel.textContent = isVolc ? "主推理模型 / 方舟接入点 (ep-...)" : "推理与评估主模型";
+  if (fLabel) fLabel.textContent = isVolc ? "轻量模型 / 方舟接入点 (ep-...)" : "轻量清洗与检索模型";
+
+  const curRModel = state.settings?.[spec.reasoning_model_field] || spec.reasoning_models?.[0]?.id || "";
+  const curFModel = state.settings?.[spec.fast_model_field] || spec.fast_models?.[0]?.id || "";
+  populateDynamicModelSelect(
+    "cfg-reasoning-model-select",
+    "cfg-reasoning-model-input",
+    spec.reasoning_models,
+    curRModel,
+    isVolc ? "输入 doubao 模型名或 ep-xxxx 接入点 ID" : `输入 ${spec.name} 主推理模型 ID`
+  );
+  populateDynamicModelSelect(
+    "cfg-fast-model-select",
+    "cfg-fast-model-input",
+    spec.fast_models,
+    curFModel,
+    isVolc ? "输入 doubao 轻量模型名或 ep-xxxx 接入点 ID" : `输入 ${spec.name} 轻量检索模型 ID`
+  );
+
+  // Search mode resolution
+  const searchSel = document.getElementById("cfg-search-mode-select");
+  const curEnableSearch = String(state.settings?.[spec.enable_search_field] ?? "true").toLowerCase() !== "false";
+  const curSearchProv = String(state.settings?.search_provider || "").toLowerCase();
+  const activePid = state.settings?.resolved_provider || state.settings?.reasoning_provider || "gemini";
+  if (searchSel) {
+    if (!curEnableSearch || (activePid === spec.id && curSearchProv === "disabled")) {
+      searchSel.value = "disabled";
+    } else if (activePid === spec.id && ["bocha", "tavily", "serper"].includes(curSearchProv)) {
+      searchSel.value = curSearchProv;
+    } else {
+      searchSel.value = "native";
+    }
+    syncCustomSelect(searchSel);
+  }
+  updateSearchModeFieldsVisibility();
+
+  // Overseas providers show Proxy inline + Base URL in advanced fold; domestic providers show Base URL inline
+  const isOverseas = ["gemini", "chatgpt", "claude"].includes(spec.id);
+  const proxyWrap = document.getElementById("cfg-proxy-field-wrap");
+  const directBaseWrap = document.getElementById("cfg-baseurl-direct-wrap");
+  const foldWrap = document.getElementById("cfg-overseas-baseurl-fold");
+  const proxyInp = document.getElementById("cfg-proxy-input");
+  const directBaseInp = document.getElementById("cfg-baseurl-direct-input");
+  const foldBaseInp = document.getElementById("cfg-baseurl-fold-input");
+
+  const curBaseUrl = state.settings?.[spec.base_url_field] || spec.default_base_url || "";
+  const curProxy = state.settings?.[spec.proxy_field] || "";
+
+  if (proxyWrap) proxyWrap.style.display = isOverseas ? "flex" : "none";
+  if (directBaseWrap) directBaseWrap.style.display = isOverseas ? "none" : "flex";
+  if (foldWrap) {
+    foldWrap.style.display = isOverseas ? "block" : "none";
+    foldWrap.open = Boolean(isOverseas && curBaseUrl && curBaseUrl !== spec.default_base_url);
+  }
+  if (proxyInp) proxyInp.value = curProxy;
+  if (directBaseInp) {
+    directBaseInp.value = curBaseUrl;
+    directBaseInp.placeholder = spec.default_base_url;
+  }
+  if (foldBaseInp) {
+    foldBaseInp.value = curBaseUrl;
+    foldBaseInp.placeholder = spec.default_base_url;
+  }
+
+  setSettingsModalView("config");
+}
+
+async function loadSettings({ resetToPrimary = false } = {}) {
   try {
     const data = await api("/api/settings");
     state.settings = data.settings || {};
-    const forms = [document.getElementById("settings-form"), document.getElementById("fees-form")].filter(Boolean);
-    for (const form of forms) {
+    if (Array.isArray(data.providers) && data.providers.length) {
+      settingsUiState.providers = data.providers;
+    }
+    if (data.unrecommended_warning) {
+      settingsUiState.unrecommendedWarning = data.unrecommended_warning;
+    }
+    const feesForm = document.getElementById("fees-form");
+    if (feesForm) {
       for (const [k, v] of Object.entries(state.settings)) {
-        const inp = form.elements.namedItem(k);
-        if (!inp) continue;
-        inp.value = v ?? "";
+        const inp = feesForm.elements.namedItem(k);
+        if (inp) inp.value = v ?? "";
       }
     }
-    const cKeyInp = document.getElementById("cleaning-gemini-api-key-input");
-    if (cKeyInp) {
-      cKeyInp.dataset.autoSynced = state.settings.has_cleaning_gemini_api_key ? "0" : "1";
+    renderProviderOptionCards();
+    if (resetToPrimary) {
+      setSettingsModalView("primary");
+    } else if (settingsUiState.view === "config") {
+      openProviderConfigView(settingsUiState.editingProviderId, settingsUiState.originView);
+    } else {
+      setSettingsModalView(settingsUiState.view || "primary");
     }
-    const sKeyInp = document.getElementById("search-gemini-api-key-input");
-    if (sKeyInp) {
-      sKeyInp.dataset.autoSynced = state.settings.has_search_gemini_api_key ? "0" : "1";
-    }
-    const cProvSel = document.getElementById("cleaning-provider-select");
-    if (cProvSel && !state.settings.cleaning_provider) {
-      cProvSel.value = "gemini";
-    }
-    const sProvSel = document.getElementById("search-provider-select");
-    if (sProvSel && !state.settings.search_provider) {
-      sProvSel.value = "gemini_search";
-    }
-    syncModelSelectWithInput("gemini-model-select", "gemini-model-input", state.settings.gemini_model || "gemini-4-carbon");
-    syncModelSelectWithInput("cleaning-gemini-model-select", "cleaning-gemini-model-input", state.settings.cleaning_gemini_model || "gemini-4-neon");
-    syncModelSelectWithInput("search-gemini-model-select", "search-gemini-model-input", state.settings.search_gemini_model || "gemini-4-neon");
-    syncModelSelectWithInput("deepseek-model-select", "deepseek-model-input", state.settings.deepseek_model || "deepseek-chat");
-    syncCleaningGeminiKeyFromReasoning(false);
-    syncSearchGeminiKeyFromReasoning(false);
-    updateSettingsSectionVisibility();
     syncComputeModeUI(state.settings.compute_mode || "byok");
     renderCloudAccountState({
       logged_in: !!state.settings.has_cloud_auth_token,
@@ -8319,9 +8738,27 @@ document.getElementById("btn-cloud-logout")?.addEventListener("click", async () 
   }
 });
 
-["gemini", "cleaning-gemini", "search-gemini", "deepseek"].forEach((prefix) => {
-  const sel = document.getElementById(`${prefix}-model-select`);
-  const inp = document.getElementById(`${prefix}-model-input`);
+document.getElementById("btn-open-more-models")?.addEventListener("click", () => {
+  setSettingsModalView("more");
+});
+
+function handleSettingsBackNav() {
+  if (settingsUiState.view === "config") {
+    setSettingsModalView(settingsUiState.originView === "more" ? "more" : "primary");
+  } else if (settingsUiState.view === "more") {
+    setSettingsModalView("primary");
+  }
+}
+
+document.getElementById("btn-settings-nav-back")?.addEventListener("click", handleSettingsBackNav);
+document.getElementById("btn-settings-footer-back")?.addEventListener("click", handleSettingsBackNav);
+
+[
+  ["cfg-reasoning-model-select", "cfg-reasoning-model-input"],
+  ["cfg-fast-model-select", "cfg-fast-model-input"],
+].forEach(([selId, inpId]) => {
+  const sel = document.getElementById(selId);
+  const inp = document.getElementById(inpId);
   if (sel && inp) {
     sel.addEventListener("change", () => {
       if (sel.value === "__custom__") {
@@ -8335,65 +8772,15 @@ document.getElementById("btn-cloud-logout")?.addEventListener("click", async () 
   }
 });
 
-["reasoning-provider-select", "cleaning-provider-select", "search-provider-select"].forEach((id) => {
-  const el = document.getElementById(id);
-  if (el) el.addEventListener("change", updateSettingsSectionVisibility);
-});
-
-(() => {
-  const form = document.getElementById("settings-form");
-  const rKeyInp = form?.elements?.namedItem("gemini_api_key");
-  const cKeyInp = document.getElementById("cleaning-gemini-api-key-input");
-  const sKeyInp = document.getElementById("search-gemini-api-key-input");
-  if (rKeyInp) {
-    rKeyInp.addEventListener("input", () => {
-      syncCleaningGeminiKeyFromReasoning(false);
-      syncSearchGeminiKeyFromReasoning(false);
-    });
-  }
-  if (cKeyInp) {
-    cKeyInp.addEventListener("input", () => {
-      const rVal = (rKeyInp?.value || "").trim();
-      const cVal = (cKeyInp.value || "").trim();
-      cKeyInp.dataset.autoSynced = (cVal && cVal === rVal) ? "1" : "0";
-      const hintEl = document.getElementById("cleaning-gemini-key-hint");
-      if (hintEl) {
-        if (cVal && cVal === rVal) {
-          hintEl.textContent = "已与上方 Gemini 自动填入相同 API Key（可按需单独修改）";
-        } else if (cVal) {
-          hintEl.textContent = "使用下方独立填写的 Gemini API Key";
-        } else {
-          hintEl.textContent = "留空保存将默认复用上方 Gemini API Key";
-        }
-      }
-    });
-  }
-  if (sKeyInp) {
-    sKeyInp.addEventListener("input", () => {
-      const rVal = (rKeyInp?.value || "").trim();
-      const sVal = (sKeyInp.value || "").trim();
-      sKeyInp.dataset.autoSynced = (sVal && sVal === rVal) ? "1" : "0";
-      const hintEl = document.getElementById("search-gemini-key-hint");
-      if (hintEl) {
-        if (sVal && sVal === rVal) {
-          hintEl.textContent = "已与上方 Gemini 自动同步 API Key（Google 实时降噪检索）";
-        } else if (sVal) {
-          hintEl.textContent = "使用下方独立 Gemini API Key 执行 Google 实时检索";
-        } else {
-          hintEl.textContent = "留空保存将默认复用上方 Gemini API Key";
-        }
-      }
-    });
-  }
-})();
+document.getElementById("cfg-search-mode-select")?.addEventListener("change", updateSearchModeFieldsVisibility);
 
 function showConnErrorModal(results) {
   const container = document.getElementById("conn-error-body");
   if (!container) return;
   const specs = [
-    ["推理与评估", results?.gemini],
-    ["数据清理", results?.deepseek],
-    ["搜索资料", results?.bocha],
+    ["主推理模型", results?.gemini],
+    ["轻量清洗与快检", results?.deepseek],
+    ["联网搜索链路", results?.bocha],
   ];
   container.innerHTML = specs
     .map(([label, r]) => {
@@ -8420,15 +8807,64 @@ function showConnErrorModal(results) {
 
 document.getElementById("settings-form").addEventListener("submit", async (e) => {
   e.preventDefault();
+  if (settingsUiState.view !== "config") return;
+  const spec = getProviderSpec(settingsUiState.editingProviderId);
   const saveBtn = document.getElementById("btn-save-settings");
-  const fd = new FormData(e.target);
-  const values = {};
-  for (const [k, v] of fd.entries()) values[k] = v;
-  values.compute_mode = "byok";
+
+  const apiKeyVal = (document.getElementById("cfg-api-key-input")?.value || "").trim();
+  const rSel = document.getElementById("cfg-reasoning-model-select");
+  const rInp = document.getElementById("cfg-reasoning-model-input");
+  const fSel = document.getElementById("cfg-fast-model-select");
+  const fInp = document.getElementById("cfg-fast-model-input");
+  const rModelVal = ((rSel?.value === "__custom__" ? rInp?.value : rSel?.value) || "").trim();
+  const fModelVal = ((fSel?.value === "__custom__" ? fInp?.value : fSel?.value) || "").trim();
+  const searchMode = document.getElementById("cfg-search-mode-select")?.value || "native";
+
+  const isOverseas = ["gemini", "chatgpt", "claude"].includes(spec.id);
+  const baseUrlVal = (
+    (isOverseas
+      ? document.getElementById("cfg-baseurl-fold-input")?.value
+      : document.getElementById("cfg-baseurl-direct-input")?.value) || ""
+  ).trim() || spec.default_base_url;
+  const proxyVal = isOverseas ? (document.getElementById("cfg-proxy-input")?.value || "").trim() : "";
+
+  const values = {
+    compute_mode: "byok",
+    reasoning_provider: spec.id,
+    cleaning_provider: spec.id,
+    [spec.api_key_field]: apiKeyVal,
+    [spec.reasoning_model_field]: rModelVal || spec.reasoning_models?.[0]?.id || "",
+    [spec.fast_model_field]: fModelVal || spec.fast_models?.[0]?.id || "",
+    [spec.base_url_field]: baseUrlVal,
+    [spec.proxy_field]: proxyVal,
+    [spec.enable_search_field]: searchMode === "disabled" ? "false" : "true",
+  };
+
+  if (spec.id === "gemini") {
+    values.cleaning_gemini_api_key = "";
+    values.search_gemini_api_key = "";
+    values.search_gemini_model = values.cleaning_gemini_model;
+  } else if (spec.id === "deepseek") {
+    values.deepseek_model = values.deepseek_fast_model;
+  }
+
+  if (searchMode === "native") {
+    values.search_provider = spec.search_provider_id || "native_search";
+  } else if (searchMode === "disabled") {
+    values.search_provider = "disabled";
+  } else {
+    values.search_provider = searchMode;
+    const extKeyVal = (document.getElementById("cfg-ext-search-key-input")?.value || "").trim();
+    if (searchMode === "bocha") {
+      values.bocha_api_key = extKeyVal;
+    } else {
+      values.search_api_key = extKeyVal;
+    }
+  }
 
   if (saveBtn) {
     saveBtn.disabled = true;
-    saveBtn.textContent = "验证连接中...";
+    saveBtn.textContent = "验证连接与联网中...";
   }
   try {
     const res = await api("/api/settings/verify-and-save", {
@@ -8436,10 +8872,10 @@ document.getElementById("settings-form").addEventListener("submit", async (e) =>
       body: JSON.stringify({ values }),
     });
     if (res.ok && res.saved) {
-      await loadSettings();
+      await loadSettings({ resetToPrimary: true });
       await loadUsageSummary();
       closeModal("modal-settings");
-      showToast("连接正常，设置已保存");
+      showToast(`${spec.name} 全链路连接正常，已保存启用`);
     } else {
       showConnErrorModal(res.results || {});
     }
@@ -8452,7 +8888,7 @@ document.getElementById("settings-form").addEventListener("submit", async (e) =>
   } finally {
     if (saveBtn) {
       saveBtn.disabled = false;
-      saveBtn.textContent = "保存设置";
+      saveBtn.textContent = "保存并启用";
     }
   }
 });
@@ -8606,9 +9042,9 @@ window.addEventListener("resize", () => {
   });
 });
 
-// Top-right Settings Icon -> Modal Popup
+// Top-right Settings Icon -> Modal Popup (always opens cleanly on Level-1 Model Selection Page)
 document.getElementById("btn-open-settings").addEventListener("click", async () => {
-  await loadSettings();
+  await loadSettings({ resetToPrimary: true });
   openModal("modal-settings");
   if (state.settings?.has_cloud_auth_token) {
     refreshCloudAccountLive(true);
