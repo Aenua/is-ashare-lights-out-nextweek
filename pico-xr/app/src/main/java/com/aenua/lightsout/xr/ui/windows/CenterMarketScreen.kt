@@ -34,12 +34,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -2280,7 +2282,7 @@ private fun CloudAndByokSettingsOverlay(
 
                     when (byokView) {
                         "primary" -> {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column {
                                 primaryProviders.forEach { spec ->
                                     val configured = state.cloudAccount.isProviderConfigured(spec)
                                     val activeHere = !isCloudNow && activePid == spec.id && configured
@@ -2295,22 +2297,29 @@ private fun CloudAndByokSettingsOverlay(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 2.dp),
+                                    .padding(top = 6.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 val activeSpec = state.cloudAccount.findProvider(activePid)
                                 if (!isCloudNow && activeSpec.tier == "more" && state.cloudAccount.isProviderConfigured(activeSpec)) {
                                     val hintShape = RoundedCornerShape(999.dp)
-                                    Box(
+                                    Row(
                                         modifier = Modifier
                                             .clip(hintShape)
-                                            .background(Color(0x10FFFFFF))
-                                            .border(1.dp, Color(0x22FFFFFF), hintShape)
+                                            .border(1.dp, Color(0x24FFFFFF), hintShape)
                                             .subtleSpatialHover()
                                             .clickable { openProviderConfig(activeSpec, "more") }
-                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(5.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFFF4F4F8)),
+                                        )
                                         Text(
                                             text = "当前：${activeSpec.name}",
                                             style = PicoTheme.typography.bodyTiny.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
@@ -2321,33 +2330,50 @@ private fun CloudAndByokSettingsOverlay(
                                     Spacer(Modifier.width(4.dp))
                                 }
 
-                                SleekPillButton(
-                                    label = "更多 ›",
-                                    small = true,
-                                    variant = PillVariant.Dark,
-                                    onClick = {
-                                        WorkbenchStore.clearSettingsVerifyError()
-                                        byokView = "more"
-                                    },
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .subtleSpatialHover()
+                                        .clickable {
+                                            WorkbenchStore.clearSettingsVerifyError()
+                                            byokView = "more"
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = "更多",
+                                        style = PicoTheme.typography.bodySmall.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
+                                        color = AppColors.textSecondary,
+                                    )
+                                    Text(
+                                        text = "→",
+                                        style = PicoTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                                        color = AppColors.textMuted,
+                                    )
+                                }
                             }
                         }
 
                         "more" -> {
                             Column(
                                 modifier = Modifier.verticalScroll(rememberScrollState()),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 XrHarnessDebtWarningBanner(text = state.cloudAccount.unrecommendedWarning)
-                                moreProviders.forEach { spec ->
-                                    val configured = state.cloudAccount.isProviderConfigured(spec)
-                                    val activeHere = !isCloudNow && activePid == spec.id && configured
-                                    XrProviderOptionCard(
-                                        spec = spec,
-                                        configured = configured,
-                                        isActive = activeHere,
-                                        onClick = { openProviderConfig(spec, "more") },
-                                    )
+                                Column {
+                                    moreProviders.forEachIndexed { idx, spec ->
+                                        val configured = state.cloudAccount.isProviderConfigured(spec)
+                                        val activeHere = !isCloudNow && activePid == spec.id && configured
+                                        XrProviderOptionCard(
+                                            spec = spec,
+                                            configured = configured,
+                                            isActive = activeHere,
+                                            showBottomDivider = idx < moreProviders.lastIndex,
+                                            onClick = { openProviderConfig(spec, "more") },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -2421,8 +2447,9 @@ private fun CloudAndByokSettingsOverlay(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
                                             editingSpec.reasoningModels.forEach { opt ->
+                                                val cleanLabel = opt.label.replace(Regex("\\s*[（(][^）)]*[）)]\\s*"), "").ifBlank { opt.id }
                                                 XrPresetModelChip(
-                                                    label = opt.id,
+                                                    label = cleanLabel,
                                                     selected = reasoningModel.trim() == opt.id,
                                                     onClick = { reasoningModel = opt.id },
                                                 )
@@ -2450,8 +2477,9 @@ private fun CloudAndByokSettingsOverlay(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
                                             editingSpec.fastModels.forEach { opt ->
+                                                val cleanLabel = opt.label.replace(Regex("\\s*[（(][^）)]*[）)]\\s*"), "").ifBlank { opt.id }
                                                 XrPresetModelChip(
-                                                    label = opt.id,
+                                                    label = cleanLabel,
                                                     selected = fastModel.trim() == opt.id,
                                                     onClick = { fastModel = opt.id },
                                                 )
@@ -2466,9 +2494,17 @@ private fun CloudAndByokSettingsOverlay(
                                     )
                                 }
 
-                                // 4. Collapsible 高级网关设置 (no parentheses)
+                                // 4. Collapsible 高级网关设置 (dashed editorial rule, no parentheses)
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    EditorialHairline()
+                                    Canvas(modifier = Modifier.fillMaxWidth().height(1.dp)) {
+                                        drawLine(
+                                            color = Color(0x1CFFFFFF),
+                                            start = Offset(0f, 0f),
+                                            end = Offset(size.width, 0f),
+                                            strokeWidth = size.height,
+                                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f),
+                                        )
+                                    }
                                     Row(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(6.dp))
@@ -2568,30 +2604,113 @@ private fun CloudAndByokSettingsOverlay(
 private fun XrHarnessDebtWarningBanner(
     text: String,
 ) {
-    val shape = RoundedCornerShape(10.dp)
-    Row(
+    val shape = RoundedCornerShape(15.dp)
+    val cleanProse = remember(text) { text.replace(Regex("^不建议[：:]\\s*"), "") }
+    val pillShape = RoundedCornerShape(999.dp)
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(Color(0x1AE25352))
-            .border(1.dp, Color(0x4DE25352), shape)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.Top,
+            .background(Color(0x0EE25E5C))
+            .drawBehind {
+                // Tactile -45° micro-pinstripe diagonal hatch texture
+                val step = 9.dp.toPx()
+                val diagSpan = size.width + size.height
+                var x = -size.height
+                while (x <= diagSpan) {
+                    drawLine(
+                        color = Color(0x0EEE807E),
+                        start = Offset(x, size.height),
+                        end = Offset(x + size.height, 0f),
+                        strokeWidth = 1.dp.toPx(),
+                    )
+                    x += step
+                }
+            }
+            .border(1.dp, Color(0x3DE87674), shape)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
     ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "⊘ ADVISORY",
+                style = PicoTheme.typography.bodyTiny.copy(
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.Monospace,
+                ),
+                color = Color(0xFFD88D8C),
+            )
+            Text(
+                text = "TIER · 02",
+                style = PicoTheme.typography.bodyTiny.copy(
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.Monospace,
+                ),
+                color = Color(0xBBD88D8C),
+            )
+        }
+
+        Row(
+            modifier = Modifier.padding(top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            listOf("高自主推演受限", "实测低胜率").forEach { tag ->
+                Box(
+                    modifier = Modifier
+                        .clip(pillShape)
+                        .background(Color(0x56181213))
+                        .border(1.dp, Color(0x57EC8684), pillShape)
+                        .padding(horizontal = 9.dp, vertical = 2.5.dp),
+                ) {
+                    Text(
+                        text = tag,
+                        style = PicoTheme.typography.bodyTiny.copy(fontSize = 10.8.sp, fontWeight = FontWeight.Medium),
+                        color = Color(0xFFEFB2B1),
+                    )
+                }
+            }
+        }
+
         Text(
-            text = "⚠",
-            style = PicoTheme.typography.labelMedium.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Bold),
-            color = Color(0xFFEF7B7B),
-        )
-        Text(
-            text = text,
-            style = PicoTheme.typography.bodySmall.copy(
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
+            text = "不建议",
+            modifier = Modifier.padding(top = 10.dp),
+            style = PicoTheme.typography.titleMedium.copy(
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
             ),
-            color = Color(0xFFF4B4B4),
+            color = Color(0xFFFCE4E3),
         )
+
+        Text(
+            text = cleanProse,
+            modifier = Modifier.padding(top = 5.dp),
+            style = PicoTheme.typography.bodySmall.copy(
+                fontSize = 12.2.sp,
+                fontWeight = FontWeight.Normal,
+            ),
+            color = Color(0xFFE2A7A6),
+        )
+
+        Canvas(
+            modifier = Modifier
+                .padding(top = 11.dp)
+                .fillMaxWidth()
+                .height(1.dp),
+        ) {
+            drawLine(
+                color = Color(0x38E87A78),
+                start = Offset(0f, 0f),
+                end = Offset(size.width, 0f),
+                strokeWidth = size.height,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f),
+            )
+        }
     }
 }
 
@@ -2739,70 +2858,81 @@ private fun XrProviderOptionCard(
     spec: LlmProviderSpec,
     configured: Boolean,
     isActive: Boolean,
+    showBottomDivider: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(11.dp)
-    val bg = if (isActive) Color(0xFF29292E) else AppColors.bgRail
-    val borderCol = if (isActive) Color(0x3DFFFFFF) else AppColors.borderSubtle
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(bg)
-            .border(1.dp, borderCol, shape)
-            .subtleSpatialHover()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 11.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .subtleSpatialHover()
+                .clickable(onClick = onClick)
+                .padding(horizontal = 4.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color(0x0DFFFFFF))
-                    .border(1.dp, Color(0x14FFFFFF), RoundedCornerShape(8.dp)),
-                contentAlignment = Alignment.Center,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(13.dp),
             ) {
-                XrProviderBrandIcon(providerId = spec.id, size = 17.dp)
+                XrProviderBrandIcon(
+                    providerId = spec.id,
+                    size = 18.dp,
+                    tint = if (isActive) Color.White else Color(0xFFD8D8E2),
+                )
+                Text(
+                    text = spec.name,
+                    style = PicoTheme.typography.titleSmall.copy(
+                        fontSize = 15.5.sp,
+                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
+                    ),
+                    color = if (isActive) Color.White else Color(0xFFEDEDF3),
+                )
             }
-            Text(
-                text = spec.name,
-                style = PicoTheme.typography.titleSmall.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
-                color = AppColors.textPrimary,
-            )
-        }
 
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (isActive || configured) {
-                val pillBg = if (isActive) Color(0x1FFFFFFF) else Color(0x0FFFFFFF)
-                val pillFg = if (isActive) Color(0xFFF4F4F8) else Color(0xFFB4B4C0)
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(pillBg)
-                        .border(1.dp, if (isActive) Color(0x38FFFFFF) else Color(0x14FFFFFF), RoundedCornerShape(999.dp))
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        text = if (isActive) "已启用" else "已配置",
-                        style = PicoTheme.typography.bodyTiny.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
-                        color = pillFg,
-                    )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (isActive || configured) {
+                    val pillShape = RoundedCornerShape(999.dp)
+                    Row(
+                        modifier = Modifier
+                            .clip(pillShape)
+                            .background(if (isActive) Color(0x0EFFFFFF) else Color.Transparent)
+                            .border(
+                                1.dp,
+                                if (isActive) Color(0x47FFFFFF) else Color(0x21FFFFFF),
+                                pillShape,
+                            )
+                            .padding(horizontal = 9.dp, vertical = 2.5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (isActive) {
+                            Box(
+                                modifier = Modifier
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFF4F4F8)),
+                            )
+                        }
+                        Text(
+                            text = if (isActive) "已启用" else "已配置",
+                            style = PicoTheme.typography.bodyTiny.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
+                            color = if (isActive) Color(0xFFF4F4F8) else Color(0xFF9E9EAA),
+                        )
+                    }
                 }
+                Text(
+                    text = "→",
+                    style = PicoTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                    color = Color(0xFF7A7A86),
+                )
             }
-            Text(
-                text = "›",
-                style = PicoTheme.typography.titleMedium.copy(fontSize = 16.sp),
-                color = AppColors.textMuted,
-            )
+        }
+        if (showBottomDivider) {
+            EditorialHairline()
         }
     }
 }

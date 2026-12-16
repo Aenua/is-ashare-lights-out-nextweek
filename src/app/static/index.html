@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>大A下周关灯吗？</title>
-  <link rel="stylesheet" href="static/styles.css?v=20261216m3" />
+  <link rel="stylesheet" href="static/styles.css?v=20261216m4" />
 </head>
 <body>
   <div class="window-root">
@@ -423,13 +423,13 @@
     </div>
   </div>
 
-  <!-- Modal: Settings Popup (Compact Monochrome Two-Tier Model Selector & Single-Key Config) -->
+  <!-- Modal: Settings Popup (Editorial Magazine Two-Tier Model Directory & Single-Key Sheet) -->
   <div class="modal-backdrop" id="modal-settings">
-    <div class="modal modal-wide modal-settings-compact">
-      <div class="modal-header">
+    <div class="modal modal-wide modal-settings-compact ed-settings-modal">
+      <div class="modal-header ed-settings-masthead">
         <div class="settings-nav-head">
           <button type="button" class="settings-nav-back" id="btn-settings-nav-back" style="display:none;" title="返回上一页">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
             <span id="settings-nav-back-text">返回</span>
           </button>
           <span class="settings-header-provider-icon" id="settings-header-provider-icon" style="display:none;"></span>
@@ -437,7 +437,7 @@
         </div>
         <div class="modal-header-actions">
           <button type="button" class="beta-brand-btn" id="btn-open-beta-token" title="注册加入内测获取算力 Token">
-            <svg class="beta-brand-mark" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <svg class="beta-brand-mark" width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <path d="M12 2.4L20.8 12L12 21.6L3.2 12L12 2.4Z" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round"/>
               <path d="M12 7.4L16.2 12L12 16.6L7.8 12L12 7.4Z" fill="currentColor"/>
             </svg>
@@ -456,56 +456,74 @@
       <form id="settings-form" class="modal-scroll-form">
         <input type="hidden" name="compute_mode" id="compute-mode-input" value="byok" />
 
-        <div class="modal-scroll-body">
-          <!-- 一级页面：Gemini / ChatGPT / Claude + 右下角「更多」 -->
+        <div class="modal-scroll-body ed-settings-body">
+          <!-- 一级页面：杂志目录风模型选择（Gemini / ChatGPT / Claude + 右下角「更多」） -->
           <div id="settings-view-primary" class="settings-tier-view">
-            <div class="provider-option-list" id="primary-provider-list"></div>
+            <div class="ed-provider-directory" id="primary-provider-list"></div>
             <div class="settings-primary-footer-bar">
               <div class="settings-active-other-hint" id="settings-active-other-hint"></div>
-              <button type="button" class="settings-more-entry-btn" id="btn-open-more-models">
+              <button type="button" class="ed-more-footnote-btn" id="btn-open-more-models">
                 <span>更多</span>
-                <svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"></line><polyline points="13 6 19 12 13 18"></polyline></svg>
               </button>
             </div>
           </div>
 
-          <!-- 二级页面：更多模型（顶置不建议提示 + DeepSeek / 千问 / 火山引擎 / Kimi / GLM） -->
+          <!-- 二级页面：杂志风斜纹警示卡 + 备选模型目录 -->
           <div id="settings-view-more" class="settings-tier-view" style="display:none;">
-            <div class="harness-warning-banner" role="alert">
-              <svg class="harness-warning-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
-                <line x1="12" y1="9" x2="12" y2="13"></line>
-                <line x1="12" y1="17" x2="12.01" y2="17"></line>
-              </svg>
-              <div class="harness-warning-text" id="harness-warning-text">不建议：系统锚定顶级模型推理上限，为收敛 Harness Debt 采用高自主推演架构；本页模型信息整合与抗幻觉能力受限，实测胜率极低，不建议使用。</div>
-            </div>
-            <div class="provider-option-list provider-option-list-compact" id="more-provider-list"></div>
+            <article class="ed-advisory-card" role="alert">
+              <div class="ed-advisory-top-meta">
+                <span class="ed-advisory-kicker">
+                  <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="9"></circle>
+                    <line x1="5.7" y1="5.7" x2="18.3" y2="18.3"></line>
+                  </svg>
+                  <span>ADVISORY</span>
+                </span>
+                <span class="ed-advisory-index">TIER · 02</span>
+              </div>
+              <div class="ed-advisory-pills">
+                <span class="ed-advisory-pill">
+                  <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M3 12h18"/></svg>
+                  <span>高自主推演受限</span>
+                </span>
+                <span class="ed-advisory-pill">
+                  <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12.5"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                  <span>实测低胜率</span>
+                </span>
+              </div>
+              <h4 class="ed-advisory-headline">不建议</h4>
+              <p class="ed-advisory-prose" id="harness-warning-text">系统锚定顶级模型推理上限，为收敛 Harness Debt 采用高自主推演架构；本页模型信息整合与抗幻觉能力受限，实测胜率极低，不建议使用。</p>
+              <div class="ed-advisory-dashed-rule" aria-hidden="true"></div>
+            </article>
+
+            <div class="ed-provider-directory ed-provider-directory-compact" id="more-provider-list"></div>
           </div>
 
-          <!-- 极简接入配置页：直接输入 API Key + 两行模型选择 + 高级网关设置 -->
+          <!-- 接入配置页：杂志表单风极简接入（API Key + 两行顶级模型选择 + 高级网关设置） -->
           <div id="settings-view-config" class="settings-tier-view" style="display:none;">
-            <div class="form-stack settings-clean-config-stack">
-              <div class="api-key-box">
+            <div class="form-stack ed-config-sheet">
+              <div class="api-key-box ed-api-key-box">
                 <span class="api-key-tag">API Key</span>
                 <input type="password" id="cfg-api-key-input" placeholder="输入 API Key" autocomplete="off" />
               </div>
 
-              <label class="field">
+              <label class="field ed-config-field">
                 <span id="cfg-reasoning-model-label">推理与评估主模型</span>
                 <select id="cfg-reasoning-model-select"></select>
-                <input type="text" id="cfg-reasoning-model-input" placeholder="输入主推理模型 ID" style="display:none; margin-top:4px;" autocomplete="off" />
+                <input type="text" id="cfg-reasoning-model-input" placeholder="输入模型 ID" style="display:none; margin-top:6px;" autocomplete="off" />
               </label>
 
-              <label class="field">
+              <label class="field ed-config-field">
                 <span id="cfg-fast-model-label">轻量清洗与检索</span>
                 <select id="cfg-fast-model-select"></select>
-                <input type="text" id="cfg-fast-model-input" placeholder="输入轻量模型 ID" style="display:none; margin-top:4px;" autocomplete="off" />
+                <input type="text" id="cfg-fast-model-input" placeholder="输入模型 ID" style="display:none; margin-top:6px;" autocomplete="off" />
               </label>
 
-              <details class="cfg-advanced-fold" id="cfg-baseurl-fold">
+              <details class="cfg-advanced-fold ed-advanced-fold" id="cfg-baseurl-fold">
                 <summary>高级网关设置</summary>
                 <div class="cfg-advanced-fold-body">
-                  <label class="field">
+                  <label class="field ed-config-field">
                     <span>API Base URL</span>
                     <input type="text" id="cfg-baseurl-input" placeholder="官方默认网关" autocomplete="off" />
                   </label>
@@ -515,7 +533,7 @@
           </div>
         </div>
 
-        <div class="modal-sticky-footer" id="settings-config-footer" style="display:none; justify-content: flex-end; gap: 8px;">
+        <div class="modal-sticky-footer ed-settings-footer" id="settings-config-footer" style="display:none;">
           <button type="button" class="pill-btn ghost sm" data-close-modal="modal-settings">取消</button>
           <button type="submit" class="pill-btn primary sm" id="btn-save-settings">保存并启用</button>
         </div>
@@ -896,6 +914,6 @@
   </div>
 
   <div class="toast" id="toast"></div>
-  <script src="static/app.js?v=20261216m3"></script>
+  <script src="static/app.js?v=20261216m4"></script>
 </body>
 </html>

@@ -8044,7 +8044,6 @@ const FALLBACK_PROVIDER_CATALOG = [
     name: "Gemini",
     vendor: "Google",
     tier: "primary",
-    tagline: "Google AI Studio · 原生 Google Search 实时降噪溯源",
     api_key_field: "gemini_api_key",
     reasoning_model_field: "gemini_model",
     fast_model_field: "cleaning_gemini_model",
@@ -8052,20 +8051,19 @@ const FALLBACK_PROVIDER_CATALOG = [
     proxy_field: "gemini_proxy",
     enable_search_field: "gemini_enable_search",
     default_base_url: "https://generativelanguage.googleapis.com/v1beta",
-    key_placeholder: "输入 Google AI Studio API Key (AIza...)",
+    key_placeholder: "输入 Gemini API Key",
     search_provider_id: "gemini_search",
     reasoning_models: [
-      { id: "gemini-4-carbon", label: "Gemini 4 Carbon（旗舰推理 · 推荐）" },
-      { id: "gemini-4-neon", label: "Gemini 4 Neon（高速均衡）" },
-      { id: "gemini-4-argon", label: "Gemini 4 Argon" },
+      { id: "gemini-4-carbon", label: "Gemini 4 Carbon" },
+      { id: "gemini-4-neon", label: "Gemini 4 Neon" },
+      { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" },
       { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash" },
-      { id: "gemini-3.1-pro-preview", label: "Gemini 3.1 Pro Preview" },
     ],
     fast_models: [
-      { id: "gemini-4-neon", label: "Gemini 4 Neon（轻量检索 · 推荐）" },
-      { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash" },
+      { id: "gemini-4-neon", label: "Gemini 4 Neon" },
       { id: "gemini-4-carbon", label: "Gemini 4 Carbon" },
-      { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash" },
+      { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" },
+      { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash" },
     ],
   },
   {
@@ -8073,7 +8071,6 @@ const FALLBACK_PROVIDER_CATALOG = [
     name: "ChatGPT",
     vendor: "OpenAI",
     tier: "primary",
-    tagline: "OpenAI Responses · 原生 Web Search 深度检索与引文溯源",
     api_key_field: "chatgpt_api_key",
     reasoning_model_field: "chatgpt_model",
     fast_model_field: "chatgpt_fast_model",
@@ -8081,20 +8078,17 @@ const FALLBACK_PROVIDER_CATALOG = [
     proxy_field: "chatgpt_proxy",
     enable_search_field: "chatgpt_enable_search",
     default_base_url: "https://api.openai.com/v1",
-    key_placeholder: "输入 OpenAI API Key (sk-...)",
+    key_placeholder: "输入 OpenAI API Key",
     search_provider_id: "chatgpt_search",
     reasoning_models: [
-      { id: "gpt-6.3-astra", label: "GPT-6.3 Astra（旗舰深度推理 · 推荐）" },
-      { id: "gpt-6.2-sol", label: "GPT-6.2 Sol（均衡主力）" },
-      { id: "gpt-6.1-terra", label: "GPT-6.1 Terra（高速高性价比）" },
-      { id: "gpt-5.2", label: "GPT-5.2" },
-      { id: "o3", label: "OpenAI o3" },
-      { id: "gpt-4o", label: "GPT-4o" },
+      { id: "gpt-6.3-astra", label: "GPT-6.3 Astra" },
+      { id: "gpt-6.2-sol", label: "GPT-6.2 Sol" },
+      { id: "gpt-6.1-terra", label: "GPT-6.1 Terra" },
     ],
     fast_models: [
-      { id: "gpt-6.1-terra", label: "GPT-6.1 Terra（轻量检索 · 推荐）" },
-      { id: "gpt-6-luna", label: "GPT-6 Luna（极速轻量）" },
-      { id: "gpt-4o-mini", label: "GPT-4o mini" },
+      { id: "gpt-6.1-terra", label: "GPT-6.1 Terra" },
+      { id: "gpt-6.2-sol", label: "GPT-6.2 Sol" },
+      { id: "gpt-6.3-astra", label: "GPT-6.3 Astra" },
     ],
   },
   {
@@ -8102,7 +8096,6 @@ const FALLBACK_PROVIDER_CATALOG = [
     name: "Claude",
     vendor: "Anthropic",
     tier: "primary",
-    tagline: "Anthropic Messages · 原生 Web Search 服务端检索与精准引文",
     api_key_field: "claude_api_key",
     reasoning_model_field: "claude_model",
     fast_model_field: "claude_fast_model",
@@ -8110,19 +8103,17 @@ const FALLBACK_PROVIDER_CATALOG = [
     proxy_field: "claude_proxy",
     enable_search_field: "claude_enable_search",
     default_base_url: "https://api.anthropic.com/v1",
-    key_placeholder: "输入 Anthropic API Key (sk-ant-...)",
+    key_placeholder: "输入 Claude API Key",
     search_provider_id: "claude_search",
     reasoning_models: [
-      { id: "claude-opus-5-5", label: "Claude Opus 5.5（旗舰深度推理 · 推荐）" },
-      { id: "claude-fable-5-2", label: "Claude Fable 5.2（超长链路研判）" },
-      { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5（均衡主力）" },
-      { id: "claude-opus-4-6", label: "Claude Opus 4.6" },
-      { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6" },
+      { id: "claude-opus-5-5", label: "Claude Opus 5.5" },
+      { id: "claude-fable-5-2", label: "Claude Fable 5.2" },
+      { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
     ],
     fast_models: [
-      { id: "claude-haiku-5-5", label: "Claude Haiku 5.5（轻量检索 · 推荐）" },
       { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
-      { id: "claude-haiku-4-5", label: "Claude Haiku 4.5" },
+      { id: "claude-opus-5-5", label: "Claude Opus 5.5" },
+      { id: "claude-fable-5-2", label: "Claude Fable 5.2" },
     ],
   },
   {
@@ -8130,7 +8121,6 @@ const FALLBACK_PROVIDER_CATALOG = [
     name: "DeepSeek",
     vendor: "深度求索",
     tier: "more",
-    tagline: "DeepSeek 官方直连 · 支持 deepseek_web_search 原生联网检索",
     api_key_field: "deepseek_api_key",
     reasoning_model_field: "deepseek_reasoning_model",
     fast_model_field: "deepseek_fast_model",
@@ -8138,18 +8128,15 @@ const FALLBACK_PROVIDER_CATALOG = [
     proxy_field: "deepseek_proxy",
     enable_search_field: "deepseek_enable_search",
     default_base_url: "https://api.deepseek.com/v1",
-    key_placeholder: "输入 DeepSeek API Key (sk-...)",
+    key_placeholder: "输入 DeepSeek API Key",
     search_provider_id: "deepseek_search",
     reasoning_models: [
-      { id: "deepseek-v4-pro", label: "deepseek-v4-pro（V4 深度推理）" },
-      { id: "deepseek-flash", label: "deepseek-flash（V4.1 Flash 统一思考）" },
-      { id: "deepseek-reasoner", label: "deepseek-reasoner（兼容网关 R1）" },
-      { id: "deepseek-chat", label: "deepseek-chat（兼容网关 V3）" },
+      { id: "deepseek-v4-pro", label: "DeepSeek V4 Pro" },
+      { id: "deepseek-flash", label: "DeepSeek V4.1 Flash" },
     ],
     fast_models: [
-      { id: "deepseek-flash", label: "deepseek-flash（轻量与原生搜索）" },
-      { id: "deepseek-v4-pro", label: "deepseek-v4-pro" },
-      { id: "deepseek-chat", label: "deepseek-chat" },
+      { id: "deepseek-flash", label: "DeepSeek V4.1 Flash" },
+      { id: "deepseek-v4-pro", label: "DeepSeek V4 Pro" },
     ],
   },
   {
@@ -8157,7 +8144,6 @@ const FALLBACK_PROVIDER_CATALOG = [
     name: "千问",
     vendor: "阿里云百炼",
     tier: "more",
-    tagline: "阿里云 DashScope · 原生 enable_search Agent 联网搜索",
     api_key_field: "qwen_api_key",
     reasoning_model_field: "qwen_model",
     fast_model_field: "qwen_fast_model",
@@ -8165,18 +8151,17 @@ const FALLBACK_PROVIDER_CATALOG = [
     proxy_field: "qwen_proxy",
     enable_search_field: "qwen_enable_search",
     default_base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    key_placeholder: "输入阿里云百炼 DashScope API Key (sk-...)",
+    key_placeholder: "输入阿里云百炼 API Key",
     search_provider_id: "qwen_search",
     reasoning_models: [
-      { id: "qwen3.8-max", label: "qwen3.8-max（旗舰 1M 上下文）" },
-      { id: "qwen3.7-plus", label: "qwen3.7-plus（均衡思考）" },
-      { id: "qwen-max-latest", label: "qwen-max-latest" },
-      { id: "qwen-plus-latest", label: "qwen-plus-latest" },
+      { id: "qwen4-max", label: "Qwen 4 Max" },
+      { id: "qwen3.8-max", label: "Qwen 3.8 Max" },
+      { id: "qwen3.7-plus", label: "Qwen 3.7 Plus" },
     ],
     fast_models: [
-      { id: "qwen3.7-flash", label: "qwen3.7-flash（高速检索与清洗）" },
-      { id: "qwen3.7-plus", label: "qwen3.7-plus" },
-      { id: "qwen-turbo-latest", label: "qwen-turbo-latest" },
+      { id: "qwen3.7-plus", label: "Qwen 3.7 Plus" },
+      { id: "qwen3.8-max", label: "Qwen 3.8 Max" },
+      { id: "qwen4-max", label: "Qwen 4 Max" },
     ],
   },
   {
@@ -8184,7 +8169,6 @@ const FALLBACK_PROVIDER_CATALOG = [
     name: "火山引擎",
     vendor: "火山方舟",
     tier: "more",
-    tagline: "火山方舟 Doubao Seed · 支持 Responses web_search 联网组件与 ep-接入点",
     api_key_field: "volcengine_api_key",
     reasoning_model_field: "volcengine_model",
     fast_model_field: "volcengine_fast_model",
@@ -8192,16 +8176,17 @@ const FALLBACK_PROVIDER_CATALOG = [
     proxy_field: "volcengine_proxy",
     enable_search_field: "volcengine_enable_search",
     default_base_url: "https://ark.cn-beijing.volces.com/api/v3",
-    key_placeholder: "输入火山方舟 ARK API Key",
+    key_placeholder: "输入火山方舟 API Key",
     search_provider_id: "volcengine_search",
     reasoning_models: [
-      { id: "doubao-seed-2-1-pro-260915", label: "doubao-seed-2-1-pro-260915（深度思考）" },
-      { id: "doubao-seed-evolving", label: "doubao-seed-evolving（动态演进版）" },
-      { id: "doubao-seed-2-1-turbo-260628", label: "doubao-seed-2-1-turbo-260628" },
+      { id: "doubao-seed-2-1-pro-260915", label: "Doubao Seed 2.1 Pro" },
+      { id: "doubao-seed-evolving", label: "Doubao Seed Evolving" },
+      { id: "doubao-seed-2-1-turbo-260628", label: "Doubao Seed 2.1 Turbo" },
     ],
     fast_models: [
-      { id: "doubao-seed-2-1-turbo-260628", label: "doubao-seed-2-1-turbo-260628（高速检索）" },
-      { id: "doubao-seed-2-1-lite-260915", label: "doubao-seed-2-1-lite-260915（极速轻量）" },
+      { id: "doubao-seed-2-1-turbo-260628", label: "Doubao Seed 2.1 Turbo" },
+      { id: "doubao-seed-evolving", label: "Doubao Seed Evolving" },
+      { id: "doubao-seed-2-1-pro-260915", label: "Doubao Seed 2.1 Pro" },
     ],
   },
   {
@@ -8209,7 +8194,6 @@ const FALLBACK_PROVIDER_CATALOG = [
     name: "Kimi",
     vendor: "月之暗面",
     tier: "more",
-    tagline: "Moonshot AI · 原生 Formula web-search 与 $web_search 多轮检索",
     api_key_field: "kimi_api_key",
     reasoning_model_field: "kimi_model",
     fast_model_field: "kimi_fast_model",
@@ -8217,18 +8201,17 @@ const FALLBACK_PROVIDER_CATALOG = [
     proxy_field: "kimi_proxy",
     enable_search_field: "kimi_enable_search",
     default_base_url: "https://api.moonshot.cn/v1",
-    key_placeholder: "输入 Moonshot Kimi API Key (sk-...)",
+    key_placeholder: "输入 Kimi API Key",
     search_provider_id: "kimi_search",
     reasoning_models: [
-      { id: "kimi-k3.1-pro", label: "kimi-k3.1-pro（K3.1 深度推理）" },
-      { id: "kimi-k3", label: "kimi-k3" },
-      { id: "kimi-k2-thinking", label: "kimi-k2-thinking" },
-      { id: "moonshot-v1-128k", label: "moonshot-v1-128k" },
+      { id: "kimi-k3.1-pro", label: "Kimi K3.1 Pro" },
+      { id: "kimi-k3.1-pro-highspeed", label: "Kimi K3.1 Pro Highspeed" },
+      { id: "kimi-k3", label: "Kimi K3" },
     ],
     fast_models: [
-      { id: "kimi-k3", label: "kimi-k3（轻量检索与清洗）" },
-      { id: "kimi-k3.1-pro", label: "kimi-k3.1-pro" },
-      { id: "moonshot-v1-32k", label: "moonshot-v1-32k" },
+      { id: "kimi-k3.1-pro-highspeed", label: "Kimi K3.1 Pro Highspeed" },
+      { id: "kimi-k3.1-pro", label: "Kimi K3.1 Pro" },
+      { id: "kimi-k3", label: "Kimi K3" },
     ],
   },
   {
@@ -8236,7 +8219,6 @@ const FALLBACK_PROVIDER_CATALOG = [
     name: "GLM",
     vendor: "智谱清言",
     tier: "more",
-    tagline: "智谱 BigModel v4 · 原生 Search Pro 实时网页检索与溯源",
     api_key_field: "glm_api_key",
     reasoning_model_field: "glm_model",
     fast_model_field: "glm_fast_model",
@@ -8244,16 +8226,15 @@ const FALLBACK_PROVIDER_CATALOG = [
     proxy_field: "glm_proxy",
     enable_search_field: "glm_enable_search",
     default_base_url: "https://open.bigmodel.cn/api/paas/v4",
-    key_placeholder: "输入智谱开放平台 API Key",
+    key_placeholder: "输入智谱 GLM API Key",
     search_provider_id: "glm_search",
     reasoning_models: [
-      { id: "glm-5.4", label: "glm-5.4（GLM-5 旗舰推理）" },
-      { id: "glm-5.3", label: "glm-5.3（长链路 Agent 思考）" },
-      { id: "glm-4-plus", label: "glm-4-plus" },
+      { id: "glm-5.4", label: "GLM-5.4" },
+      { id: "glm-5.3", label: "GLM-5.3" },
     ],
     fast_models: [
-      { id: "glm-5.3-flash", label: "glm-5.3-flash（高速检索与清洗）" },
-      { id: "glm-4-flash", label: "glm-4-flash" },
+      { id: "glm-5.3", label: "GLM-5.3" },
+      { id: "glm-5.4", label: "GLM-5.4" },
     ],
   },
 ];
@@ -8281,14 +8262,20 @@ function hasProviderKeyConfigured(spec) {
   return false;
 }
 
+function stripParentheticalNotes(labelText) {
+  return String(labelText || "")
+    .replace(/\s*[（(][^）)]*[）)]\s*/g, "")
+    .trim();
+}
+
 function populateDynamicModelSelect(selectId, inputId, presets, currentValue, customPlaceholder) {
   const sel = document.getElementById(selectId);
   const inp = document.getElementById(inputId);
   if (!sel || !inp) return;
   const list = Array.isArray(presets) && presets.length ? presets : [{ id: currentValue || "default", label: currentValue || "默认模型" }];
   sel.innerHTML =
-    list.map((m) => `<option value="${esc(m.id)}">${esc(m.label || m.id)}</option>`).join("") +
-    `<option value="__custom__">自定义模型 / 接入点 ID...</option>`;
+    list.map((m) => `<option value="${esc(m.id)}">${esc(stripParentheticalNotes(m.label || m.id) || m.id)}</option>`).join("") +
+    `<option value="__custom__">自定义模型 ID</option>`;
   if (customPlaceholder) inp.placeholder = customPlaceholder;
   const val = String(currentValue || list[0]?.id || "").trim();
   const presetIds = list.map((m) => m.id);
@@ -8313,7 +8300,10 @@ function renderProviderOptionCards() {
   const moreBox = document.getElementById("more-provider-list");
   const activeHintBox = document.getElementById("settings-active-other-hint");
   const warnTextEl = document.getElementById("harness-warning-text");
-  if (warnTextEl) warnTextEl.textContent = settingsUiState.unrecommendedWarning || FALLBACK_UNRECOMMENDED_WARNING;
+  if (warnTextEl) {
+    const rawWarn = settingsUiState.unrecommendedWarning || FALLBACK_UNRECOMMENDED_WARNING;
+    warnTextEl.textContent = rawWarn.replace(/^不建议[：:]\s*/, "");
+  }
 
   const isCloud = (state.settings?.compute_mode || "byok").toLowerCase() === "cloud" && !!state.settings?.has_cloud_auth_token;
   const activePid = state.settings?.resolved_provider || state.settings?.reasoning_provider || "gemini";
@@ -8321,12 +8311,14 @@ function renderProviderOptionCards() {
   const primarySpecs = allSpecs.filter((p) => p.tier === "primary");
   const moreSpecs = allSpecs.filter((p) => p.tier === "more");
 
+  const arrowSvg = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"></line><polyline points="13 6 19 12 13 18"></polyline></svg>`;
+
   const renderCardHtml = (spec) => {
     const configured = hasProviderKeyConfigured(spec);
     const isActiveNow = !isCloud && activePid === spec.id && configured;
     let statusHtml = "";
     if (isActiveNow) {
-      statusHtml = `<span class="provider-status-pill active-now">已启用</span>`;
+      statusHtml = `<span class="provider-status-pill active-now"><span class="provider-status-dot"></span><span>已启用</span></span>`;
     } else if (configured) {
       statusHtml = `<span class="provider-status-pill">已配置</span>`;
     }
@@ -8343,7 +8335,7 @@ function renderProviderOptionCards() {
         </div>
         <div class="provider-opt-right">
           ${statusHtml}
-          <span class="provider-opt-arrow">›</span>
+          <span class="provider-opt-arrow">${arrowSvg}</span>
         </div>
       </button>
     `;
@@ -8368,7 +8360,7 @@ function renderProviderOptionCards() {
     if (isCloud) {
       activeHintBox.innerHTML = `<span class="muted small">已启用内测 Token</span>`;
     } else if (activeSpec && activeSpec.tier === "more" && hasProviderKeyConfigured(activeSpec)) {
-      activeHintBox.innerHTML = `<button type="button" class="settings-active-other-btn" id="btn-jump-active-more">当前：${esc(activeSpec.name)}</button>`;
+      activeHintBox.innerHTML = `<button type="button" class="settings-active-other-btn" id="btn-jump-active-more"><span class="provider-status-dot"></span><span>当前：${esc(activeSpec.name)}</span></button>`;
       document.getElementById("btn-jump-active-more")?.addEventListener("click", () => {
         openProviderConfigView(activeSpec.id, "more");
       });

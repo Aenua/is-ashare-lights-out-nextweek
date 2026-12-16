@@ -17,6 +17,8 @@ MODEL_PRICING_CNY_PER_1M: list[tuple[str, tuple[float, float]]] = [
     # Gemini 4 family (Dec 2026 standard paid-tier rates, unified 1M context window; output includes thinking tokens)
     ("gemini-4-neon", (3.00 * USD_TO_CNY, 15.00 * USD_TO_CNY)),
     ("neon", (3.00 * USD_TO_CNY, 15.00 * USD_TO_CNY)),
+    ("gemini-4-hydrogen", (3.00 * USD_TO_CNY, 15.00 * USD_TO_CNY)),
+    ("hydrogen", (3.00 * USD_TO_CNY, 15.00 * USD_TO_CNY)),
     ("gemini-4-carbon", (4.00 * USD_TO_CNY, 20.00 * USD_TO_CNY)),
     ("carbon", (4.00 * USD_TO_CNY, 20.00 * USD_TO_CNY)),
     ("gemini-4-argon", (4.00 * USD_TO_CNY, 20.00 * USD_TO_CNY)),
@@ -61,6 +63,7 @@ MODEL_PRICING_CNY_PER_1M: list[tuple[str, tuple[float, float]]] = [
     ("claude-haiku", (0.80 * USD_TO_CNY, 4.00 * USD_TO_CNY)),
     ("claude", (3.00 * USD_TO_CNY, 15.0 * USD_TO_CNY)),
     # Alibaba Qwen / DashScope (CNY per 1M)
+    ("qwen4-max", (2.4, 9.6)),
     ("qwen3.8-max", (2.4, 9.6)),
     ("qwen-max", (2.4, 9.6)),
     ("qwen3.7-plus", (0.8, 2.0)),
@@ -77,6 +80,7 @@ MODEL_PRICING_CNY_PER_1M: list[tuple[str, tuple[float, float]]] = [
     ("doubao", (0.8, 2.0)),
     ("volcengine", (0.8, 2.0)),
     # Moonshot Kimi (CNY per 1M)
+    ("kimi-k3.1-pro-highspeed", (4.0, 16.0)),
     ("kimi-k3.1-pro", (4.0, 16.0)),
     ("kimi-k2-thinking", (4.0, 16.0)),
     ("kimi-k3", (2.0, 8.0)),

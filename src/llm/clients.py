@@ -2416,7 +2416,7 @@ def _instantiate_provider_llm(
         model = (
             (settings.get("claude_model") or "claude-opus-5-5").strip()
             if role == "reasoning"
-            else (settings.get("claude_fast_model") or settings.get("claude_model") or "claude-haiku-5-5").strip()
+            else (settings.get("claude_fast_model") or settings.get("claude_model") or "claude-sonnet-5-5").strip()
         )
         return ClaudeProviderClient(
             api_key=key,
@@ -2443,9 +2443,9 @@ def _instantiate_provider_llm(
     if pid == "qwen":
         key = (settings.get("qwen_api_key") or "").strip()
         model = (
-            (settings.get("qwen_model") or "qwen3.8-max").strip()
+            (settings.get("qwen_model") or "qwen4-max").strip()
             if role == "reasoning"
-            else (settings.get("qwen_fast_model") or settings.get("qwen_model") or "qwen3.7-flash").strip()
+            else (settings.get("qwen_fast_model") or settings.get("qwen_model") or "qwen3.7-plus").strip()
         )
         return QwenProviderClient(
             api_key=key,
@@ -2475,7 +2475,7 @@ def _instantiate_provider_llm(
         model = (
             (settings.get("kimi_model") or "kimi-k3.1-pro").strip()
             if role == "reasoning"
-            else (settings.get("kimi_fast_model") or settings.get("kimi_model") or "kimi-k3").strip()
+            else (settings.get("kimi_fast_model") or settings.get("kimi_model") or "kimi-k3.1-pro-highspeed").strip()
         )
         return KimiProviderClient(
             api_key=key,
@@ -2490,7 +2490,7 @@ def _instantiate_provider_llm(
         model = (
             (settings.get("glm_model") or "glm-5.4").strip()
             if role == "reasoning"
-            else (settings.get("glm_fast_model") or settings.get("glm_model") or "glm-5.3-flash").strip()
+            else (settings.get("glm_fast_model") or settings.get("glm_model") or "glm-5.3").strip()
         )
         return GLMProviderClient(
             api_key=key,

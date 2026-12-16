@@ -107,6 +107,41 @@ def test_eight_provider_catalog_and_warning_contract() -> None:
     assert primary == ["gemini", "chatgpt", "claude"]
     assert more == ["deepseek", "qwen", "volcengine", "kimi", "glm"]
 
+    banned_legacy_or_tiny = {
+        "gpt-4o",
+        "gpt-4o-mini",
+        "gpt-5.2",
+        "o3",
+        "gpt-6-luna",
+        "claude-opus-4-6",
+        "claude-sonnet-4-6",
+        "claude-haiku-5-5",
+        "claude-haiku-4-5",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-3.1-pro-preview",
+        "deepseek-chat",
+        "deepseek-reasoner",
+        "qwen-max-latest",
+        "qwen-plus-latest",
+        "qwen-turbo-latest",
+        "doubao-seed-2-1-lite-260915",
+        "kimi-k2-thinking",
+        "moonshot-v1-128k",
+        "moonshot-v1-32k",
+        "glm-4-plus",
+        "glm-4-flash",
+    }
+    for p in PROVIDER_CATALOG:
+        r_ids = {m["id"] for m in p["reasoning_models"]}
+        f_ids = {m["id"] for m in p["fast_models"]}
+        assert r_ids == f_ids, f"{p['id']} should expose all supported top models in both dropdowns"
+        assert not (r_ids & banned_legacy_or_tiny), f"{p['id']} contains retired or tiny model: {r_ids & banned_legacy_or_tiny}"
+        assert "(" not in p["key_placeholder"] and "（" not in p["key_placeholder"]
+        for m in p["reasoning_models"] + p["fast_models"]:
+            for paren in ("(", ")", "（", "）"):
+                assert paren not in m["label"], f"Parenthesis found in {p['id']} label: {m['label']}"
+
 
 def test_all_eight_providers_native_api_and_web_search_full_chain(monkeypatch) -> None:
     import asyncio
