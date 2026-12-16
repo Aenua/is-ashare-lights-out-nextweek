@@ -8023,16 +8023,20 @@ enhanceSettingsSelects();
 const FALLBACK_UNRECOMMENDED_WARNING =
   "不建议：系统锚定顶级模型推理上限，为收敛 Harness Debt 采用高自主推演架构；本页模型信息整合与抗幻觉能力受限，实测胜率极低，不建议使用。";
 
-const PROVIDER_ACCENTS = {
-  gemini: "#60a5fa",
-  chatgpt: "#34d399",
-  claude: "#e5a96c",
-  deepseek: "#6384ff",
-  qwen: "#a78bfa",
-  volcengine: "#38bdf8",
-  kimi: "#f472b6",
-  glm: "#2dd4bf",
+const PROVIDER_BRAND_ICONS = {
+  gemini: `<svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><path d="M12 2C12 7.523 16.477 12 22 12C16.477 12 12 16.477 12 22C12 16.477 7.523 12 2 12C7.523 12 12 7.523 12 2Z"/></svg>`,
+  chatgpt: `<svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><path d="M22.282 9.821a5.985 5.985 0 0 0-.516-4.91 6.046 6.046 0 0 0-6.51-2.9A6.065 6.065 0 0 0 4.981 4.18a5.985 5.985 0 0 0-3.998 2.9 6.046 6.046 0 0 0 .743 7.097 5.98 5.98 0 0 0 .51 4.911 6.051 6.051 0 0 0 6.515 2.9A5.985 5.985 0 0 0 13.26 24a6.056 6.056 0 0 0 5.772-4.206 5.99 5.99 0 0 0 3.997-2.9 6.056 6.056 0 0 0-.747-7.073zM13.26 22.43a4.476 4.476 0 0 1-2.876-1.04l.141-.081 4.779-2.758a.795.795 0 0 0 .392-.681v-6.737l2.02 1.168a.071.071 0 0 1 .038.052v5.583a4.504 4.504 0 0 1-4.494 4.494zM3.6 18.304a4.47 4.47 0 0 1-.535-3.014l.142.085 4.783 2.759a.771.771 0 0 0 .78 0l5.843-3.369v2.332a.08.08 0 0 1-.033.062L9.74 19.95a4.5 4.5 0 0 1-6.14-1.646zM2.34 7.896a4.485 4.485 0 0 1 2.366-1.973V11.6a.766.766 0 0 0 .388.676l5.815 3.355-2.02 1.168a.076.076 0 0 1-.071 0l-4.83-2.786A4.504 4.504 0 0 1 2.34 7.872zm16.597 3.855l-5.833-3.387L15.119 7.2a.076.076 0 0 1 .071 0l4.83 2.791a4.494 4.494 0 0 1-.676 8.105v-5.678a.79.79 0 0 0-.407-.667zm2.01-3.023l-.141-.085-4.774-2.782a.776.776 0 0 0-.785 0L9.409 9.23V6.897a.066.066 0 0 1 .028-.061l4.83-2.787a4.5 4.5 0 0 1 6.68 4.66zm-12.64 4.135l-2.02-1.164a.08.08 0 0 1-.038-.057V6.075a4.5 4.5 0 0 1 7.375-3.453l-.142.08-4.778 2.758a.795.795 0 0 0-.393.681zm1.097-2.365l2.602-1.5 2.607 1.5v2.999l-2.597 1.5-2.607-1.5z"/></svg>`,
+  claude: `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.05" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="2.5" x2="12" y2="9.1"/><line x1="12" y1="14.9" x2="12" y2="21.5"/><line x1="2.5" y1="12" x2="9.1" y2="12"/><line x1="14.9" y1="12" x2="21.5" y2="12"/><line x1="5.0" y1="5.0" x2="9.8" y2="9.8"/><line x1="14.2" y1="14.2" x2="19.0" y2="19.0"/><line x1="19.0" y1="5.0" x2="14.2" y2="9.8"/><line x1="9.8" y1="14.2" x2="5.0" y2="19.0"/><line x1="8.2" y1="3.3" x2="10.8" y2="9.4"/><line x1="13.2" y1="14.6" x2="15.8" y2="20.7"/><line x1="20.7" y1="8.2" x2="14.6" y2="10.8"/><line x1="9.4" y1="13.2" x2="3.3" y2="15.8"/><circle cx="12" cy="12" r="2.0" fill="currentColor" stroke="none"/></svg>`,
+  deepseek: `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13.5C3 9.2 6.8 6.5 11.6 6.5C15.4 6.5 18.1 8.4 19.3 11.2L22 9.5L20.8 13.4C21.1 15.8 18.6 18 14.5 18H9.2C5.6 18 3 16.1 3 13.5Z"/><circle cx="8.2" cy="11.5" r="1" fill="currentColor" stroke="none"/></svg>`,
+  qwen: `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round" aria-hidden="true"><polygon points="12,2.6 20.1,7.3 20.1,16.7 12,21.4 3.9,16.7 3.9,7.3"/><polygon points="12,6.6 16.7,14.7 7.3,14.7"/></svg>`,
+  volcengine: `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.8 19.2L9.6 5.2L14.2 14.4L17.4 8.4L21.2 19.2H2.8Z"/></svg>`,
+  kimi: `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.2 14.6A8.5 8.5 0 0 1 9.4 3.8a8.5 8.5 0 1 0 10.8 10.8Z"/><circle cx="17.5" cy="6.5" r="1.3" fill="currentColor" stroke="none"/></svg>`,
+  glm: `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.8" y="3.8" width="16.4" height="16.4" rx="4"/><path d="M8.6 8.8H15.4L8.6 15.2H15.4"/></svg>`,
 };
+
+function getProviderBrandIconSvg(providerId) {
+  return PROVIDER_BRAND_ICONS[providerId] || PROVIDER_BRAND_ICONS.gemini;
+}
 
 const FALLBACK_PROVIDER_CATALOG = [
   {
@@ -8317,46 +8321,28 @@ function renderProviderOptionCards() {
   const primarySpecs = allSpecs.filter((p) => p.tier === "primary");
   const moreSpecs = allSpecs.filter((p) => p.tier === "more");
 
-  const renderCardHtml = (spec, indexNum) => {
+  const renderCardHtml = (spec) => {
     const configured = hasProviderKeyConfigured(spec);
     const isActiveNow = !isCloud && activePid === spec.id && configured;
-    const isSelectedUnconfigured = !isCloud && activePid === spec.id && !configured;
-    const isMoreTier = spec.tier === "more";
-    const accent = PROVIDER_ACCENTS[spec.id] || "#60a5fa";
-    const curModel = state.settings?.[spec.reasoning_model_field] || spec.reasoning_models?.[0]?.id || "";
-    const descLine = configured && curModel ? `${curModel} · ${spec.tagline}` : spec.tagline;
-
-    let pillCls = "provider-status-pill";
-    let pillTxt = "未配置";
+    let statusHtml = "";
     if (isActiveNow) {
-      pillCls += isMoreTier ? " active-warn" : " active-now";
-      pillTxt = "当前启用";
+      statusHtml = `<span class="provider-status-pill active-now">已启用</span>`;
     } else if (configured) {
-      pillCls += " configured";
-      pillTxt = "已配置";
-    } else if (isSelectedUnconfigured) {
-      pillTxt = "待填密钥";
+      statusHtml = `<span class="provider-status-pill">已配置</span>`;
     }
 
     return `
       <button
         type="button"
-        class="provider-option-card ${isActiveNow ? "is-active" : ""} ${isMoreTier ? "is-more-tier" : ""}"
-        style="--prov-accent: ${accent};"
+        class="provider-option-card ${isActiveNow ? "is-active" : ""}"
         data-provider-id="${esc(spec.id)}"
       >
         <div class="provider-opt-left">
-          <span class="provider-opt-rank">${indexNum}</span>
-          <div class="provider-opt-main">
-            <div class="provider-opt-title-row">
-              <span class="provider-opt-name">${esc(spec.name)}</span>
-              <span class="provider-opt-vendor">${esc(spec.vendor)}</span>
-            </div>
-            <div class="provider-opt-desc">${esc(descLine)}</div>
-          </div>
+          <span class="provider-opt-icon">${getProviderBrandIconSvg(spec.id)}</span>
+          <span class="provider-opt-name">${esc(spec.name)}</span>
         </div>
         <div class="provider-opt-right">
-          <span class="${pillCls}">${esc(pillTxt)}</span>
+          ${statusHtml}
           <span class="provider-opt-arrow">›</span>
         </div>
       </button>
@@ -8364,14 +8350,14 @@ function renderProviderOptionCards() {
   };
 
   if (primaryBox) {
-    primaryBox.innerHTML = primarySpecs.map((spec, idx) => renderCardHtml(spec, idx + 1)).join("");
+    primaryBox.innerHTML = primarySpecs.map((spec) => renderCardHtml(spec)).join("");
     primaryBox.querySelectorAll(".provider-option-card").forEach((btn) => {
       btn.addEventListener("click", () => openProviderConfigView(btn.dataset.providerId, "primary"));
     });
   }
 
   if (moreBox) {
-    moreBox.innerHTML = moreSpecs.map((spec, idx) => renderCardHtml(spec, idx + 1)).join("");
+    moreBox.innerHTML = moreSpecs.map((spec) => renderCardHtml(spec)).join("");
     moreBox.querySelectorAll(".provider-option-card").forEach((btn) => {
       btn.addEventListener("click", () => openProviderConfigView(btn.dataset.providerId, "more"));
     });
@@ -8380,36 +8366,15 @@ function renderProviderOptionCards() {
   if (activeHintBox) {
     const activeSpec = getProviderSpec(activePid);
     if (isCloud) {
-      activeHintBox.innerHTML = `<span class="muted small">当前正在使用内测云端算力 Token</span>`;
+      activeHintBox.innerHTML = `<span class="muted small">已启用内测 Token</span>`;
     } else if (activeSpec && activeSpec.tier === "more" && hasProviderKeyConfigured(activeSpec)) {
-      activeHintBox.innerHTML = `<button type="button" class="settings-active-other-btn" id="btn-jump-active-more">当前启用：${esc(activeSpec.name)}（不建议模型）· 查看配置</button>`;
+      activeHintBox.innerHTML = `<button type="button" class="settings-active-other-btn" id="btn-jump-active-more">当前：${esc(activeSpec.name)}</button>`;
       document.getElementById("btn-jump-active-more")?.addEventListener("click", () => {
         openProviderConfigView(activeSpec.id, "more");
       });
     } else {
       activeHintBox.innerHTML = "";
     }
-  }
-}
-
-function updateSearchModeFieldsVisibility() {
-  const mode = document.getElementById("cfg-search-mode-select")?.value || "native";
-  const extBox = document.getElementById("cfg-ext-search-key-box");
-  const extTag = document.getElementById("cfg-ext-search-key-tag");
-  const extInp = document.getElementById("cfg-ext-search-key-input");
-  if (!extBox || !extInp) return;
-  if (mode === "bocha") {
-    extBox.style.display = "flex";
-    if (extTag) extTag.textContent = "博查 Key";
-    extInp.value = state.settings?.bocha_api_key || "";
-    extInp.placeholder = "输入博查 Bocha Web Search API Key";
-  } else if (mode === "tavily" || mode === "serper") {
-    extBox.style.display = "flex";
-    if (extTag) extTag.textContent = mode === "tavily" ? "Tavily Key" : "Serper Key";
-    extInp.value = state.settings?.search_api_key || "";
-    extInp.placeholder = mode === "tavily" ? "输入 Tavily API Key (tvly-...)" : "输入 Serper API Key";
-  } else {
-    extBox.style.display = "none";
   }
 }
 
@@ -8422,6 +8387,7 @@ function setSettingsModalView(viewName) {
   const footer = document.getElementById("settings-config-footer");
   const navBackBtn = document.getElementById("btn-settings-nav-back");
   const navBackTxt = document.getElementById("settings-nav-back-text");
+  const headerIconEl = document.getElementById("settings-header-provider-icon");
   const titleEl = document.getElementById("settings-modal-title");
 
   if (vPrimary) vPrimary.style.display = viewName === "primary" ? "flex" : "none";
@@ -8431,18 +8397,24 @@ function setSettingsModalView(viewName) {
 
   if (viewName === "primary") {
     if (navBackBtn) navBackBtn.style.display = "none";
+    if (headerIconEl) headerIconEl.style.display = "none";
     if (titleEl) titleEl.textContent = "模型和费用";
     renderProviderOptionCards();
   } else if (viewName === "more") {
     if (navBackBtn) navBackBtn.style.display = "inline-flex";
     if (navBackTxt) navBackTxt.textContent = "返回";
+    if (headerIconEl) headerIconEl.style.display = "none";
     if (titleEl) titleEl.textContent = "更多模型";
     renderProviderOptionCards();
   } else if (viewName === "config") {
     const spec = getProviderSpec(settingsUiState.editingProviderId);
     if (navBackBtn) navBackBtn.style.display = "inline-flex";
-    if (navBackTxt) navBackTxt.textContent = settingsUiState.originView === "more" ? "更多模型" : "模型列表";
-    if (titleEl) titleEl.textContent = `${spec.name} 接入配置`;
+    if (navBackTxt) navBackTxt.textContent = "返回";
+    if (headerIconEl) {
+      headerIconEl.innerHTML = getProviderBrandIconSvg(spec.id);
+      headerIconEl.style.display = "inline-flex";
+    }
+    if (titleEl) titleEl.textContent = spec.name;
   }
 }
 
@@ -8450,31 +8422,6 @@ function openProviderConfigView(providerId, originView = "primary") {
   const spec = getProviderSpec(providerId);
   settingsUiState.editingProviderId = spec.id;
   settingsUiState.originView = originView || (spec.tier === "more" ? "more" : "primary");
-
-  const warnEl = document.getElementById("config-harness-warning");
-  if (warnEl) {
-    warnEl.style.display = spec.tier === "more" ? "flex" : "none";
-    const wt = warnEl.querySelector(".harness-warning-text");
-    if (wt) wt.textContent = settingsUiState.unrecommendedWarning || FALLBACK_UNRECOMMENDED_WARNING;
-  }
-
-  const cardEl = document.getElementById("unified-provider-card");
-  if (cardEl) {
-    cardEl.style.borderLeftColor = PROVIDER_ACCENTS[spec.id] || "#60a5fa";
-  }
-  const titleEl = document.getElementById("cfg-provider-title");
-  const vendorEl = document.getElementById("cfg-provider-vendor");
-  const taglineEl = document.getElementById("cfg-provider-tagline");
-  const badgeEl = document.getElementById("badge-provider-config");
-  if (titleEl) titleEl.textContent = spec.name;
-  if (vendorEl) vendorEl.textContent = spec.vendor;
-  if (taglineEl) taglineEl.textContent = `${spec.tagline} · 单一密钥驱动推理、清洗快检与联网搜索`;
-
-  const configured = hasProviderKeyConfigured(spec);
-  if (badgeEl) {
-    badgeEl.textContent = configured ? "已配置" : "未配置";
-    badgeEl.classList.toggle("ok", configured);
-  }
 
   const keyInp = document.getElementById("cfg-api-key-input");
   if (keyInp) {
@@ -8489,8 +8436,8 @@ function openProviderConfigView(providerId, originView = "primary") {
   const rLabel = document.getElementById("cfg-reasoning-model-label");
   const fLabel = document.getElementById("cfg-fast-model-label");
   const isVolc = spec.id === "volcengine";
-  if (rLabel) rLabel.textContent = isVolc ? "主推理模型 / 方舟接入点 (ep-...)" : "推理与评估主模型";
-  if (fLabel) fLabel.textContent = isVolc ? "轻量模型 / 方舟接入点 (ep-...)" : "轻量清洗与检索模型";
+  if (rLabel) rLabel.textContent = "推理与评估主模型";
+  if (fLabel) fLabel.textContent = "轻量清洗与检索";
 
   const curRModel = state.settings?.[spec.reasoning_model_field] || spec.reasoning_models?.[0]?.id || "";
   const curFModel = state.settings?.[spec.fast_model_field] || spec.fast_models?.[0]?.id || "";
@@ -8509,49 +8456,15 @@ function openProviderConfigView(providerId, originView = "primary") {
     isVolc ? "输入 doubao 轻量模型名或 ep-xxxx 接入点 ID" : `输入 ${spec.name} 轻量检索模型 ID`
   );
 
-  // Search mode resolution
-  const searchSel = document.getElementById("cfg-search-mode-select");
-  const curEnableSearch = String(state.settings?.[spec.enable_search_field] ?? "true").toLowerCase() !== "false";
-  const curSearchProv = String(state.settings?.search_provider || "").toLowerCase();
-  const activePid = state.settings?.resolved_provider || state.settings?.reasoning_provider || "gemini";
-  if (searchSel) {
-    if (!curEnableSearch || (activePid === spec.id && curSearchProv === "disabled")) {
-      searchSel.value = "disabled";
-    } else if (activePid === spec.id && ["bocha", "tavily", "serper"].includes(curSearchProv)) {
-      searchSel.value = curSearchProv;
-    } else {
-      searchSel.value = "native";
-    }
-    syncCustomSelect(searchSel);
-  }
-  updateSearchModeFieldsVisibility();
-
-  // Overseas providers show Proxy inline + Base URL in advanced fold; domestic providers show Base URL inline
-  const isOverseas = ["gemini", "chatgpt", "claude"].includes(spec.id);
-  const proxyWrap = document.getElementById("cfg-proxy-field-wrap");
-  const directBaseWrap = document.getElementById("cfg-baseurl-direct-wrap");
-  const foldWrap = document.getElementById("cfg-overseas-baseurl-fold");
-  const proxyInp = document.getElementById("cfg-proxy-input");
-  const directBaseInp = document.getElementById("cfg-baseurl-direct-input");
-  const foldBaseInp = document.getElementById("cfg-baseurl-fold-input");
-
+  const foldWrap = document.getElementById("cfg-baseurl-fold");
+  const baseInp = document.getElementById("cfg-baseurl-input");
   const curBaseUrl = state.settings?.[spec.base_url_field] || spec.default_base_url || "";
-  const curProxy = state.settings?.[spec.proxy_field] || "";
-
-  if (proxyWrap) proxyWrap.style.display = isOverseas ? "flex" : "none";
-  if (directBaseWrap) directBaseWrap.style.display = isOverseas ? "none" : "flex";
   if (foldWrap) {
-    foldWrap.style.display = isOverseas ? "block" : "none";
-    foldWrap.open = Boolean(isOverseas && curBaseUrl && curBaseUrl !== spec.default_base_url);
+    foldWrap.open = Boolean(curBaseUrl && curBaseUrl !== spec.default_base_url);
   }
-  if (proxyInp) proxyInp.value = curProxy;
-  if (directBaseInp) {
-    directBaseInp.value = curBaseUrl;
-    directBaseInp.placeholder = spec.default_base_url;
-  }
-  if (foldBaseInp) {
-    foldBaseInp.value = curBaseUrl;
-    foldBaseInp.placeholder = spec.default_base_url;
+  if (baseInp) {
+    baseInp.value = curBaseUrl;
+    baseInp.placeholder = spec.default_base_url;
   }
 
   setSettingsModalView("config");
@@ -8772,15 +8685,13 @@ document.getElementById("btn-settings-footer-back")?.addEventListener("click", h
   }
 });
 
-document.getElementById("cfg-search-mode-select")?.addEventListener("change", updateSearchModeFieldsVisibility);
-
 function showConnErrorModal(results) {
   const container = document.getElementById("conn-error-body");
   if (!container) return;
   const specs = [
-    ["主推理模型", results?.gemini],
-    ["轻量清洗与快检", results?.deepseek],
-    ["联网搜索链路", results?.bocha],
+    ["推理与评估主模型", results?.gemini],
+    ["轻量清洗与检索", results?.deepseek],
+    ["原生联网搜索", results?.bocha],
   ];
   container.innerHTML = specs
     .map(([label, r]) => {
@@ -8790,7 +8701,7 @@ function showConnErrorModal(results) {
         : "连接失败";
       const detail = ok
         ? (r?.skipped ? (r?.message || "") : "")
-        : (r?.message || "请检查 API Key、模型名称与网络代理设置");
+        : (r?.message || "请检查 API Key、模型名称或网关设置");
       return `
         <div class="conn-error-item ${ok ? "ok" : "fail"}">
           <div class="conn-error-head">
@@ -8818,26 +8729,19 @@ document.getElementById("settings-form").addEventListener("submit", async (e) =>
   const fInp = document.getElementById("cfg-fast-model-input");
   const rModelVal = ((rSel?.value === "__custom__" ? rInp?.value : rSel?.value) || "").trim();
   const fModelVal = ((fSel?.value === "__custom__" ? fInp?.value : fSel?.value) || "").trim();
-  const searchMode = document.getElementById("cfg-search-mode-select")?.value || "native";
-
-  const isOverseas = ["gemini", "chatgpt", "claude"].includes(spec.id);
-  const baseUrlVal = (
-    (isOverseas
-      ? document.getElementById("cfg-baseurl-fold-input")?.value
-      : document.getElementById("cfg-baseurl-direct-input")?.value) || ""
-  ).trim() || spec.default_base_url;
-  const proxyVal = isOverseas ? (document.getElementById("cfg-proxy-input")?.value || "").trim() : "";
+  const baseUrlVal = (document.getElementById("cfg-baseurl-input")?.value || "").trim() || spec.default_base_url;
 
   const values = {
     compute_mode: "byok",
     reasoning_provider: spec.id,
     cleaning_provider: spec.id,
+    search_provider: spec.search_provider_id || "native_search",
     [spec.api_key_field]: apiKeyVal,
     [spec.reasoning_model_field]: rModelVal || spec.reasoning_models?.[0]?.id || "",
     [spec.fast_model_field]: fModelVal || spec.fast_models?.[0]?.id || "",
     [spec.base_url_field]: baseUrlVal,
-    [spec.proxy_field]: proxyVal,
-    [spec.enable_search_field]: searchMode === "disabled" ? "false" : "true",
+    [spec.proxy_field]: "",
+    [spec.enable_search_field]: "true",
   };
 
   if (spec.id === "gemini") {
@@ -8848,23 +8752,9 @@ document.getElementById("settings-form").addEventListener("submit", async (e) =>
     values.deepseek_model = values.deepseek_fast_model;
   }
 
-  if (searchMode === "native") {
-    values.search_provider = spec.search_provider_id || "native_search";
-  } else if (searchMode === "disabled") {
-    values.search_provider = "disabled";
-  } else {
-    values.search_provider = searchMode;
-    const extKeyVal = (document.getElementById("cfg-ext-search-key-input")?.value || "").trim();
-    if (searchMode === "bocha") {
-      values.bocha_api_key = extKeyVal;
-    } else {
-      values.search_api_key = extKeyVal;
-    }
-  }
-
   if (saveBtn) {
     saveBtn.disabled = true;
-    saveBtn.textContent = "验证连接与联网中...";
+    saveBtn.textContent = "验证连接中...";
   }
   try {
     const res = await api("/api/settings/verify-and-save", {
@@ -8875,7 +8765,7 @@ document.getElementById("settings-form").addEventListener("submit", async (e) =>
       await loadSettings({ resetToPrimary: true });
       await loadUsageSummary();
       closeModal("modal-settings");
-      showToast(`${spec.name} 全链路连接正常，已保存启用`);
+      showToast(`${spec.name} 已保存并启用`);
     } else {
       showConnErrorModal(res.results || {});
     }

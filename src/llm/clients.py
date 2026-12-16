@@ -2603,12 +2603,9 @@ def build_clients_from_settings(
     elif raw_s_prov in {"disabled", "off", "none"}:
         search_client = BochaSearchClient(api_key="")
     else:
-        has_gemini_search_key = bool(
-            (settings.get("search_gemini_api_key") or settings.get("cleaning_gemini_api_key") or settings.get("gemini_api_key") or "").strip()
-        )
         if raw_s_prov.endswith("_search") and raw_s_prov != "native_search" and raw_s_prov[:-7] in PROVIDER_BY_ID:
             cand_pid = raw_s_prov[:-7]
-            if cand_pid == "gemini" and r_prov in PROVIDER_BY_ID and r_prov != "gemini" and not has_gemini_search_key:
+            if cand_pid == "gemini" and r_prov in PROVIDER_BY_ID and r_prov != "gemini":
                 target_pid = r_prov
             else:
                 target_pid = cand_pid

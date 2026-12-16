@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>大A下周关灯吗？</title>
-  <link rel="stylesheet" href="static/styles.css?v=20261216m1" />
+  <link rel="stylesheet" href="static/styles.css?v=20261216m3" />
 </head>
 <body>
   <div class="window-root">
@@ -423,15 +423,16 @@
     </div>
   </div>
 
-  <!-- Modal: Settings Popup (Two-Tier Model Selector + Unified Single-Key Full-Chain Config) -->
+  <!-- Modal: Settings Popup (Compact Monochrome Two-Tier Model Selector & Single-Key Config) -->
   <div class="modal-backdrop" id="modal-settings">
-    <div class="modal modal-wide">
+    <div class="modal modal-wide modal-settings-compact">
       <div class="modal-header">
         <div class="settings-nav-head">
           <button type="button" class="settings-nav-back" id="btn-settings-nav-back" style="display:none;" title="返回上一页">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
             <span id="settings-nav-back-text">返回</span>
           </button>
+          <span class="settings-header-provider-icon" id="settings-header-provider-icon" style="display:none;"></span>
           <h3 id="settings-modal-title">模型和费用</h3>
         </div>
         <div class="modal-header-actions">
@@ -456,9 +457,8 @@
         <input type="hidden" name="compute_mode" id="compute-mode-input" value="byok" />
 
         <div class="modal-scroll-body">
-          <!-- 一级页面：核心旗舰模型选择（1. Gemini / 2. ChatGPT / 3. Claude + 右下角「更多」） -->
+          <!-- 一级页面：Gemini / ChatGPT / Claude + 右下角「更多」 -->
           <div id="settings-view-primary" class="settings-tier-view">
-            <div class="settings-tier-subtitle">选择全链路推演模型（单一密钥同时驱动盲测推演、数据清洗与原生联网检索）</div>
             <div class="provider-option-list" id="primary-provider-list"></div>
             <div class="settings-primary-footer-bar">
               <div class="settings-active-other-hint" id="settings-active-other-hint"></div>
@@ -469,10 +469,10 @@
             </div>
           </div>
 
-          <!-- 二级新页面：更多模型（顶置 Harness Debt 不建议警告 + DeepSeek / 千问 / 火山引擎 / Kimi / GLM） -->
+          <!-- 二级页面：更多模型（顶置不建议提示 + DeepSeek / 千问 / 火山引擎 / Kimi / GLM） -->
           <div id="settings-view-more" class="settings-tier-view" style="display:none;">
             <div class="harness-warning-banner" role="alert">
-              <svg class="harness-warning-icon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <svg class="harness-warning-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
                 <line x1="12" y1="9" x2="12" y2="13"></line>
                 <line x1="12" y1="17" x2="12.01" y2="17"></line>
@@ -482,94 +482,42 @@
             <div class="provider-option-list provider-option-list-compact" id="more-provider-list"></div>
           </div>
 
-          <!-- 模型接入配置页：单密钥统一驱动推理、清洗与联网搜索 -->
+          <!-- 极简接入配置页：直接输入 API Key + 两行模型选择 + 高级网关设置 -->
           <div id="settings-view-config" class="settings-tier-view" style="display:none;">
-            <div class="harness-warning-banner compact" id="config-harness-warning" style="display:none;" role="alert">
-              <svg class="harness-warning-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
-                <line x1="12" y1="9" x2="12" y2="13"></line>
-                <line x1="12" y1="17" x2="12.01" y2="17"></line>
-              </svg>
-              <div class="harness-warning-text">不建议：系统锚定顶级模型推理上限，为收敛 Harness Debt 采用高自主推演架构；本页模型信息整合与抗幻觉能力受限，实测胜率极低，不建议使用。</div>
-            </div>
-
-            <div class="surface-card settings-card role-card-eval" id="unified-provider-card" style="margin-bottom: 0;">
-              <div class="settings-card-head">
-                <div class="settings-card-title">
-                  <strong id="cfg-provider-title">Gemini</strong>
-                  <span class="role-tag role-eval" id="cfg-provider-vendor">Google</span>
-                </div>
-                <span class="status-badge" id="badge-provider-config">未配置</span>
+            <div class="form-stack settings-clean-config-stack">
+              <div class="api-key-box">
+                <span class="api-key-tag">API Key</span>
+                <input type="password" id="cfg-api-key-input" placeholder="输入 API Key" autocomplete="off" />
               </div>
-              <div class="provider-chain-caption" id="cfg-provider-tagline">单一 API Key 自动驱动推理评估、卷宗去重快检与原生联网搜索全链路</div>
 
-              <div class="form-stack">
-                <div class="api-key-box">
-                  <span class="api-key-tag">API Key</span>
-                  <input type="password" id="cfg-api-key-input" placeholder="输入密钥" autocomplete="off" />
-                </div>
+              <label class="field">
+                <span id="cfg-reasoning-model-label">推理与评估主模型</span>
+                <select id="cfg-reasoning-model-select"></select>
+                <input type="text" id="cfg-reasoning-model-input" placeholder="输入主推理模型 ID" style="display:none; margin-top:4px;" autocomplete="off" />
+              </label>
 
-                <div class="two-col">
+              <label class="field">
+                <span id="cfg-fast-model-label">轻量清洗与检索</span>
+                <select id="cfg-fast-model-select"></select>
+                <input type="text" id="cfg-fast-model-input" placeholder="输入轻量模型 ID" style="display:none; margin-top:4px;" autocomplete="off" />
+              </label>
+
+              <details class="cfg-advanced-fold" id="cfg-baseurl-fold">
+                <summary>高级网关设置</summary>
+                <div class="cfg-advanced-fold-body">
                   <label class="field">
-                    <span id="cfg-reasoning-model-label">推理与评估主模型</span>
-                    <select id="cfg-reasoning-model-select"></select>
-                    <input type="text" id="cfg-reasoning-model-input" placeholder="输入主推理模型 ID" style="display:none; margin-top:4px;" autocomplete="off" />
-                  </label>
-                  <label class="field">
-                    <span id="cfg-fast-model-label">轻量清洗与检索模型</span>
-                    <select id="cfg-fast-model-select"></select>
-                    <input type="text" id="cfg-fast-model-input" placeholder="输入轻量模型 ID" style="display:none; margin-top:4px;" autocomplete="off" />
-                  </label>
-                </div>
-
-                <div class="two-col">
-                  <label class="field">
-                    <span>联网搜索链路</span>
-                    <select id="cfg-search-mode-select">
-                      <option value="native">原生联网搜索（推荐 · 同密钥直连）</option>
-                      <option value="bocha">博查 Bocha（独立搜索 Key）</option>
-                      <option value="tavily">Tavily（独立搜索 Key）</option>
-                      <option value="serper">Serper Google（独立搜索 Key）</option>
-                      <option value="disabled">关闭增量联网搜索</option>
-                    </select>
-                  </label>
-
-                  <label class="field" id="cfg-proxy-field-wrap">
-                    <span>网络代理（选填）</span>
-                    <input type="text" id="cfg-proxy-input" placeholder="留空跟随系统代理，如 http://127.0.0.1:7897" autocomplete="off" />
-                  </label>
-
-                  <label class="field" id="cfg-baseurl-direct-wrap" style="display:none;">
                     <span>API Base URL</span>
-                    <input type="text" id="cfg-baseurl-direct-input" placeholder="官方 API 地址" autocomplete="off" />
+                    <input type="text" id="cfg-baseurl-input" placeholder="官方默认网关" autocomplete="off" />
                   </label>
                 </div>
-
-                <div class="api-key-box" id="cfg-ext-search-key-box" style="display:none;">
-                  <span class="api-key-tag" id="cfg-ext-search-key-tag">搜索 Key</span>
-                  <input type="password" id="cfg-ext-search-key-input" placeholder="输入独立搜索服务 API Key" autocomplete="off" />
-                </div>
-
-                <details class="cfg-advanced-fold" id="cfg-overseas-baseurl-fold">
-                  <summary>高级网关设置（自定义 API Base URL，官方直连保持默认即可）</summary>
-                  <div class="cfg-advanced-fold-body">
-                    <label class="field">
-                      <span>API Base URL</span>
-                      <input type="text" id="cfg-baseurl-fold-input" placeholder="官方默认网关" autocomplete="off" />
-                    </label>
-                  </div>
-                </details>
-              </div>
+              </details>
             </div>
           </div>
         </div>
 
-        <div class="modal-sticky-footer" id="settings-config-footer" style="display:none; justify-content: space-between;">
-          <button type="button" class="pill-btn ghost sm" id="btn-settings-footer-back">‹ 返回列表</button>
-          <div style="display:flex; gap:8px;">
-            <button type="button" class="pill-btn ghost sm" data-close-modal="modal-settings">关闭</button>
-            <button type="submit" class="pill-btn primary sm" id="btn-save-settings">保存并启用</button>
-          </div>
+        <div class="modal-sticky-footer" id="settings-config-footer" style="display:none; justify-content: flex-end; gap: 8px;">
+          <button type="button" class="pill-btn ghost sm" data-close-modal="modal-settings">取消</button>
+          <button type="submit" class="pill-btn primary sm" id="btn-save-settings">保存并启用</button>
         </div>
       </form>
     </div>
@@ -948,6 +896,6 @@
   </div>
 
   <div class="toast" id="toast"></div>
-  <script src="static/app.js?v=20261216m1"></script>
+  <script src="static/app.js?v=20261216m3"></script>
 </body>
 </html>

@@ -1660,8 +1660,8 @@ object WorkbenchStore {
         reasoningModel: String,
         fastModel: String,
         baseUrl: String,
-        proxy: String,
-        enableSearch: Boolean,
+        proxy: String = "",
+        enableSearch: Boolean = true,
     ) {
         scope.launch {
             _state.update { it.copy(verifyingSettings = true, settingsVerifyError = null) }
