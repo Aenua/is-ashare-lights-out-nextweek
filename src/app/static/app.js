@@ -8403,7 +8403,6 @@ function setSettingsModalView(viewName) {
   const vConfig = document.getElementById("settings-view-config");
   const footer = document.getElementById("settings-config-footer");
   const navBackBtn = document.getElementById("btn-settings-nav-back");
-  const navBackTxt = document.getElementById("settings-nav-back-text");
   const headerIconEl = document.getElementById("settings-header-provider-icon");
   const titleEl = document.getElementById("settings-modal-title");
   const betaBtn = document.getElementById("btn-open-beta-token");
@@ -8428,14 +8427,12 @@ function setSettingsModalView(viewName) {
     renderProviderOptionCards();
   } else if (viewName === "more") {
     if (navBackBtn) navBackBtn.style.display = "inline-flex";
-    if (navBackTxt) navBackTxt.textContent = "返回";
     if (headerIconEl) headerIconEl.style.display = "none";
     if (titleEl) titleEl.textContent = "更多模型";
     renderProviderOptionCards();
   } else if (viewName === "config") {
     const spec = getProviderSpec(settingsUiState.editingProviderId);
     if (navBackBtn) navBackBtn.style.display = "inline-flex";
-    if (navBackTxt) navBackTxt.textContent = "返回";
     if (headerIconEl) {
       headerIconEl.innerHTML = getProviderBrandIconSvg(spec.id);
       headerIconEl.style.display = "inline-flex";

@@ -2133,19 +2133,9 @@ private fun CloudAndByokSettingsOverlay(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (tab == 0) {
-                        SleekPillButton(
-                            label = "‹ 返回",
-                            small = true,
-                            variant = PillVariant.Ghost,
-                            onClick = { tab = 1 },
-                        )
+                        IconSquareBtn(glyph = "‹", size = 30.dp, onClick = { tab = 1 })
                     } else if (byokView != "primary") {
-                        SleekPillButton(
-                            label = "‹ 返回",
-                            small = true,
-                            variant = PillVariant.Ghost,
-                            onClick = ::handleByokBack,
-                        )
+                        IconSquareBtn(glyph = "‹", size = 30.dp, onClick = ::handleByokBack)
                     }
                     if (tab == 1 && byokView == "config") {
                         XrProviderBrandIcon(providerId = editingSpec.id, size = 18.dp)
