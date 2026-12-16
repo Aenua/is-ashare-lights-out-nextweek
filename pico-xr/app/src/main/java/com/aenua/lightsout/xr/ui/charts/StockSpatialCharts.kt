@@ -48,8 +48,115 @@ private data class ActiveIntradayView(
     val res: String, // "1m" or "5m"
 )
 
-private fun fmtPrice2(v: Double?): String =
-    if (v == null || v.isNaN()) "--" else String.format(Locale.US, "%.2f", v)
+private fun fmtPrice2(v: Double?, decimals: Int = 2): String =
+    if (v == null || v.isNaN()) "--" else String.format(Locale.US, "%.${decimals}f", v)
+
+private fun chartPriceDecimals(symbol: String, maxPrice: Double, span: Double): Int {
+    val isFiveDigitHk = symbol.length == 5 && symbol.startsWith("0")
+    return when {
+        (isFiveDigitHk && maxPrice < 20.0) || span < 0.25 -> 3
+        maxPrice >= 1000.0 && span >= 10.0 -> 1
+        else -> 2
+    }
+}
+
+/**
+ * Aggregates chronological 1-minute intraday ticks into standard 5-minute bars (`09:35..11:30/12:00`,
+ * `13:05..15:00/16:00`) and merges them onto `panel.intradayPoints5m` so multi-stock timelines across
+ * A-share (`5m` + `1m`), HKEX (`00752`, `1m` only), and NEEQ (`874660`, `1m` only) share an exact,
+ * uniform 5-minute resolution with true 5-minute summed volumes.
+ */
+fun buildUniform5mIntradaySeries(panel: StockMarketPanel): List<IntradayPoint> {
+    val isHk = panel.market.equals("hk", ignoreCase = true) || (panel.symbol.length == 5 && panel.symbol.startsWith("0"))
+    val src1m = panel.intradayPoints1m.ifEmpty {
+        if (panel.intradayPoints5m.isEmpty()) panel.intradayPoints else emptyList()
+    }
+
+    val resampledFrom1m = ArrayList<IntradayPoint>(src1m.size / 4 + 8)
+    if (src1m.isNotEmpty()) {
+        var curBucketKey = ""
+        var curDate = ""
+        var curTime = ""
+        var curPrice = 0.0
+        var curAvg: Double? = null
+        var curVol = 0.0
+        var curAmt = 0.0
+        var hasAmt = false
+        var curPrevClose: Double? = null
+
+        fun flushBucket() {
+            if (curBucketKey.isNotEmpty()) {
+                resampledFrom1m.add(
+                    IntradayPoint(
+                        datetime = curBucketKey,
+                        date = curDate,
+                        time = curTime,
+                        price = curPrice,
+                        avgPrice = curAvg,
+                        volume = curVol,
+                        amount = if (hasAmt) curAmt else null,
+                        prevClose = curPrevClose,
+                    )
+                )
+            }
+        }
+
+        for (pt in src1m) {
+            val dt = pt.datetime
+            if (dt.length < 16) continue
+            val dStr = pt.date.ifBlank { dt.substring(0, 10) }
+            val hh = dt.substring(11, 13).toIntOrNull() ?: continue
+            val mm = dt.substring(14, 16).toIntOrNull() ?: continue
+            val totalMin = hh * 60 + mm
+            val bucketMin = when {
+                totalMin <= 570 -> 575 // 09:30 open auction folds into 09:35 bar (matches Sina/EM 5m)
+                !isHk && totalMin in 691..779 -> 690 // clamp stray A-share midday tick to 11:30
+                isHk && totalMin in 721..779 -> 720 // clamp stray HK midday tick to 12:00
+                totalMin == 780 -> 785 // 13:00 afternoon open folds into 13:05 bar (matches Sina/EM 5m)
+                !isHk && totalMin > 900 -> 900 // clamp A-share 15:01..15:05 fixed-price into 15:00
+                isHk && totalMin > 960 -> 960 // clamp HK 16:01..16:10 closing auction into 16:00
+                else -> ((totalMin + 4) / 5) * 5
+            }
+            val bTime = String.format(Locale.US, "%02d:%02d", bucketMin / 60, bucketMin % 60)
+            val bKey = "$dStr $bTime"
+            if (bKey != curBucketKey) {
+                flushBucket()
+                curBucketKey = bKey
+                curDate = dStr
+                curTime = bTime
+                curPrice = pt.price
+                curAvg = pt.avgPrice
+                curVol = pt.volume
+                curAmt = pt.amount ?: 0.0
+                hasAmt = pt.amount != null
+                curPrevClose = pt.prevClose
+            } else {
+                curPrice = pt.price
+                if (pt.avgPrice != null) curAvg = pt.avgPrice
+                curVol += pt.volume
+                if (pt.amount != null) {
+                    curAmt += pt.amount
+                    hasAmt = true
+                }
+                if (pt.prevClose != null) curPrevClose = pt.prevClose
+            }
+        }
+        flushBucket()
+    }
+
+    if (panel.intradayPoints5m.isEmpty()) return resampledFrom1m
+    if (resampledFrom1m.isEmpty()) return panel.intradayPoints5m
+
+    val merged = java.util.TreeMap<String, IntradayPoint>()
+    for (pt in panel.intradayPoints5m) {
+        if (pt.datetime.isNotBlank()) merged[pt.datetime] = pt
+    }
+    // Overlay resampled recent 5-day 5m bars so live intraday stays up-to-the-minute with genuine 5m summed volume
+    for (pt in resampledFrom1m) {
+        if (pt.datetime.isNotBlank()) merged[pt.datetime] = pt
+    }
+    return merged.values.toList()
+}
 
 private fun fmtSharesVol(handsVal: Double?): String {
     val shares = (handsVal ?: 0.0) * 100.0
@@ -126,6 +233,7 @@ fun InteractiveWebStockChartStage(
     showSlider: Boolean = true,
     externalKeyRange: Pair<String, String>? = null,
     externalMasterKeys: List<String>? = null,
+    externalMasterRes: String = "5m",
     onExternalPanByBars: ((Int) -> Unit)? = null,
 ) {
     val isIntraday = panel.period == "intraday"
@@ -264,16 +372,26 @@ fun InteractiveWebStockChartStage(
         if (!useMasterTimeline || isIntraday) IntArray(0)
         else IntArray(masterKeys.size) { i -> barIdxByDate[masterKeys[i]] ?: -1 }
     }
-    val intraPointByKey = remember(panel.intradayPoints5m, panel.intradayPoints1m, panel.intradayPoints) {
-        val m = HashMap<String, IntradayPoint>()
-        panel.intradayPoints.forEach { if (it.datetime.isNotBlank()) m[it.datetime] = it }
-        panel.intradayPoints5m.forEach { if (it.datetime.isNotBlank()) m[it.datetime] = it }
-        panel.intradayPoints1m.forEach { if (it.datetime.isNotBlank()) m[it.datetime] = it }
+    val uniformIntra5m = remember(panel.symbol, panel.market, panel.intradayPoints5m, panel.intradayPoints1m, panel.intradayPoints) {
+        buildUniform5mIntradaySeries(panel)
+    }
+    val intra5mByKey = remember(uniformIntra5m) {
+        val m = HashMap<String, IntradayPoint>(uniformIntra5m.size * 2 + 4)
+        uniformIntra5m.forEach { if (it.datetime.isNotBlank()) m[it.datetime] = it }
         m
     }
-    val masterIntraSlots = remember(useMasterTimeline, isIntraday, masterKeys, intraPointByKey) {
+    val intra1mByKey = remember(panel.intradayPoints1m, panel.intradayPoints) {
+        val src = panel.intradayPoints1m.ifEmpty { panel.intradayPoints }
+        val m = HashMap<String, IntradayPoint>(src.size * 2 + 4)
+        src.forEach { if (it.datetime.isNotBlank()) m[it.datetime] = it }
+        m
+    }
+    val masterIntraSlots = remember(useMasterTimeline, isIntraday, masterKeys, externalMasterRes, intra1mByKey, intra5mByKey) {
         if (!useMasterTimeline || !isIntraday) emptyArray<IntradayPoint?>()
-        else Array(masterKeys.size) { i -> intraPointByKey[masterKeys[i]] }
+        else {
+            val activeMap = if (externalMasterRes == "1m" && intra1mByKey.isNotEmpty()) intra1mByKey else intra5mByKey
+            Array(masterKeys.size) { i -> activeMap[masterKeys[i]] }
+        }
     }
     val lastValidMasterBarIdx = remember(masterBarSlots) {
         var found = -1
@@ -414,7 +532,8 @@ fun InteractiveWebStockChartStage(
                             ),
                             color = AppColors.textPrimary,
                         )
-                        OhlcvPair("现价", fmtPrice2(pt.price), pColor)
+                        val readoutDec = if (panel.symbol.length == 5 && panel.symbol.startsWith("0") && pt.price < 20.0) 3 else 2
+                        OhlcvPair("现价", fmtPrice2(pt.price, readoutDec), pColor)
                         Text(
                             text = String.format(Locale.US, "%+.2f%%", pct),
                             style = PicoTheme.typography.bodyTiny.copy(
@@ -424,7 +543,7 @@ fun InteractiveWebStockChartStage(
                             ),
                             color = pColor,
                         )
-                        OhlcvPair("均价", fmtPrice2(pt.avgPrice), AppColors.vwapAmber)
+                        OhlcvPair("均价", fmtPrice2(pt.avgPrice, readoutDec), AppColors.vwapAmber)
                         OhlcvPair("量", fmtSharesVol(pt.volume), AppColors.textPrimary)
                         OhlcvPair("额", fmtYuanAmount(pt.amount), AppColors.textPrimary)
                     }
@@ -447,7 +566,8 @@ fun InteractiveWebStockChartStage(
                             ),
                             color = AppColors.textPrimary,
                         )
-                        OhlcvPair("现价", fmtPrice2(pt.price), pColor)
+                        val readoutDec = if (panel.symbol.length == 5 && panel.symbol.startsWith("0") && pt.price < 20.0) 3 else 2
+                        OhlcvPair("现价", fmtPrice2(pt.price, readoutDec), pColor)
                         Text(
                             text = String.format(Locale.US, "%+.2f%%", pct),
                             style = PicoTheme.typography.bodyTiny.copy(
@@ -457,7 +577,7 @@ fun InteractiveWebStockChartStage(
                             ),
                             color = pColor,
                         )
-                        OhlcvPair("均价", fmtPrice2(pt.avgPrice), AppColors.vwapAmber)
+                        OhlcvPair("均价", fmtPrice2(pt.avgPrice, readoutDec), AppColors.vwapAmber)
                         OhlcvPair("量", fmtSharesVol(pt.volume), AppColors.textPrimary)
                         OhlcvPair("额", fmtYuanAmount(pt.amount), AppColors.textPrimary)
                     }
@@ -942,6 +1062,8 @@ fun InteractiveWebStockChartStage(
                     fun yPriceOf(p: Double): Float = priceTop + (((finalMaxP - p) / pSpan).toFloat() * priceH)
                     fun yVolOf(sh: Double): Float = volBot - ((sh / finalMaxV).toFloat() * volH)
 
+                    val priceDec = chartPriceDecimals(panel.symbol, finalMaxP, pSpan)
+                    val priceFmt = "%.${priceDec}f"
                     val yTicks = 4
                     for (t in 0..yTicks) {
                         val p = finalMinP + (pSpan * t) / yTicks
@@ -954,7 +1076,7 @@ fun InteractiveWebStockChartStage(
                             else -> android.graphics.Color.parseColor("#2EB86B")
                         }
                         axisPaint.textAlign = Paint.Align.RIGHT
-                        native.drawText(String.format(Locale.US, "%.2f", p), padL - 6f * density, y + 3.5f * density, axisPaint)
+                        native.drawText(String.format(Locale.US, priceFmt, p), padL - 6f * density, y + 3.5f * density, axisPaint)
                         axisPaint.textAlign = Paint.Align.LEFT
                         native.drawText(String.format(Locale.US, "%+.2f%%", pct), w - padR + 5f * density, y + 3.5f * density, axisPaint)
                     }
@@ -991,13 +1113,32 @@ fun InteractiveWebStockChartStage(
                         )
                     }
 
-                    // Segmented price curve + area fill + VWAP (breaks cleanly across blank/untraded gaps!)
+                    // Day-aware continuous price curve + area fill + daily VWAP:
+                    // - Smoothly bridges cross-market trading-hour differences (e.g. A-share 11:30-12:00 lunch &
+                    //   15:00-16:00 post-close when aligned with HKEX 00752) via horizontal last-price hold on
+                    //   completed sessions, preventing shattered vertical comb blocks or broken daily VWAP lines!
+                    // - Leaves genuinely untraded entire dates (e.g. HK 5-day window vs A-share 22-day window,
+                    //   or market holidays) completely blank, and stops live today right at this stock's latest bar.
                     clipRect(left = padL, top = priceTop, right = padL + plotW, bottom = priceBot) {
+                        val dayFirstValid = IntArray(daySpans.size) { -1 }
+                        val dayLastValid = IntArray(daySpans.size) { -1 }
+                        var lastActiveDayIdx = -1
+                        daySpans.forEachIndexed { dIdx, sp ->
+                            for (si in sp.start..sp.end) {
+                                if (masterIntraSlots[si] != null) {
+                                    if (dayFirstValid[dIdx] < 0) dayFirstValid[dIdx] = si
+                                    dayLastValid[dIdx] = si
+                                }
+                            }
+                            if (dayFirstValid[dIdx] >= 0) {
+                                lastActiveDayIdx = dIdx
+                            }
+                        }
+
                         val pricePath = Path()
                         val vwapPath = Path()
                         var segStartSlot = -1
                         var segLastSlot = -1
-                        var prevVwapDate: String? = null
                         var hasVwap = false
                         var areaPath = Path()
 
@@ -1019,52 +1160,53 @@ fun InteractiveWebStockChartStage(
                             segLastSlot = -1
                         }
 
-                        var gapRun = 0
-                        var prevSegDate: String? = null
-                        for (slotIdx in 0 until visCount) {
-                            val pt = masterIntraSlots[slotIdx]
-                            val slotDate = masterKeys[slotIdx].take(10)
-                            if (pt == null) {
-                                gapRun++
-                                // Tolerate a single isolated missing tick on the same trading date,
-                                // while cleanly breaking across multi-slot closures (e.g. A-share 11:30-12:00 / 15:00-16:00 vs HK)
-                                if (gapRun >= 2 || (prevSegDate != null && slotDate != prevSegDate)) {
-                                    flushArea()
-                                    prevVwapDate = null
-                                }
+                        for (dIdx in daySpans.indices) {
+                            val firstSlot = dayFirstValid[dIdx]
+                            val lastSlot = dayLastValid[dIdx]
+                            if (firstSlot < 0 || lastSlot < 0) {
+                                // Stock has zero intraday data on this entire date (e.g. pre-window date or holiday)
+                                flushArea()
                                 continue
                             }
-                            gapRun = 0
-                            if (prevSegDate != null && pt.date != prevSegDate) {
-                                // Start fresh VWAP on new day while keeping price line continuous across trading days
-                                prevVwapDate = null
-                            }
-                            prevSegDate = pt.date
-                            val x = xSlotCenter(slotIdx)
-                            val y = yPriceOf(pt.price)
-                            if (segStartSlot < 0) {
-                                segStartSlot = slotIdx
-                                areaPath.moveTo(x, priceBot)
-                                areaPath.lineTo(x, y)
-                                pricePath.moveTo(x, y)
-                            } else {
-                                areaPath.lineTo(x, y)
-                                pricePath.lineTo(x, y)
-                            }
-                            segLastSlot = slotIdx
+                            val sp = daySpans[dIdx]
+                            // On completed past trading days (dIdx < lastActiveDayIdx), hold closing plateau cleanly
+                            // across 15:05..16:00 up to sp.end so day transitions step right at the day divider;
+                            // on the latest active day, stop cleanly at this stock's actual latest traded slot.
+                            val drawEndSlot = if (dIdx < lastActiveDayIdx) sp.end else lastSlot
+                            var holdPrice = masterIntraSlots[firstSlot]!!.price
+                            var holdAvg = masterIntraSlots[firstSlot]!!.avgPrice
+                            var vwapStartedToday = false
 
-                            val avg = pt.avgPrice
-                            if (avg == null) {
-                                prevVwapDate = null
-                            } else {
-                                val ay = yPriceOf(avg)
-                                if (pt.date != prevVwapDate) {
-                                    vwapPath.moveTo(x, ay)
-                                    prevVwapDate = pt.date
-                                } else {
-                                    vwapPath.lineTo(x, ay)
+                            for (slotIdx in firstSlot..drawEndSlot) {
+                                val pt = masterIntraSlots[slotIdx]
+                                if (pt != null) {
+                                    holdPrice = pt.price
+                                    holdAvg = pt.avgPrice
                                 }
-                                hasVwap = true
+                                val x = xSlotCenter(slotIdx)
+                                val y = yPriceOf(holdPrice)
+                                if (segStartSlot < 0) {
+                                    segStartSlot = slotIdx
+                                    areaPath.moveTo(x, priceBot)
+                                    areaPath.lineTo(x, y)
+                                    pricePath.moveTo(x, y)
+                                } else {
+                                    areaPath.lineTo(x, y)
+                                    pricePath.lineTo(x, y)
+                                }
+                                segLastSlot = slotIdx
+
+                                // Daily VWAP bridges midday lunch up to lastSlot of this trading day, resetting each new day
+                                if (slotIdx <= lastSlot && holdAvg != null) {
+                                    val ay = yPriceOf(holdAvg)
+                                    if (!vwapStartedToday) {
+                                        vwapPath.moveTo(x, ay)
+                                        vwapStartedToday = true
+                                    } else {
+                                        vwapPath.lineTo(x, ay)
+                                    }
+                                    hasVwap = true
+                                }
                             }
                         }
                         flushArea()
@@ -1091,7 +1233,7 @@ fun InteractiveWebStockChartStage(
                             val yRect = RectF(2f, hy - 9f * density, padL - 3f * density, hy + 9f * density)
                             native.drawRoundRect(yRect, 4f * density, 4f * density, badgeBgPaint)
                             badgeTextPaint.textAlign = Paint.Align.RIGHT
-                            native.drawText(String.format(Locale.US, "%.2f", hoverPrice), padL - 6f * density, hy + 3.5f * density, badgeTextPaint)
+                            native.drawText(String.format(Locale.US, priceFmt, hoverPrice), padL - 6f * density, hy + 3.5f * density, badgeTextPaint)
                         }
                         val k = masterKeys[hSlot]
                         val xLbl = if (daySpans.size > 1) k.takeLast(11) else k.substringAfter(' ', k)
@@ -1169,6 +1311,8 @@ fun InteractiveWebStockChartStage(
                 fun yVolOf(sh: Double): Float = volBot - ((sh / finalMaxV).toFloat() * volH)
 
                 // Horizontal price grid + Left Price Labels + Right % Labels
+                val singlePriceDec = chartPriceDecimals(panel.symbol, finalMaxP, pSpan)
+                val singlePriceFmt = "%.${singlePriceDec}f"
                 val yTicks = 4
                 for (t in 0..yTicks) {
                     val p = finalMinP + (pSpan * t) / yTicks
@@ -1187,7 +1331,7 @@ fun InteractiveWebStockChartStage(
                     }
                     axisPaint.color = tickCol
                     axisPaint.textAlign = Paint.Align.RIGHT
-                    native.drawText(String.format(Locale.US, "%.2f", p), padL - 6f * density, y + 3.5f * density, axisPaint)
+                    native.drawText(String.format(Locale.US, singlePriceFmt, p), padL - 6f * density, y + 3.5f * density, axisPaint)
 
                     axisPaint.textAlign = Paint.Align.LEFT
                     native.drawText(String.format(Locale.US, "%+.2f%%", pct), w - padR + 5f * density, y + 3.5f * density, axisPaint)
@@ -1345,7 +1489,7 @@ fun InteractiveWebStockChartStage(
                     val yRect = RectF(2f, hy - 9f * density, padL - 3f * density, hy + 9f * density)
                     native.drawRoundRect(yRect, 4f * density, 4f * density, badgeBgPaint)
                     badgeTextPaint.textAlign = Paint.Align.RIGHT
-                    native.drawText(String.format(Locale.US, "%.2f", hoverPrice), padL - 6f * density, hy + 3.5f * density, badgeTextPaint)
+                    native.drawText(String.format(Locale.US, singlePriceFmt, hoverPrice), padL - 6f * density, hy + 3.5f * density, badgeTextPaint)
 
                     val xLbl = if (daySpans.size > 1) "${b.date.takeLast(5)} ${b.time}" else b.time.ifBlank { b.date }
                     val tw = badgeTextPaint.measureText(xLbl) + 12f * density
@@ -1445,6 +1589,7 @@ fun InteractiveWebStockChartStage(
                 fun yVolOf(sh: Double): Float = volBot - ((sh / finalMaxV).toFloat() * volH)
 
                 // Horizontal Price Grid + Left Price Labels
+                val masterKlineFmt = "%.${chartPriceDecimals(panel.symbol, finalMaxP, pSpan)}f"
                 axisPaint.color = android.graphics.Color.parseColor("#8E8E93")
                 axisPaint.textAlign = Paint.Align.RIGHT
                 var pTick = finalMinP
@@ -1452,7 +1597,7 @@ fun InteractiveWebStockChartStage(
                     val y = yPriceOf(pTick)
                     if (y in (priceTop - 2f)..(priceBot + 2f)) {
                         drawLine(AppColors.gridLine, Offset(padL, y), Offset(w - padR, y), 1f)
-                        val lbl = if (pTick >= 100.0) String.format(Locale.US, "%.1f", pTick) else String.format(Locale.US, "%.2f", pTick)
+                        val lbl = if (pTick >= 100.0 && masterKlineFmt == "%.2f") String.format(Locale.US, "%.1f", pTick) else String.format(Locale.US, masterKlineFmt, pTick)
                         native.drawText(lbl, padL - 6f * density, y + 3.5f * density, axisPaint)
                     }
                     pTick += pStep
@@ -1537,7 +1682,7 @@ fun InteractiveWebStockChartStage(
                         val yRect = RectF(2f, hy - 9f * density, padL - 3f * density, hy + 9f * density)
                         native.drawRoundRect(yRect, 4f * density, 4f * density, badgeBgPaint)
                         badgeTextPaint.textAlign = Paint.Align.RIGHT
-                        native.drawText(String.format(Locale.US, "%.2f", hoverPrice), padL - 6f * density, hy + 3.5f * density, badgeTextPaint)
+                        native.drawText(String.format(Locale.US, masterKlineFmt, hoverPrice), padL - 6f * density, hy + 3.5f * density, badgeTextPaint)
                     }
                     val dStr = masterKeys[hSlot]
                     val tw = badgeTextPaint.measureText(dStr) + 12f * density
@@ -1600,6 +1745,7 @@ fun InteractiveWebStockChartStage(
             fun yVolOf(sh: Double): Float = volBot - ((sh / finalMaxV).toFloat() * volH)
 
             // Horizontal Price Grid + Left Price Labels
+            val singleKlineFmt = "%.${chartPriceDecimals(panel.symbol, finalMaxP, pSpan)}f"
             axisPaint.color = android.graphics.Color.parseColor("#8E8E93")
             axisPaint.textAlign = Paint.Align.RIGHT
             var pTick = finalMinP
@@ -1607,7 +1753,7 @@ fun InteractiveWebStockChartStage(
                 val y = yPriceOf(pTick)
                 if (y in (priceTop - 2f)..(priceBot + 2f)) {
                     drawLine(AppColors.gridLine, Offset(padL, y), Offset(w - padR, y), 1f)
-                    val lbl = if (pTick >= 100.0) String.format(Locale.US, "%.1f", pTick) else String.format(Locale.US, "%.2f", pTick)
+                    val lbl = if (pTick >= 100.0 && singleKlineFmt == "%.2f") String.format(Locale.US, "%.1f", pTick) else String.format(Locale.US, singleKlineFmt, pTick)
                     native.drawText(lbl, padL - 6f * density, y + 3.5f * density, axisPaint)
                 }
                 pTick += pStep
@@ -1707,7 +1853,7 @@ fun InteractiveWebStockChartStage(
                     val yRect = RectF(2f, hy - 9f * density, padL - 3f * density, hy + 9f * density)
                     native.drawRoundRect(yRect, 4f * density, 4f * density, badgeBgPaint)
                     badgeTextPaint.textAlign = Paint.Align.RIGHT
-                    native.drawText(String.format(Locale.US, "%.2f", hoverPrice), padL - 6f * density, hy + 3.5f * density, badgeTextPaint)
+                    native.drawText(String.format(Locale.US, singleKlineFmt, hoverPrice), padL - 6f * density, hy + 3.5f * density, badgeTextPaint)
                 }
 
                 val dStr = bars[hIdx].date

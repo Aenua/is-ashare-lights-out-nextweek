@@ -1,22 +1,19 @@
 package com.aenua.lightsout.xr.ui.windows
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -26,6 +23,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -35,7 +33,10 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -56,7 +57,11 @@ import com.pico.spatial.ui.design.Text
 import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.min
 import kotlin.math.roundToInt
+
+private class RowGlideTracker(var prevExpectedTop: Float = Float.NaN)
 
 private fun fmtNum(v: Double?, signed: Boolean = false, suffix: String = ""): String {
     if (v == null) return "--"
@@ -81,8 +86,136 @@ private fun fmtWatchlistPrice(v: Double?): String {
 fun LeftWatchlistScreen() {
     val state by WorkbenchStore.state.collectAsState()
     val focusManager = LocalFocusManager.current
+    val densityVal = LocalDensity.current.density
     var searchQuery by remember { mutableStateOf("") }
     val existingSymbols = remember(state.watchlist) { state.watchlist.map { it.symbol }.toSet() }
+
+    // Shared long-press drag-to-reorder & drag-to-delete state hoisted to full window shell
+    // so the floating dragged card NEVER clips at list edges and NEVER flashes during slot swaps!
+    var rootTopInWindow by remember { mutableFloatStateOf(0f) }
+    var listTopInWindow by remember { mutableFloatStateOf(0f) }
+    var deleteZoneTopInWindow by remember { mutableFloatStateOf(0f) }
+    var viewportHeightPx by remember { mutableFloatStateOf(0f) }
+    var draggingSymbol by remember { mutableStateOf<String?>(null) }
+    var dragOrder by remember { mutableStateOf<List<WatchlistItem>>(emptyList()) }
+    var dragViewportY by remember { mutableFloatStateOf(0f) }
+    var dragGrabOffsetInCard by remember { mutableFloatStateOf(0f) }
+    val itemTops = remember { mutableStateMapOf<String, Float>() }
+    val itemHeights = remember { mutableStateMapOf<String, Float>() }
+    val currentWatchlist by rememberUpdatedState(state.watchlist)
+    val scrollState = rememberScrollState(initial = WorkbenchStore.savedWatchlistScrollPx)
+    SideEffect {
+        WorkbenchStore.savedWatchlistScrollPx = scrollState.value
+    }
+
+    val padTopPx = 4f * densityVal
+    val gapPx = 10f * densityVal
+    val defaultCardHPx = 66f * densityVal
+
+    val draggedItem = remember(draggingSymbol, dragOrder, state.watchlist) {
+        val sym = draggingSymbol ?: return@remember null
+        dragOrder.firstOrNull { it.symbol == sym } ?: state.watchlist.firstOrNull { it.symbol == sym }
+    }
+    val draggedCardHeightPx = remember(draggingSymbol, itemHeights.size, densityVal) {
+        val sym = draggingSymbol
+        if (sym != null) (itemHeights[sym] ?: defaultCardHPx).coerceAtLeast(24f) else defaultCardHPx
+    }
+    val deleteTriggerViewportY = if (deleteZoneTopInWindow > listTopInWindow + 40f) {
+        (deleteZoneTopInWindow - listTopInWindow) - 6f * densityVal
+    } else {
+        viewportHeightPx + 16f * densityVal
+    }
+    val ghostTopInViewport = dragViewportY - dragGrabOffsetInCard
+    val ghostBottomInViewport = ghostTopInViewport + draggedCardHeightPx
+    val isOverDeleteZone = draggingSymbol != null && viewportHeightPx > 60f && (
+        dragViewportY >= deleteTriggerViewportY ||
+            ghostBottomInViewport >= deleteTriggerViewportY + 26f * densityVal
+        )
+    val latestOverDeleteZone by rememberUpdatedState(isOverDeleteZone)
+
+    fun slotTopAtIndex(list: List<WatchlistItem>, targetIdx: Int): Float {
+        var y = padTopPx
+        for (i in 0 until targetIdx.coerceIn(0, list.size)) {
+            val h = (itemHeights[list[i].symbol] ?: defaultCardHPx).coerceAtLeast(24f)
+            y += h + gapPx
+        }
+        return y
+    }
+
+    fun performDragReorder(activeSym: String, contentPointerY: Float) {
+        if (latestOverDeleteZone) return
+        val list = dragOrder.toMutableList()
+        var idx = list.indexOfFirst { it.symbol == activeSym }
+        if (idx < 0) return
+        val draggedH = (itemHeights[activeSym] ?: defaultCardHPx).coerceAtLeast(24f)
+        val virtualCenterY = (contentPointerY - dragGrabOffsetInCard) + draggedH * 0.5f
+        val hystPx = 6f * densityVal
+
+        while (idx > 0) {
+            val prevSym = list[idx - 1].symbol
+            val prevTop = slotTopAtIndex(list, idx - 1)
+            val prevH = (itemHeights[prevSym] ?: draggedH).coerceAtLeast(24f)
+            if (virtualCenterY < prevTop + prevH * 0.5f - hystPx) {
+                val tmp = list[idx - 1]
+                list[idx - 1] = list[idx]
+                list[idx] = tmp
+                idx--
+            } else {
+                break
+            }
+        }
+        while (idx < list.lastIndex) {
+            val nextSym = list[idx + 1].symbol
+            val nextTop = slotTopAtIndex(list, idx + 1)
+            val nextH = (itemHeights[nextSym] ?: draggedH).coerceAtLeast(24f)
+            if (virtualCenterY > nextTop + nextH * 0.5f + hystPx) {
+                val tmp = list[idx + 1]
+                list[idx + 1] = list[idx]
+                list[idx] = tmp
+                idx++
+            } else {
+                break
+            }
+        }
+        if (list != dragOrder) {
+            dragOrder = list
+        }
+    }
+
+    // Smooth, controlled slow auto-scroll when holding dragged stock near top or bottom edge of the rail
+    // (automatically pauses whenever hovering over the bottom red delete zone!)
+    LaunchedEffect(draggingSymbol) {
+        val activeSym = draggingSymbol ?: return@LaunchedEffect
+        var lastFrameNs = 0L
+        while (draggingSymbol == activeSym) {
+            val frameNs = withFrameNanos { it }
+            if (lastFrameNs != 0L && viewportHeightPx > 80f && !latestOverDeleteZone) {
+                val dt = ((frameNs - lastFrameNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                val edgeZonePx = min(72f * densityVal, viewportHeightPx * 0.20f)
+                var scrollDeltaPx = 0f
+                if (dragViewportY < edgeZonePx && scrollState.value > 0) {
+                    val ratio = ((edgeZonePx - dragViewportY) / edgeZonePx).coerceIn(0f, 1.2f)
+                    val speedDpPerSec = 60f + 135f * ratio * ratio
+                    scrollDeltaPx = -speedDpPerSec * densityVal * dt
+                } else if (
+                    dragViewportY > (viewportHeightPx - edgeZonePx) &&
+                    dragViewportY <= viewportHeightPx + 10f * densityVal &&
+                    scrollState.value < scrollState.maxValue
+                ) {
+                    val ratio = ((dragViewportY - (viewportHeightPx - edgeZonePx)) / edgeZonePx).coerceIn(0f, 1.2f)
+                    val speedDpPerSec = 60f + 135f * ratio * ratio
+                    scrollDeltaPx = speedDpPerSec * densityVal * dt
+                }
+                if (abs(scrollDeltaPx) > 0.05f) {
+                    val consumed = scrollState.scrollBy(scrollDeltaPx)
+                    if (abs(consumed) > 0.01f) {
+                        performDragReorder(activeSym, dragViewportY + scrollState.value)
+                    }
+                }
+            }
+            lastFrameNs = frameNs
+        }
+    }
 
     LaunchedEffect(searchQuery) {
         val trimmed = searchQuery.trim()
@@ -95,38 +228,94 @@ fun LeftWatchlistScreen() {
     }
 
     AppleDarkWindowShell(backgroundColor = AppColors.bgRail) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 15.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .onGloballyPositioned { rootTopInWindow = it.positionInWindow().y },
         ) {
-            // Clean header: title only (no multi-screen stock count badge)
-            Row(
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .fillMaxSize()
+                    .padding(vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(
-                    text = "自选",
-                    style = PicoTheme.typography.titleLarge.copy(
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    color = AppColors.textPrimary,
-                )
-            }
+                // Header: "自选" on the left + gaze-friendly 44dp "+" button on the top-right to spawn centered boards (up to 5)
+                val canAddScreen = state.canAddMarketScreen()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 19.dp, end = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "自选",
+                        style = PicoTheme.typography.titleLarge.copy(
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = AppColors.textPrimary,
+                    )
 
-            // Native PICO system IME search field with pure white search icon & pure white cursor
-            var searchFocused by remember { mutableStateOf(false) }
-            val searchShape = RoundedCornerShape(12.dp)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .graphicsLayer { alpha = if (canAddScreen) 1f else 0.36f }
+                            .clip(CircleShape)
+                            .subtleSpatialHover(enabled = canAddScreen, scaleOnHover = 1.07f)
+                            .clickable {
+                                if (canAddScreen) {
+                                    WorkbenchStore.addMarketBoard()
+                                } else {
+                                    WorkbenchStore.showBanner("最多同时开启 5 个行情看板")
+                                }
+                            }
+                            .semantics {
+                                contentDescription = if (canAddScreen) "新增居中行情看板" else "已达 5 个行情看板上限"
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(35.dp)
+                                .clip(CircleShape)
+                                .background(AppColors.bgStockCard)
+                                .border(1.dp, AppColors.borderSubtle, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Canvas(modifier = Modifier.size(14.dp)) {
+                                val sw = 1.9.dp.toPx()
+                                val pad = size.minDimension * 0.12f
+                                val mid = size.minDimension * 0.5f
+                                drawLine(
+                                    color = AppColors.textPrimary,
+                                    start = Offset(pad, mid),
+                                    end = Offset(size.width - pad, mid),
+                                    strokeWidth = sw,
+                                    cap = StrokeCap.Round,
+                                )
+                                drawLine(
+                                    color = AppColors.textPrimary,
+                                    start = Offset(mid, pad),
+                                    end = Offset(mid, size.height - pad),
+                                    strokeWidth = sw,
+                                    cap = StrokeCap.Round,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Native PICO system IME search field with pure white search icon & pure white cursor
+                var searchFocused by remember { mutableStateOf(false) }
+                val searchShape = RoundedCornerShape(12.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 15.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                 Row(
                     modifier = Modifier
                         .weight(1f)
@@ -237,7 +426,11 @@ fun LeftWatchlistScreen() {
                     existingSymbols = existingSymbols,
                     onPick = { cand ->
                         if (cand.symbol in existingSymbols) {
-                            WorkbenchStore.selectFocusStock(cand.symbol)
+                            if (state.colorSlotForSymbol(cand.symbol) == null) {
+                                WorkbenchStore.toggleMultiSelectStock(cand.symbol)
+                            } else {
+                                WorkbenchStore.selectFocusStock(cand.symbol)
+                            }
                         } else {
                             WorkbenchStore.addStockToWatchlist(cand.symbol, cand.name)
                         }
@@ -247,90 +440,66 @@ fun LeftWatchlistScreen() {
                     },
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
+                        .fillMaxWidth()
+                        .padding(horizontal = 15.dp),
                 )
             } else {
-                // .watchlist-items (borderless #353538 / #46464B cards with oscillation-free long-press vertical drag-to-reorder)
-                var draggingSymbol by remember { mutableStateOf<String?>(null) }
-                var dragOrder by remember { mutableStateOf<List<WatchlistItem>>(emptyList()) }
-                var dragPointerY by remember { mutableFloatStateOf(0f) }
-                var dragGrabOffsetInCard by remember { mutableFloatStateOf(0f) }
-                val itemTops = remember { mutableStateMapOf<String, Float>() }
-                val itemHeights = remember { mutableStateMapOf<String, Float>() }
-                val currentWatchlist by rememberUpdatedState(state.watchlist)
-                val scrollState = rememberScrollState()
-
                 val displayItems = if (draggingSymbol != null && dragOrder.isNotEmpty()) dragOrder else state.watchlist
+                val expectedTops = remember(displayItems, densityVal, itemHeights.size) {
+                    val map = HashMap<String, Float>(displayItems.size * 2)
+                    var y = padTopPx
+                    for (wl in displayItems) {
+                        map[wl.symbol] = y
+                        val h = (itemHeights[wl.symbol] ?: defaultCardHPx).coerceAtLeast(24f)
+                        y += h + gapPx
+                    }
+                    map
+                }
 
-                Column(
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .verticalScroll(scrollState)
+                        .clipToBounds()
+                        .onGloballyPositioned { coords ->
+                            viewportHeightPx = coords.size.height.toFloat()
+                            listTopInWindow = coords.positionInWindow().y
+                        }
                         .pointerInput(Unit) {
                             detectDragGesturesAfterLongPress(
-                                onDragStart = { startOffset ->
+                                onDragStart = { startViewportOffset ->
                                     val listSnap = currentWatchlist
+                                    val startContentY = startViewportOffset.y + scrollState.value
                                     val hit = listSnap.firstOrNull { wl ->
                                         val top = itemTops[wl.symbol] ?: return@firstOrNull false
                                         val h = (itemHeights[wl.symbol] ?: 0f).coerceAtLeast(1f)
-                                        startOffset.y in (top - 4f)..(top + h + 4f)
+                                        startContentY in (top - 4f)..(top + h + 4f)
                                     }
                                     if (hit != null) {
-                                        val hitTop = itemTops[hit.symbol] ?: startOffset.y
+                                        val hitTop = itemTops[hit.symbol] ?: startContentY
                                         dragOrder = listSnap
                                         draggingSymbol = hit.symbol
-                                        dragPointerY = startOffset.y
-                                        dragGrabOffsetInCard = (startOffset.y - hitTop).coerceAtLeast(0f)
+                                        dragViewportY = startViewportOffset.y
+                                        dragGrabOffsetInCard = (startContentY - hitTop).coerceAtLeast(0f)
                                     }
                                 },
                                 onDrag = { change, dragAmount ->
                                     val activeSym = draggingSymbol ?: return@detectDragGesturesAfterLongPress
                                     change.consume()
-                                    dragPointerY += dragAmount.y
-                                    val list = dragOrder.toMutableList()
-                                    var idx = list.indexOfFirst { it.symbol == activeSym }
-                                    if (idx < 0) return@detectDragGesturesAfterLongPress
-                                    val draggedH = (itemHeights[activeSym] ?: 68f).coerceAtLeast(24f)
-                                    val virtualCenterY = (dragPointerY - dragGrabOffsetInCard) + draggedH * 0.5f
-
-                                    // Swap upward if dragged card center crosses above previous card's center
-                                    while (idx > 0) {
-                                        val prevSym = list[idx - 1].symbol
-                                        val prevTop = itemTops[prevSym] ?: break
-                                        val prevH = (itemHeights[prevSym] ?: draggedH).coerceAtLeast(24f)
-                                        if (virtualCenterY < prevTop + prevH * 0.5f) {
-                                            val tmp = list[idx - 1]
-                                            list[idx - 1] = list[idx]
-                                            list[idx] = tmp
-                                            idx--
-                                        } else {
-                                            break
-                                        }
-                                    }
-                                    // Swap downward if dragged card center crosses below next card's center
-                                    while (idx < list.lastIndex) {
-                                        val nextSym = list[idx + 1].symbol
-                                        val nextTop = itemTops[nextSym] ?: break
-                                        val nextH = (itemHeights[nextSym] ?: draggedH).coerceAtLeast(24f)
-                                        if (virtualCenterY > nextTop + nextH * 0.5f) {
-                                            val tmp = list[idx + 1]
-                                            list[idx + 1] = list[idx]
-                                            list[idx] = tmp
-                                            idx++
-                                        } else {
-                                            break
-                                        }
-                                    }
-                                    if (list != dragOrder) {
-                                        dragOrder = list
-                                    }
+                                    // Allow dragging smoothly all the way down into the bottom Remove-Watchlist zone!
+                                    dragViewportY = (dragViewportY + dragAmount.y)
+                                        .coerceIn(-48f * densityVal, viewportHeightPx + 130f * densityVal)
+                                    performDragReorder(activeSym, dragViewportY + scrollState.value)
                                 },
                                 onDragEnd = {
+                                    val activeSym = draggingSymbol
+                                    val shouldDelete = latestOverDeleteZone && activeSym != null
                                     val finalSymbols = dragOrder.map { it.symbol }
                                     draggingSymbol = null
                                     dragOrder = emptyList()
-                                    if (finalSymbols.isNotEmpty()) {
+                                    if (shouldDelete) {
+                                        WorkbenchStore.removeStockFromWatchlist(activeSym!!)
+                                    } else if (finalSymbols.isNotEmpty()) {
                                         WorkbenchStore.reorderWatchlist(finalSymbols)
                                     }
                                 },
@@ -340,107 +509,227 @@ fun LeftWatchlistScreen() {
                                 },
                             )
                         },
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    displayItems.forEach { item ->
-                        key(item.symbol) {
-                            val isDraggingThis = draggingSymbol == item.symbol
-                            val slotTop = itemTops[item.symbol] ?: 0f
-                            val floatTranslationY = if (isDraggingThis) {
-                                (dragPointerY - dragGrabOffsetInCard) - slotTop
-                            } else {
-                                0f
-                            }
-                            WatchlistRowCard(
-                                item = item,
-                                isFocused = item.symbol == state.focusSymbol && state.selectedSymbols.isNotEmpty(),
-                                isMultiChecked = item.symbol in state.selectedSymbols,
-                                isDragging = isDraggingThis,
-                                onFocusClick = {
-                                    if (draggingSymbol == null) {
-                                        WorkbenchStore.selectFocusStock(item.symbol)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(scrollState)
+                            .padding(horizontal = 15.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        displayItems.forEach { item ->
+                            key(item.symbol) {
+                                val isDraggingThis = draggingSymbol == item.symbol
+                                val glideTracker = remember { RowGlideTracker() }
+                                var slideOffsetPx by remember { mutableFloatStateOf(0f) }
+                                val curExpectedTop = expectedTops[item.symbol] ?: padTopPx
+                                if (!glideTracker.prevExpectedTop.isNaN()) {
+                                    val jump = glideTracker.prevExpectedTop - curExpectedTop
+                                    if (abs(jump) > 0.5f) {
+                                        if (draggingSymbol != null && !isDraggingThis) {
+                                            slideOffsetPx += jump
+                                        } else {
+                                            slideOffsetPx = 0f
+                                        }
                                     }
-                                },
-                                onToggleMulti = {
-                                    if (draggingSymbol == null) {
-                                        WorkbenchStore.toggleMultiSelectStock(item.symbol)
+                                }
+                                glideTracker.prevExpectedTop = curExpectedTop
+
+                                LaunchedEffect(curExpectedTop, draggingSymbol, isDraggingThis) {
+                                    if (draggingSymbol == null || isDraggingThis) {
+                                        slideOffsetPx = 0f
+                                    } else if (abs(slideOffsetPx) > 0.4f) {
+                                        var lastNs = 0L
+                                        while (abs(slideOffsetPx) > 0.4f) {
+                                            val ns = withFrameNanos { it }
+                                            if (lastNs != 0L) {
+                                                val dt = ((ns - lastNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                                                slideOffsetPx *= exp(-18f * dt)
+                                            }
+                                            lastNs = ns
+                                        }
+                                        slideOffsetPx = 0f
                                     }
-                                },
-                                modifier = Modifier
-                                    .zIndex(if (isDraggingThis) 10f else 0f)
-                                    .onGloballyPositioned { coords ->
-                                        itemTops[item.symbol] = coords.positionInParent().y
-                                        itemHeights[item.symbol] = coords.size.height.toFloat()
-                                    }
-                                    .graphicsLayer {
-                                        translationY = floatTranslationY
-                                        scaleX = if (isDraggingThis) 1.025f else 1f
-                                        scaleY = if (isDraggingThis) 1.025f else 1f
+                                }
+
+                                val itemColorSlot = state.colorSlotForSymbol(item.symbol)
+                                WatchlistRowCard(
+                                    item = item,
+                                    selectedDotColor = itemColorSlot?.let { marketScreenAccentColor(it) },
+                                    isDragging = false,
+                                    onToggleSelect = {
+                                        if (draggingSymbol == null) {
+                                            WorkbenchStore.toggleMultiSelectStock(item.symbol)
+                                        }
                                     },
-                            )
+                                    modifier = Modifier
+                                        .onGloballyPositioned { coords ->
+                                            itemTops[item.symbol] = coords.positionInParent().y
+                                            itemHeights[item.symbol] = coords.size.height.toFloat()
+                                        }
+                                        .graphicsLayer {
+                                            // Placeholder slot stays open invisibly while true floating card renders in full-window overlay!
+                                            alpha = if (isDraggingThis) 0f else 1f
+                                            translationY = if (isDraggingThis) 0f else slideOffsetPx
+                                        },
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // .rail-footer -> .portfolio-mini
+            // .rail-footer: Portfolio summary normally -> Morphs into Red Remove-from-Watchlist Drop Zone during long-press!
             val sum = state.portfolioSummary
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 15.dp)
+                    .onGloballyPositioned { coords ->
+                        deleteZoneTopInWindow = coords.positionInWindow().y
+                    },
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 EditorialHairline()
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(AppColors.subtleFill)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
+                if (draggingSymbol != null) {
+                    val zoneBg by animateColorAsState(
+                        targetValue = if (isOverDeleteZone) Color(0xFFD64545) else Color(0x22E25352),
+                        animationSpec = tween(durationMillis = 150),
+                        label = "deleteZoneBg",
+                    )
+                    val zoneBorder by animateColorAsState(
+                        targetValue = if (isOverDeleteZone) Color(0xFFFFB4B2) else Color(0x66E25352),
+                        animationSpec = tween(durationMillis = 150),
+                        label = "deleteZoneBorder",
+                    )
+                    val zoneScale by animateFloatAsState(
+                        targetValue = if (isOverDeleteZone) 1.025f else 1f,
+                        animationSpec = tween(durationMillis = 150),
+                        label = "deleteZoneScale",
+                    )
+                    val zoneShape = RoundedCornerShape(14.dp)
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(58.dp)
+                            .graphicsLayer {
+                                scaleX = zoneScale
+                                scaleY = zoneScale
+                            }
+                            .clip(zoneShape)
+                            .background(zoneBg)
+                            .border(1.2.dp, zoneBorder, zoneShape)
+                            .padding(horizontal = 14.dp),
+                        horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        val iconTint = if (isOverDeleteZone) Color.White else Color(0xFFFF9E9C)
+                        Canvas(modifier = Modifier.size(15.dp)) {
+                            drawLine(
+                                color = iconTint,
+                                start = Offset(size.width * 0.15f, size.height * 0.5f),
+                                end = Offset(size.width * 0.85f, size.height * 0.5f),
+                                strokeWidth = 2.1.dp.toPx(),
+                                cap = StrokeCap.Round,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(7.dp))
                         Text(
-                            text = "持仓市值",
-                            style = PicoTheme.typography.bodyTiny.copy(fontSize = 11.5.sp),
-                            color = AppColors.textSecondary,
-                        )
-                        Text(
-                            text = "¥${fmtNum(sum.totalMarketValue)}",
+                            text = "移除自选",
                             style = PicoTheme.typography.labelMedium.copy(
-                                fontSize = 12.5.sp,
+                                fontSize = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                fontFamily = FontFamily.Monospace,
                             ),
-                            color = AppColors.textPrimary,
+                            color = if (isOverDeleteZone) Color.White else Color(0xFFFF9E9C),
+                            maxLines = 1,
                         )
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 58.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(AppColors.subtleFill)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        Text(
-                            text = "浮盈亏",
-                            style = PicoTheme.typography.bodyTiny.copy(fontSize = 11.5.sp),
-                            color = AppColors.textSecondary,
-                        )
-                        Text(
-                            text = "${fmtNum(sum.totalUnrealizedPnl, signed = true)} (${fmtNum(sum.totalUnrealizedPct, signed = true, suffix = "%")})",
-                            style = PicoTheme.typography.labelMedium.copy(
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                fontFamily = FontFamily.Monospace,
-                            ),
-                            color = AppColors.signedColor(sum.totalUnrealizedPnl, AppColors.textSecondary),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "持仓市值",
+                                style = PicoTheme.typography.bodyTiny.copy(fontSize = 11.5.sp),
+                                color = AppColors.textSecondary,
+                            )
+                            Text(
+                                text = "¥${fmtNum(sum.totalMarketValue)}",
+                                style = PicoTheme.typography.labelMedium.copy(
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = FontFamily.Monospace,
+                                ),
+                                color = AppColors.textPrimary,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "浮盈亏",
+                                style = PicoTheme.typography.bodyTiny.copy(fontSize = 11.5.sp),
+                                color = AppColors.textSecondary,
+                            )
+                            Text(
+                                text = "${fmtNum(sum.totalUnrealizedPnl, signed = true)} (${fmtNum(sum.totalUnrealizedPct, signed = true, suffix = "%")})",
+                                style = PicoTheme.typography.labelMedium.copy(
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = FontFamily.Monospace,
+                                ),
+                                color = AppColors.signedColor(sum.totalUnrealizedPnl, AppColors.textSecondary),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
+            }
+            }
+
+            // Full-Window Unclipped Floating Dragged Card Overlay:
+            // - 15.dp left/right breathing room inside the 330.dp window => ZERO edge clipping when scaled up!
+            // - Driven directly by pointer Y => ZERO 1-frame flash when crossing/swapping neighbor stocks!
+            // - Smoothly shrinks & tints crimson when hovering over the bottom Remove-from-Watchlist drop zone!
+            if (draggedItem != null) {
+                val ghostScale by animateFloatAsState(
+                    targetValue = if (isOverDeleteZone) 0.94f else 1.032f,
+                    animationSpec = tween(durationMillis = 140),
+                    label = "floatingDragScale",
+                )
+                val ghostOverlayY = (listTopInWindow - rootTopInWindow) + ghostTopInViewport
+                val draggedColorSlot = state.colorSlotForSymbol(draggedItem.symbol)
+                WatchlistRowCard(
+                    item = draggedItem,
+                    selectedDotColor = draggedColorSlot?.let { marketScreenAccentColor(it) },
+                    isDragging = true,
+                    isDeleteArmed = isOverDeleteZone,
+                    onToggleSelect = {},
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 15.dp)
+                        .zIndex(50f)
+                        .graphicsLayer {
+                            translationY = ghostOverlayY
+                            scaleX = ghostScale
+                            scaleY = ghostScale
+                            alpha = if (isOverDeleteZone) 0.90f else 0.98f
+                        },
+                )
             }
         }
     }
@@ -525,41 +814,42 @@ private fun SearchCandidateList(
 @Composable
 private fun WatchlistRowCard(
     item: WatchlistItem,
-    isFocused: Boolean,
-    isMultiChecked: Boolean,
+    selectedDotColor: Color?,
     isDragging: Boolean = false,
-    onFocusClick: () -> Unit,
-    onToggleMulti: () -> Unit,
+    isDeleteArmed: Boolean = false,
+    onToggleSelect: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val q = item.quote
+    val isSelected = selectedDotColor != null
     val cardShape = RoundedCornerShape(14.dp)
     val cardBg by animateColorAsState(
         targetValue = when {
+            isDragging && isDeleteArmed -> Color(0xFF5A2A2E)
             isDragging -> Color(0xFF4F5360)
-            isFocused -> AppColors.bgStockCardActive
+            isSelected -> AppColors.bgStockCardActive
             else -> AppColors.bgStockCard
         },
-        animationSpec = tween(durationMillis = 180),
+        animationSpec = tween(durationMillis = 160),
         label = "watchlistCardBg",
     )
 
-    // Leading prominent `+` / `-` button placed at the very front of each stock card
-    val toggleShape = RoundedCornerShape(10.dp)
-    val toggleBg by animateColorAsState(
-        targetValue = if (isMultiChecked) AppColors.accentBlueSoft else Color(0x18FFFFFF),
-        animationSpec = tween(durationMillis = 180),
-        label = "multiToggleBg",
+    // Leading status dot: lights up in the owning board's Morandi accent color, or quiet muted gray when unselected.
+    val resolvedAccent = selectedDotColor ?: marketScreenAccentColor(0)
+    val dotColor by animateColorAsState(
+        targetValue = selectedDotColor ?: Color(0x3DFFFFFF),
+        animationSpec = tween(durationMillis = 160),
+        label = "selectDotColor",
     )
-    val toggleBorder by animateColorAsState(
-        targetValue = if (isMultiChecked) AppColors.accentBlueBorder else Color(0x28FFFFFF),
-        animationSpec = tween(durationMillis = 180),
-        label = "multiToggleBorder",
+    val haloAlpha by animateFloatAsState(
+        targetValue = if (isSelected) 0.24f else 0f,
+        animationSpec = tween(durationMillis = 160),
+        label = "selectDotHalo",
     )
-    val toggleFg by animateColorAsState(
-        targetValue = if (isMultiChecked) AppColors.accentBlueText else AppColors.textPrimary,
-        animationSpec = tween(durationMillis = 180),
-        label = "multiToggleFg",
+    val haloTint by animateColorAsState(
+        targetValue = resolvedAccent,
+        animationSpec = tween(durationMillis = 160),
+        label = "selectDotHaloTint",
     )
 
     Row(
@@ -568,47 +858,44 @@ private fun WatchlistRowCard(
             .clip(cardShape)
             .background(cardBg)
             .then(
-                if (isDragging) Modifier.border(1.5.dp, AppColors.accentBlue, cardShape)
-                else Modifier
+                when {
+                    isDragging && isDeleteArmed -> Modifier.border(1.5.dp, Color(0xFFFF8A88), cardShape)
+                    isDragging -> Modifier.border(1.5.dp, AppColors.accentBlue, cardShape)
+                    else -> Modifier
+                }
             )
-            .subtleSpatialHover()
-            .clickable(onClick = onFocusClick)
-            .padding(horizontal = 10.dp, vertical = 10.dp),
+            .then(
+                if (isDragging) Modifier
+                else Modifier
+                    .subtleSpatialHover()
+                    .clickable(onClick = onToggleSelect)
+            )
+            .semantics {
+                contentDescription = if (isSelected) "取消显示 ${item.name}" else "选择并同屏显示 ${item.name}"
+            }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(9.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Large leading `+` (add to display) / `-` (remove from display, allowed down to 0!)
+        // Leading selection dot (`点`: green when selected, muted non-green when deselected)
         Box(
-            modifier = Modifier
-                .size(32.dp)
-                .clip(toggleShape)
-                .background(toggleBg)
-                .border(1.dp, toggleBorder, toggleShape)
-                .subtleSpatialHover()
-                .clickable(onClick = onToggleMulti)
-                .semantics {
-                    contentDescription = if (isMultiChecked) "移出同屏对比" else "加入同屏对比"
-                },
+            modifier = Modifier.size(18.dp),
             contentAlignment = Alignment.Center,
         ) {
-            AnimatedContent(
-                targetState = isMultiChecked,
-                transitionSpec = {
-                    (fadeIn(tween(150)) + scaleIn(initialScale = 0.72f, animationSpec = tween(150))) togetherWith
-                        (fadeOut(tween(120)) + scaleOut(targetScale = 0.72f, animationSpec = tween(120)))
-                },
-                label = "multiToggleGlyph",
-            ) { checked ->
-                Text(
-                    text = if (checked) "−" else "＋",
-                    style = PicoTheme.typography.titleMedium.copy(
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    color = toggleFg,
-                    maxLines = 1,
+            if (haloAlpha > 0.01f) {
+                Box(
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(haloTint.copy(alpha = haloAlpha))
                 )
             }
+            Box(
+                modifier = Modifier
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
         }
 
         // .stock-card-main

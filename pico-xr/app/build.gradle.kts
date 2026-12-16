@@ -15,6 +15,14 @@ val syncPythonCore = tasks.register<Sync>("syncPythonCore") {
     into(layout.buildDirectory.dir("generated/python/src"))
 }
 
+val targetAbiProp = (findProperty("targetAbi") as String?)?.trim().orEmpty()
+val activeAbis = when (targetAbiProp.lowercase()) {
+    "all", "universal" -> listOf("arm64-v8a", "x86_64")
+    "x86_64" -> listOf("x86_64")
+    "" -> listOf("arm64-v8a")
+    else -> targetAbiProp.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+}
+
 android {
     namespace = "com.aenua.lightsout.xr"
     compileSdk = 35
@@ -28,8 +36,8 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
-            // Support both PICO OS 6 physical headsets (arm64-v8a) and PC PICO Emulator 6.3 (x86_64)
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            // Default to arm64-v8a for fast PICO headset iteration; pass -PtargetAbi=all (or x86_64) for PC Emulator
+            abiFilters += activeAbis
         }
     }
 

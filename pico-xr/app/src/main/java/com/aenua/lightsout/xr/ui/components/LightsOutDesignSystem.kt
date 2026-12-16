@@ -5,7 +5,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
@@ -59,6 +61,22 @@ fun Modifier.subtleSpatialHover(
 enum class SpatialTopTab(val label: String) {
     WATCHLIST("自选"),
     DEBATE("推演"),
+}
+
+/**
+ * Refined 5-slot Morandi (莫兰迪低饱和淡雅灰调) accent palette for multi-board dots & subtle active frames:
+ * - Slot 0: Morandi Sage Celadon (`#8CA896`, 灰豆绿)
+ * - Slot 1: Morandi Misty Slate Blue (`#879EB5`, 雾霾灰蓝)
+ * - Slot 2: Morandi Warm Oat Sand (`#C2AE95`, 暖杏燕麦)
+ * - Slot 3: Morandi Dusty Ash Mauve (`#A997B2`, 烟熏藕紫)
+ * - Slot 4: Morandi Antique Clay Rose (`#BE9CA0`, 干枯玫瑰灰粉)
+ */
+fun marketScreenAccentColor(colorSlot: Int): Color = when (colorSlot) {
+    0 -> Color(0xFF8CA896)
+    1 -> Color(0xFF879EB5)
+    2 -> Color(0xFFC2AE95)
+    3 -> Color(0xFFA997B2)
+    else -> Color(0xFFBE9CA0)
 }
 
 enum class PillVariant {
@@ -226,6 +244,8 @@ private fun SpatialTopTabIcon(tab: SpatialTopTab, tint: Color) {
 fun AppleDarkWindowShell(
     backgroundColor: Color = AppColors.bgCanvas,
     cornerRadius: Dp = 32.dp,
+    borderColor: Color = AppColors.borderMedium,
+    borderWidth: Dp = 1.dp,
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
@@ -235,7 +255,7 @@ fun AppleDarkWindowShell(
             .fillMaxSize()
             .clip(shape)
             .background(backgroundColor)
-            .border(1.dp, AppColors.borderMedium, shape),
+            .border(borderWidth, borderColor, shape),
         content = content,
     )
 }
@@ -505,7 +525,9 @@ fun CompactMetricStripRow(
                 maxLines = 1,
             )
             Row(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(20.dp),
             ) {

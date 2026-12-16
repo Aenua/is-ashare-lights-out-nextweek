@@ -41,6 +41,9 @@ const val TAG_DEBATE_WORKBENCH = "debate-workbench"
 const val TAG_DEBATE_REPORT = "debate-report"
 const val TAG_WIDGET_CATALOG = "widget-catalog"
 
+const val SCREEN_PRIMARY = "board-primary"
+const val MAX_MARKET_SCREENS = 5
+
 val ALL_COMPANION_WINDOW_IDS = listOf(
     CONTAINER_LEFT_WATCHLIST,
     CONTAINER_RIGHT_NEWS,

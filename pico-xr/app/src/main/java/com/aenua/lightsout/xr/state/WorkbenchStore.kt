@@ -18,6 +18,16 @@ import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 
+data class MarketBoardState(
+    val boardId: String,
+    val colorSlot: Int, // 0..4 (Morandi accent color slot)
+    val selectedSymbols: List<String> = emptyList(),
+    val marketPanels: List<StockMarketPanel> = emptyList(),
+    val chartPeriod: String = "intraday",
+    val chartAdjust: String = "qfq",
+    val indicesExpanded: Boolean = false,
+)
+
 data class WorkbenchUiState(
     val initialized: Boolean = false,
     val loadingMarket: Boolean = false,
@@ -51,10 +61,20 @@ data class WorkbenchUiState(
         "ma60" to true,
     ),
 
-    // Center Window Hydrated Panels (1, 2, or 4 visible) & Top Bar Benchmark Indices
+    // Center Window Hydrated Panels & Top Bar Benchmark Indices
     val marketPanels: List<StockMarketPanel> = emptyList(),
     val benchmarks: List<BenchmarkIndexSnap> = emptyList(),
     val indicesExpanded: Boolean = false,
+
+    // Ordered Centered Market Boards (1..5 peer boards rendered side-by-side & centered together!)
+    val marketBoards: List<MarketBoardState> = listOf(
+        MarketBoardState(
+            boardId = SCREEN_PRIMARY,
+            colorSlot = 0,
+            selectedSymbols = listOf("002241"),
+        )
+    ),
+    val activeMarketScreenId: String = SCREEN_PRIMARY,
 
     // Right Window News Feed
     val newsScopeAllSelected: Boolean = false,
@@ -81,7 +101,24 @@ data class WorkbenchUiState(
     val showAddStockModal: Boolean = false,
     val searchCandidates: List<StockSearchCandidate> = emptyList(),
     val showTradeModalSymbol: String? = null,
-)
+    val tradeModalScreenId: String = SCREEN_PRIMARY,
+) {
+    fun totalMarketScreenCount(): Int = marketBoards.size
+
+    fun canAddMarketScreen(): Boolean = marketBoards.size < MAX_MARKET_SCREENS
+
+    fun colorSlotForSymbol(symbol: String): Int? =
+        marketBoards.firstOrNull { symbol in it.selectedSymbols }?.colorSlot
+
+    fun ownerScreenIdForSymbol(symbol: String): String? =
+        marketBoards.firstOrNull { symbol in it.selectedSymbols }?.boardId
+
+    fun allDisplayedSymbols(): List<String> {
+        val set = LinkedHashSet<String>()
+        marketBoards.forEach { b -> b.selectedSymbols.forEach { set.add(it) } }
+        return set.toList()
+    }
+}
 
 /**
  * Process-wide reactive store synchronizing Left Watchlist Window, Center Multi-Stock Window,
@@ -97,8 +134,108 @@ object WorkbenchStore {
     private var debatePollJob: Job? = null
     private var widgetRefreshJob: Job? = null
     private var quoteTickerJob: Job? = null
+    private var marketPanelJob: Job? = null
+    private var prewarmPanelsJob: Job? = null
+    private var newsRefreshJob: Job? = null
     private var initialSideWindowsDispatched: Boolean = false
     private var debateStageOpen: Boolean = false
+    private var boardSeq: Int = 1
+    private var sideWindowSeq: Int = 0
+    private var currentLeftWatchlistTag: String = TAG_LEFT_WATCHLIST
+    private var currentRightNewsTag: String = TAG_RIGHT_NEWS
+
+    @Volatile
+    var savedWatchlistScrollPx: Int = 0
+
+    fun currentWatchlistWindowTag(): String = currentLeftWatchlistTag
+    fun currentNewsWindowTag(): String = currentRightNewsTag
+
+    fun closeSideWindowsForEnsembleResize(navigator: SpatialNavigator) {
+        if (!_state.value.multiWindowExpanded) return
+        runCatching { navigator.closeWindowContainer(CONTAINER_LEFT_WATCHLIST, currentLeftWatchlistTag) }
+        runCatching { navigator.closeWindowContainer(CONTAINER_RIGHT_NEWS, currentRightNewsTag) }
+    }
+
+    fun reopenSideWindowsAfterEnsembleResize(navigator: SpatialNavigator) {
+        if (!_state.value.multiWindowExpanded) return
+        val seq = ++sideWindowSeq
+        val nextLeft = "left-watchlist-$seq"
+        val nextRight = "right-news-$seq"
+        currentLeftWatchlistTag = nextLeft
+        currentRightNewsTag = nextRight
+        runCatching { navigator.openWindowContainer(CONTAINER_LEFT_WATCHLIST, tag = nextLeft) }
+        runCatching { navigator.openWindowContainer(CONTAINER_RIGHT_NEWS, tag = nextRight) }
+    }
+
+    private data class CachedPanelEntry(
+        val panel: StockMarketPanel,
+        val fetchedAtMs: Long,
+    )
+
+    private val panelCache = java.util.concurrent.ConcurrentHashMap<String, CachedPanelEntry>()
+
+    private fun panelCacheKey(symbol: String, period: String, adjust: String): String {
+        val effAdj = if (period == "intraday") "qfq" else adjust
+        return "$period:$effAdj:$symbol"
+    }
+
+    private fun StockMarketPanel.hasChartPayload(period: String): Boolean =
+        if (period == "intraday") {
+            intradayPoints5m.isNotEmpty() || intradayPoints1m.isNotEmpty() || intradayPoints.isNotEmpty()
+        } else {
+            bars.isNotEmpty()
+        }
+
+    /**
+     * Synthesizes the ordered `marketPanels` list synchronously in 0ms when adding/switching stocks:
+     * 1) Reuses already-rendered panels or warm pre-fetched `panelCache` entries (instant full chart!);
+     * 2) Falls back to an optimistic panel seeded from `WatchlistItem` so Center window expands on Frame 0.
+     */
+    private fun buildInstantPanelsFor(
+        symbols: List<String>,
+        cur: WorkbenchUiState,
+        period: String = cur.chartPeriod,
+        adjust: String = cur.chartAdjust,
+        existingPanels: List<StockMarketPanel> = cur.marketPanels,
+    ): List<StockMarketPanel> {
+        val slice = symbols.take(12)
+        if (slice.isEmpty()) return emptyList()
+        val wlBySym = cur.watchlist.associateBy { it.symbol }
+        val existingBySym = existingPanels.associateBy { it.symbol }
+        return slice.map { sym ->
+            val wl = wlBySym[sym]
+            val existing = existingBySym[sym]?.takeIf {
+                it.period == period && (period == "intraday" || it.adjust == adjust) && it.hasChartPayload(period)
+            }
+            val cached = existing ?: panelCache[panelCacheKey(sym, period, adjust)]?.panel
+            if (cached != null) {
+                if (wl?.quote != null) cached.copy(quote = wl.quote, position = wl.position) else cached
+            } else {
+                StockMarketPanel(
+                    symbol = sym,
+                    market = wl?.market ?: "",
+                    name = wl?.name ?: sym,
+                    industry = wl?.industry ?: "",
+                    minLot = wl?.minLot ?: 100,
+                    limitPct = wl?.limitPct ?: 10,
+                    period = period,
+                    adjust = adjust,
+                    quote = wl?.quote,
+                    bars = emptyList(),
+                    intradayPreClose = wl?.quote?.preClose,
+                    intradayDates = emptyList(),
+                    intradayDates1m = emptyList(),
+                    intradayPoints1m = emptyList(),
+                    intradayPoints5m = emptyList(),
+                    intradayPoints = emptyList(),
+                    technicals = TechnicalSummary(false, "", "", null, null, null, null, null, null, null, null),
+                    chips = ChipSummary(false, null, null, null, null, null, "", emptyList()),
+                    position = wl?.position ?: T1PositionSnap(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ""),
+                    corridor = wl?.latestPrediction,
+                )
+            }
+        }
+    }
 
     fun consumeInitialSideWindowsAutoOpen(): Boolean {
         if (initialSideWindowsDispatched) return false
@@ -270,6 +407,101 @@ object WorkbenchStore {
         }
     }
 
+    private fun syncPrimaryMirror(st: WorkbenchUiState): WorkbenchUiState {
+        val first = st.marketBoards.firstOrNull()
+        return if (first == null) st else st.copy(
+            selectedSymbols = first.selectedSymbols,
+            marketPanels = first.marketPanels,
+            chartPeriod = first.chartPeriod,
+            chartAdjust = first.chartAdjust,
+            indicesExpanded = first.indicesExpanded,
+        )
+    }
+
+    private fun hydrateAllBoardsInstant(st: WorkbenchUiState): WorkbenchUiState {
+        val hydratedBoards = st.marketBoards.map { b ->
+            b.copy(
+                marketPanels = buildInstantPanelsFor(
+                    symbols = b.selectedSymbols,
+                    cur = st,
+                    period = b.chartPeriod,
+                    adjust = b.chartAdjust,
+                    existingPanels = b.marketPanels,
+                )
+            )
+        }
+        return syncPrimaryMirror(st.copy(marketBoards = hydratedBoards))
+    }
+
+    /**
+     * Centered Multi-Board Management (1..5 peer boards centered together inside `CenterMarketWindow`):
+     * - Adding a board appends a new peer board, shrinks board widths gracefully to fit FOV, and centers all boards together.
+     * - Closing ANY board (including middle or first board when 2+ boards exist) pulls subsequent boards forward cleanly.
+     */
+    fun setActiveMarketScreen(boardId: String) {
+        val cur = _state.value
+        if (cur.activeMarketScreenId == boardId) return
+        if (cur.marketBoards.none { it.boardId == boardId }) return
+        _state.update { it.copy(activeMarketScreenId = boardId) }
+    }
+
+    fun addMarketBoard() {
+        val cur = _state.value
+        if (!cur.canAddMarketScreen()) return
+        val usedSlots = cur.marketBoards.map { it.colorSlot }.toSet()
+        val freeSlot = (0 until MAX_MARKET_SCREENS).firstOrNull { it !in usedSlots } ?: return
+        val activeRef = cur.marketBoards.firstOrNull { it.boardId == cur.activeMarketScreenId }
+            ?: cur.marketBoards.firstOrNull()
+        val newBoardId = "board-${++boardSeq}"
+        val newBoard = MarketBoardState(
+            boardId = newBoardId,
+            colorSlot = freeSlot,
+            selectedSymbols = emptyList(),
+            marketPanels = emptyList(),
+            chartPeriod = activeRef?.chartPeriod ?: cur.chartPeriod,
+            chartAdjust = activeRef?.chartAdjust ?: cur.chartAdjust,
+            indicesExpanded = false,
+        )
+        _state.update {
+            it.copy(
+                marketBoards = it.marketBoards + newBoard,
+                activeMarketScreenId = newBoardId,
+            )
+        }
+        scheduleWatchlistPanelsPrewarm()
+    }
+
+    fun closeMarketBoard(boardId: String) {
+        val cur = _state.value
+        if (cur.marketBoards.size <= 1) return
+        val closedIdx = cur.marketBoards.indexOfFirst { it.boardId == boardId }
+        if (closedIdx < 0) return
+        val closedBoard = cur.marketBoards[closedIdx]
+        val remaining = cur.marketBoards.filterNot { it.boardId == boardId }
+        val nextActiveId = if (cur.activeMarketScreenId == boardId) {
+            remaining[closedIdx.coerceAtMost(remaining.lastIndex)].boardId
+        } else {
+            cur.activeMarketScreenId
+        }
+        val allRemainingSyms = remaining.flatMap { it.selectedSymbols }.distinct()
+        val nextFocus = when {
+            cur.focusSymbol !in closedBoard.selectedSymbols -> cur.focusSymbol
+            allRemainingSyms.isNotEmpty() -> allRemainingSyms.last()
+            else -> cur.focusSymbol
+        }
+        _state.update { st ->
+            syncPrimaryMirror(
+                st.copy(
+                    marketBoards = remaining,
+                    activeMarketScreenId = nextActiveId,
+                    focusSymbol = nextFocus,
+                    showTradeModalSymbol = if (st.tradeModalScreenId == boardId) null else st.showTradeModalSymbol,
+                )
+            )
+        }
+        scheduleNewsFeedRefresh(delayMs = 160L)
+    }
+
     /**
      * Called when the primary `CenterMarketWindow` is closed/destroyed so all companion windows
      * and the `推演` Stage close synchronously with zero orphan windows.
@@ -278,23 +510,36 @@ object WorkbenchStore {
         navigator: SpatialNavigator,
         companionWindowIds: List<String>,
     ) {
+        runCatching { navigator.closeWindowContainer(CONTAINER_RIGHT_NEWS, currentRightNewsTag) }
+        runCatching { navigator.closeWindowContainer(CONTAINER_LEFT_WATCHLIST, currentLeftWatchlistTag) }
         companionWindowIds.forEach { wid ->
             runCatching { navigator.closeWindowContainer(wid) }
         }
+        currentLeftWatchlistTag = TAG_LEFT_WATCHLIST
+        currentRightNewsTag = TAG_RIGHT_NEWS
         widgetRefreshJob?.cancel()
         initialSideWindowsDispatched = false
         debateStageOpen = false
-        _state.update {
-            it.copy(
-                activeTopTab = SpatialTopTab.WATCHLIST,
-                multiWindowExpanded = true,
-                workbenchOpen = false,
-                expandedCardKey = null,
-                showWidgetCatalogWindow = false,
-                showStageWidgetPicker = false,
-                mixedStageActive = false,
-                widgetDrawerVisible = false,
-                lightsOutDimmingActive = false,
+        _state.update { st ->
+            val firstBoard = st.marketBoards.firstOrNull() ?: MarketBoardState(
+                boardId = SCREEN_PRIMARY,
+                colorSlot = 0,
+                selectedSymbols = st.selectedSymbols,
+            )
+            syncPrimaryMirror(
+                st.copy(
+                    activeTopTab = SpatialTopTab.WATCHLIST,
+                    multiWindowExpanded = true,
+                    marketBoards = listOf(firstBoard.copy(colorSlot = 0)),
+                    activeMarketScreenId = firstBoard.boardId,
+                    workbenchOpen = false,
+                    expandedCardKey = null,
+                    showWidgetCatalogWindow = false,
+                    showStageWidgetPicker = false,
+                    mixedStageActive = false,
+                    widgetDrawerVisible = false,
+                    lightsOutDimmingActive = false,
+                )
             )
         }
         scope.launch {
@@ -381,7 +626,8 @@ object WorkbenchStore {
                 val summary = PortfolioSummary.fromJson(data.optJSONObject("summary"))
                 val cur = _state.value
                 val prevQuotes = cur.watchlist.mapNotNull { wl -> wl.quote?.let { q -> wl.symbol to q } }.toMap()
-                val panelQuotes = cur.marketPanels.mapNotNull { p -> p.quote?.let { q -> p.symbol to q } }.toMap()
+                val allExistingPanels = cur.marketBoards.flatMap { it.marketPanels }
+                val panelQuotes = allExistingPanels.mapNotNull { p -> p.quote?.let { q -> p.symbol to q } }.toMap()
                 val mergedItems = items.map { it ->
                     if (it.quote != null) it
                     else (prevQuotes[it.symbol] ?: panelQuotes[it.symbol])?.let { cachedQ -> it.copy(quote = cachedQ) } ?: it
@@ -393,20 +639,25 @@ object WorkbenchStore {
                     mergedItems.isNotEmpty() -> mergedItems.first().symbol
                     else -> ""
                 }
-                val keptSelected = if (initialBoot) emptyList() else cur.selectedSymbols.filter { it in validCodes }
-                val nextSelected = when {
-                    initialBoot && nextFocus.isNotEmpty() -> listOf(nextFocus)
-                    !initialBoot -> keptSelected
-                    else -> emptyList()
+                val nextBoards = if (initialBoot) {
+                    val first = cur.marketBoards.firstOrNull() ?: MarketBoardState(boardId = SCREEN_PRIMARY, colorSlot = 0)
+                    val firstSelected = if (nextFocus.isNotEmpty()) listOf(nextFocus) else emptyList()
+                    listOf(first.copy(selectedSymbols = firstSelected)) +
+                        cur.marketBoards.drop(1).map { it.copy(selectedSymbols = it.selectedSymbols.filter { s -> s in validCodes }) }
+                } else {
+                    cur.marketBoards.map { b ->
+                        b.copy(selectedSymbols = b.selectedSymbols.filter { it in validCodes })
+                    }
                 }
-                _state.update {
-                    it.copy(
+                _state.update { st ->
+                    val base = st.copy(
                         initialized = true,
                         watchlist = mergedItems,
                         portfolioSummary = if (mergedItems.any { m -> m.quote != null } && summary.totalMarketValue == 0.0 && cur.portfolioSummary.totalMarketValue > 0.0) cur.portfolioSummary else summary,
                         focusSymbol = nextFocus,
-                        selectedSymbols = nextSelected,
+                        marketBoards = nextBoards,
                     )
+                    hydrateAllBoardsInstant(base)
                 }
                 if (initialBoot || !silent) {
                     refreshCenterMarketPanels()
@@ -420,33 +671,25 @@ object WorkbenchStore {
     }
 
     /**
-     * Left Window row click: switch primary active focus stock (drives News, Near-Ground 5 Cards,
-     * and FOLLOW_FOCUS spatial widgets). If not currently on Center screen, brings it onto Center.
+     * Left Window row / search candidate focus: switch active focus stock (drives News, Near-Ground 5 Cards,
+     * and FOLLOW_FOCUS spatial widgets). If not currently displayed on any screen, adds it to `activeMarketScreenId`.
      */
     fun selectFocusStock(symbol: String) {
         val cur = _state.value
-        val nextSelected = if (symbol in cur.selectedSymbols) {
-            cur.selectedSymbols
-        } else if (cur.selectedSymbols.size <= 1) {
-            listOf(symbol)
-        } else {
-            cur.selectedSymbols + symbol
+        val existingOwner = cur.ownerScreenIdForSymbol(symbol)
+        if (existingOwner == null) {
+            toggleMultiSelectStock(symbol)
+            return
         }
-        val targetPage = nextSelected.indexOf(symbol).coerceAtLeast(0) / 4
-        val changedSet = nextSelected != cur.selectedSymbols
         _state.update {
             it.copy(
                 focusSymbol = symbol,
-                selectedSymbols = nextSelected,
-                centerPageIndex = targetPage,
+                activeMarketScreenId = existingOwner,
                 expandedCardKey = null,
                 lightsOutDimmingActive = false,
             )
         }
-        if (changedSet) {
-            refreshCenterMarketPanels()
-        }
-        refreshNewsFeed()
+        scheduleNewsFeedRefresh(delayMs = 160L)
         refreshNearStageCards()
         if (_state.value.mixedStageActive && _state.value.spatialWidgets.any { it.bindMode == "FOLLOW_FOCUS" }) {
             refreshWidgetsData(forceFresh = false)
@@ -454,57 +697,120 @@ object WorkbenchStore {
     }
 
     /**
-     * Left Window `+` / `-` toggle: add or remove stock from Center display (allowed down to 0 empty canvas).
+     * Left Window unified row / Morandi-dot click (multi-board aware):
+     * - Unselected stock (gray dot) -> lights up in `activeMarketScreenId`'s Morandi color and displays on that board (`0ms` instant!).
+     * - Already-selected stock (any board's Morandi dot) -> turns off its dot and removes it from whichever board owns it.
      */
     fun toggleMultiSelectStock(symbol: String) {
         val cur = _state.value
-        val nextSelected = if (symbol in cur.selectedSymbols) {
-            cur.selectedSymbols - symbol
+        val existingOwner = cur.ownerScreenIdForSymbol(symbol)
+        val isRemoving = existingOwner != null
+
+        val nextBoards = if (existingOwner != null) {
+            cur.marketBoards.map { b ->
+                if (b.boardId == existingOwner) b.copy(selectedSymbols = b.selectedSymbols - symbol) else b
+            }
         } else {
-            cur.selectedSymbols + symbol
+            val targetId = cur.marketBoards.firstOrNull { it.boardId == cur.activeMarketScreenId }?.boardId
+                ?: cur.marketBoards.first().boardId
+            cur.marketBoards.map { b ->
+                if (b.boardId == targetId) b.copy(selectedSymbols = b.selectedSymbols + symbol) else b
+            }
         }
+
+        val allRemaining = nextBoards.flatMap { it.selectedSymbols }.distinct()
         val nextFocus = when {
-            cur.focusSymbol in nextSelected -> cur.focusSymbol
-            nextSelected.isNotEmpty() -> nextSelected.first()
+            !isRemoving -> symbol
+            cur.focusSymbol in allRemaining -> cur.focusSymbol
+            allRemaining.isNotEmpty() -> allRemaining.last()
             else -> cur.focusSymbol
         }
-        val maxPage = ((nextSelected.size - 1).coerceAtLeast(0)) / 4
-        _state.update {
-            it.copy(
-                selectedSymbols = nextSelected,
+        _state.update { stateNow ->
+            val updated = stateNow.copy(
+                marketBoards = nextBoards,
                 focusSymbol = nextFocus,
-                centerPageIndex = it.centerPageIndex.coerceIn(0, maxPage),
-                marketPanels = if (nextSelected.isEmpty()) emptyList() else it.marketPanels.filter { p -> p.symbol in nextSelected },
-                lightsOutDimmingActive = if (nextFocus != cur.focusSymbol) false else it.lightsOutDimmingActive,
+                expandedCardKey = if (nextFocus != cur.focusSymbol) null else stateNow.expandedCardKey,
+                lightsOutDimmingActive = if (nextFocus != cur.focusSymbol) false else stateNow.lightsOutDimmingActive,
             )
+            hydrateAllBoardsInstant(updated)
         }
-        refreshCenterMarketPanels()
-        refreshNewsFeed()
+        if (!isRemoving && allRemaining.isNotEmpty()) {
+            refreshCenterMarketPanels(onlyMissingOrStale = true)
+        } else if (allRemaining.isEmpty()) {
+            marketPanelJob?.cancel()
+            _state.update { it.copy(loadingMarket = false) }
+        }
+        scheduleNewsFeedRefresh(delayMs = 200L)
         if (nextFocus != cur.focusSymbol) {
             refreshNearStageCards()
+            if (_state.value.mixedStageActive && _state.value.spatialWidgets.any { it.bindMode == "FOLLOW_FOCUS" }) {
+                refreshWidgetsData(forceFresh = false)
+            }
         }
     }
 
     fun setCenterPage(page: Int) {
         val maxPage = ((_state.value.selectedSymbols.size - 1).coerceAtLeast(0)) / 4
         _state.update { it.copy(centerPageIndex = page.coerceIn(0, maxPage)) }
-        refreshCenterMarketPanels()
+        refreshCenterMarketPanels(onlyMissingOrStale = true)
     }
 
-    fun toggleIndicesExpanded() {
-        _state.update { it.copy(indicesExpanded = !it.indicesExpanded) }
+    fun toggleIndicesExpanded(boardId: String = SCREEN_PRIMARY) {
+        _state.update { cur ->
+            syncPrimaryMirror(
+                cur.copy(
+                    marketBoards = cur.marketBoards.map { b ->
+                        if (b.boardId == boardId) b.copy(indicesExpanded = !b.indicesExpanded) else b
+                    }
+                )
+            )
+        }
     }
 
-    fun setChartPeriod(period: String) {
-        if (_state.value.chartPeriod == period) return
-        _state.update { it.copy(chartPeriod = period) }
-        refreshCenterMarketPanels()
+    fun setChartPeriod(period: String, boardId: String = SCREEN_PRIMARY) {
+        val target = _state.value.marketBoards.firstOrNull { it.boardId == boardId } ?: return
+        if (target.chartPeriod == period) return
+        _state.update { cur ->
+            val nextBoards = cur.marketBoards.map { b ->
+                if (b.boardId == boardId) {
+                    b.copy(
+                        chartPeriod = period,
+                        marketPanels = buildInstantPanelsFor(
+                            symbols = b.selectedSymbols,
+                            cur = cur,
+                            period = period,
+                            adjust = b.chartAdjust,
+                            existingPanels = b.marketPanels,
+                        ),
+                    )
+                } else b
+            }
+            syncPrimaryMirror(cur.copy(marketBoards = nextBoards))
+        }
+        refreshCenterMarketPanels(onlyMissingOrStale = true)
     }
 
-    fun setChartAdjust(adjust: String) {
-        if (_state.value.chartAdjust == adjust) return
-        _state.update { it.copy(chartAdjust = adjust) }
-        refreshCenterMarketPanels()
+    fun setChartAdjust(adjust: String, boardId: String = SCREEN_PRIMARY) {
+        val target = _state.value.marketBoards.firstOrNull { it.boardId == boardId } ?: return
+        if (target.chartAdjust == adjust) return
+        _state.update { cur ->
+            val nextBoards = cur.marketBoards.map { b ->
+                if (b.boardId == boardId) {
+                    b.copy(
+                        chartAdjust = adjust,
+                        marketPanels = buildInstantPanelsFor(
+                            symbols = b.selectedSymbols,
+                            cur = cur,
+                            period = b.chartPeriod,
+                            adjust = adjust,
+                            existingPanels = b.marketPanels,
+                        ),
+                    )
+                } else b
+            }
+            syncPrimaryMirror(cur.copy(marketBoards = nextBoards))
+        }
+        refreshCenterMarketPanels(onlyMissingOrStale = true)
     }
 
     fun toggleMaVisible(maKey: String) {
@@ -541,55 +847,192 @@ object WorkbenchStore {
         }
     }
 
-    fun refreshCenterMarketPanels(forceFresh: Boolean = false) {
+    fun refreshCenterMarketPanels(forceFresh: Boolean = false, onlyMissingOrStale: Boolean = false) {
         val cur = _state.value
-        val pageSlice = cur.selectedSymbols.take(12)
-        if (pageSlice.isEmpty()) {
-            _state.update { it.copy(marketPanels = emptyList()) }
+        data class ScreenFetchGroup(val period: String, val adjust: String, val symbols: List<String>)
+
+        val groupMap = LinkedHashMap<Pair<String, String>, LinkedHashSet<String>>()
+        cur.marketBoards.forEach { b ->
+            if (b.selectedSymbols.isNotEmpty()) {
+                val effAdj = if (b.chartPeriod == "intraday") "qfq" else b.chartAdjust
+                groupMap.getOrPut(b.chartPeriod to effAdj) { LinkedHashSet() }.addAll(b.selectedSymbols.take(12))
+            }
+        }
+
+        if (groupMap.isEmpty()) {
+            marketPanelJob?.cancel()
+            _state.update { st ->
+                syncPrimaryMirror(
+                    st.copy(
+                        marketBoards = st.marketBoards.map { it.copy(marketPanels = emptyList()) },
+                        loadingMarket = false,
+                    )
+                )
+            }
             return
         }
-        scope.launch {
-            _state.update { it.copy(loadingMarket = true) }
-            val payload = JSONObject().apply {
-                put("symbols", JSONArray(pageSlice))
-                put("period", cur.chartPeriod)
-                put("adjust", cur.chartAdjust)
-                put("fresh", forceFresh)
+
+        val nowMs = System.currentTimeMillis()
+        val fetchGroups = ArrayList<ScreenFetchGroup>()
+        for ((key, symSet) in groupMap) {
+            val (period, adjust) = key
+            val ttlMs = if (period == "intraday") 25_000L else 90_000L
+            val allSyms = symSet.toList()
+            val toFetch = if (!forceFresh && onlyMissingOrStale) {
+                allSyms.filter { sym ->
+                    val hit = panelCache[panelCacheKey(sym, period, adjust)]
+                    hit == null || !hit.panel.hasChartPayload(period) || (nowMs - hit.fetchedAtMs) > ttlMs
+                }
+            } else {
+                allSyms
             }
-            PythonBridge.call(appContext, "get_multi_stock_panels", payload).onSuccess { data ->
-                val arr = data.optJSONArray("panels") ?: JSONArray()
-                val panels = ArrayList<StockMarketPanel>(arr.length())
-                for (i in 0 until arr.length()) {
-                    arr.optJSONObject(i)?.let { panels.add(StockMarketPanel.fromJson(it)) }
+            if (toFetch.isNotEmpty()) {
+                fetchGroups.add(ScreenFetchGroup(period = period, adjust = adjust, symbols = toFetch))
+            }
+        }
+
+        // 100% warm cache hit across all boards: rebuild instant curves in 0ms!
+        if (fetchGroups.isEmpty() && cur.benchmarks.isNotEmpty()) {
+            _state.update { st ->
+                hydrateAllBoardsInstant(st.copy(loadingMarket = false))
+            }
+            scheduleWatchlistPanelsPrewarm()
+            return
+        }
+
+        val effectiveGroups = if (fetchGroups.isNotEmpty()) {
+            fetchGroups
+        } else {
+            val firstEntry = groupMap.entries.first()
+            listOf(ScreenFetchGroup(firstEntry.key.first, firstEntry.key.second, firstEntry.value.toList()))
+        }
+
+        marketPanelJob?.cancel()
+        marketPanelJob = scope.launch {
+            _state.update { st ->
+                val anyEmptyBoardNeedsLoad = st.marketBoards.any { it.selectedSymbols.isNotEmpty() && it.marketPanels.isEmpty() }
+                st.copy(loadingMarket = anyEmptyBoardNeedsLoad)
+            }
+            var anySuccess = false
+            var lastError: Throwable? = null
+            val fetchedQuotes = HashMap<String, QuoteSnap>()
+            val benches = ArrayList<BenchmarkIndexSnap>()
+
+            effectiveGroups.forEachIndexed { groupIdx, grp ->
+                val skipBenches = groupIdx > 0 || (onlyMissingOrStale && _state.value.benchmarks.isNotEmpty())
+                val payload = JSONObject().apply {
+                    put("symbols", JSONArray(grp.symbols))
+                    put("period", grp.period)
+                    put("adjust", grp.adjust)
+                    put("fresh", forceFresh)
+                    put("skip_benchmarks", skipBenches)
                 }
-                val bArr = data.optJSONArray("benchmarks")
-                val benches = ArrayList<BenchmarkIndexSnap>()
-                if (bArr != null) {
-                    for (i in 0 until bArr.length()) {
-                        bArr.optJSONObject(i)?.let { benches.add(BenchmarkIndexSnap.fromJson(it)) }
+                PythonBridge.call(appContext, "get_multi_stock_panels", payload).onSuccess { data ->
+                    anySuccess = true
+                    val arr = data.optJSONArray("panels") ?: JSONArray()
+                    val doneMs = System.currentTimeMillis()
+                    for (i in 0 until arr.length()) {
+                        arr.optJSONObject(i)?.let { obj ->
+                            val parsed = StockMarketPanel.fromJson(obj)
+                            panelCache[panelCacheKey(parsed.symbol, grp.period, grp.adjust)] = CachedPanelEntry(parsed, doneMs)
+                            parsed.quote?.let { q -> fetchedQuotes[parsed.symbol] = q }
+                        }
                     }
+                    val bArr = data.optJSONArray("benchmarks")
+                    if (bArr != null && benches.isEmpty()) {
+                        for (i in 0 until bArr.length()) {
+                            bArr.optJSONObject(i)?.let { benches.add(BenchmarkIndexSnap.fromJson(it)) }
+                        }
+                    }
+                }.onFailure { err ->
+                    lastError = err
                 }
+            }
+
+            if (anySuccess) {
                 _state.update { curState ->
-                    val quoteBySym = panels.mapNotNull { p -> p.quote?.let { q -> p.symbol to q } }.toMap()
-                    val syncedWatchlist = if (quoteBySym.isEmpty()) {
+                    val syncedWatchlist = if (fetchedQuotes.isEmpty()) {
                         curState.watchlist
                     } else {
                         curState.watchlist.map { wl ->
-                            val freshQ = quoteBySym[wl.symbol]
+                            val freshQ = fetchedQuotes[wl.symbol]
                             if (freshQ != null) wl.copy(quote = freshQ) else wl
                         }
                     }
-                    curState.copy(
+                    val nextState = curState.copy(
                         loadingMarket = false,
-                        marketPanels = panels,
                         watchlist = syncedWatchlist,
                         benchmarks = if (benches.isNotEmpty()) benches else curState.benchmarks,
                     )
+                    hydrateAllBoardsInstant(nextState)
                 }
-            }.onFailure { err ->
+                scheduleWatchlistPanelsPrewarm()
+            } else {
                 _state.update { it.copy(loadingMarket = false) }
-                showBanner("K线面板加载失败：${err.message}")
+                lastError?.let { showBanner("K线面板加载失败：${it.message}") }
             }
+        }
+    }
+
+    /**
+     * Quietly pre-warms remaining watchlist stocks in gentle pairs after foreground render settles,
+     * so clicking any watchlist stock onto Board 1..5 expands with its full chart in 0.0 ms!
+     */
+    private fun scheduleWatchlistPanelsPrewarm() {
+        prewarmPanelsJob?.cancel()
+        prewarmPanelsJob = scope.launch {
+            delay(320L)
+            val snap = _state.value
+            if (!snap.initialized || snap.busyActionLabel != null) return@launch
+            val activeBoard = snap.marketBoards.firstOrNull { it.boardId == snap.activeMarketScreenId }
+                ?: snap.marketBoards.firstOrNull()
+            val period = activeBoard?.chartPeriod ?: snap.chartPeriod
+            val adjust = activeBoard?.chartAdjust ?: snap.chartAdjust
+            val nowMs = System.currentTimeMillis()
+            val missing = snap.watchlist
+                .map { it.symbol }
+                .take(16)
+                .filter { sym ->
+                    val hit = panelCache[panelCacheKey(sym, period, adjust)]
+                    hit == null || !hit.panel.hasChartPayload(period) || (nowMs - hit.fetchedAtMs) > 90_000L
+                }
+            for (batch in missing.chunked(2)) {
+                if (!isActive || _state.value.busyActionLabel != null) break
+                val payload = JSONObject().apply {
+                    put("symbols", JSONArray(batch))
+                    put("period", period)
+                    put("adjust", adjust)
+                    put("fresh", false)
+                    put("skip_benchmarks", true)
+                }
+                PythonBridge.call(appContext, "get_multi_stock_panels", payload).onSuccess { data ->
+                    val arr = data.optJSONArray("panels") ?: JSONArray()
+                    val ts = System.currentTimeMillis()
+                    var touchedDisplayed = false
+                    val displayedNow = _state.value.allDisplayedSymbols().toSet()
+                    for (i in 0 until arr.length()) {
+                        arr.optJSONObject(i)?.let { obj ->
+                            val parsed = StockMarketPanel.fromJson(obj)
+                            panelCache[panelCacheKey(parsed.symbol, period, adjust)] = CachedPanelEntry(parsed, ts)
+                            if (parsed.symbol in displayedNow) {
+                                touchedDisplayed = true
+                            }
+                        }
+                    }
+                    if (touchedDisplayed) {
+                        _state.update { cur -> hydrateAllBoardsInstant(cur) }
+                    }
+                }
+                delay(120L)
+            }
+        }
+    }
+
+    private fun scheduleNewsFeedRefresh(delayMs: Long = 0L) {
+        newsRefreshJob?.cancel()
+        newsRefreshJob = scope.launch {
+            if (delayMs > 0L) delay(delayMs)
+            refreshNewsFeedInternal()
         }
     }
 
@@ -609,26 +1052,35 @@ object WorkbenchStore {
     }
 
     fun refreshNewsFeed() {
+        scheduleNewsFeedRefresh(delayMs = 0L)
+    }
+
+    private suspend fun refreshNewsFeedInternal() {
         val cur = _state.value
-        // Automatically show multi-stock news whenever multiple stocks are selected; no manual toggle needed.
+        val allDisplayed = cur.allDisplayedSymbols()
+        // Automatically show multi-stock news whenever multiple stocks are displayed across open market screens;
+        // prioritize `focusSymbol` first so the most recently picked stock is always included!
+        val prioritized = if (cur.focusSymbol.isNotBlank() && cur.focusSymbol in allDisplayed) {
+            listOf(cur.focusSymbol) + allDisplayed.filterNot { it == cur.focusSymbol }
+        } else {
+            allDisplayed
+        }
         val targetSyms = when {
-            cur.selectedSymbols.size > 1 -> cur.selectedSymbols.take(4)
-            cur.selectedSymbols.size == 1 -> listOf(cur.selectedSymbols.first())
+            prioritized.size > 1 -> prioritized.take(4)
+            prioritized.size == 1 -> listOf(prioritized.first())
             cur.focusSymbol.isNotBlank() -> listOf(cur.focusSymbol)
             else -> emptyList()
         }
         if (targetSyms.isEmpty()) return
-        scope.launch {
-            _state.update { it.copy(loadingNews = true) }
-            val payload = JSONObject().apply {
-                put("symbols", JSONArray(targetSyms))
-                put("include_telegraph", true)
-            }
-            PythonBridge.call(appContext, "get_stock_news_feed", payload).onSuccess { data ->
-                _state.update { it.copy(loadingNews = false, newsFeed = NewsFeedState.fromJson(data)) }
-            }.onFailure {
-                _state.update { it.copy(loadingNews = false) }
-            }
+        _state.update { it.copy(loadingNews = true) }
+        val payload = JSONObject().apply {
+            put("symbols", JSONArray(targetSyms))
+            put("include_telegraph", true)
+        }
+        PythonBridge.call(appContext, "get_stock_news_feed", payload).onSuccess { data ->
+            _state.update { it.copy(loadingNews = false, newsFeed = NewsFeedState.fromJson(data)) }
+        }.onFailure {
+            _state.update { it.copy(loadingNews = false) }
         }
     }
 
@@ -919,15 +1371,24 @@ object WorkbenchStore {
             PythonBridge.call(appContext, "add_watchlist", payload).onSuccess { data ->
                 val addedCode = data.optString("symbol", symbol)
                 _state.update { cur ->
-                    val nextSelected = if (cur.selectedSymbols.size <= 1) listOf(addedCode)
-                    else if (addedCode in cur.selectedSymbols) cur.selectedSymbols
-                    else cur.selectedSymbols + addedCode
-                    cur.copy(
-                        showAddStockModal = false,
-                        searchCandidates = emptyList(),
-                        focusSymbol = addedCode,
-                        selectedSymbols = nextSelected,
-                        lightsOutDimmingActive = false,
+                    val alreadyOwned = cur.ownerScreenIdForSymbol(addedCode) != null
+                    val targetId = cur.marketBoards.firstOrNull { it.boardId == cur.activeMarketScreenId }?.boardId
+                        ?: cur.marketBoards.first().boardId
+                    val nextBoards = if (!alreadyOwned) {
+                        cur.marketBoards.map { b ->
+                            if (b.boardId == targetId) b.copy(selectedSymbols = b.selectedSymbols + addedCode) else b
+                        }
+                    } else {
+                        cur.marketBoards
+                    }
+                    hydrateAllBoardsInstant(
+                        cur.copy(
+                            showAddStockModal = false,
+                            searchCandidates = emptyList(),
+                            focusSymbol = addedCode,
+                            marketBoards = nextBoards,
+                            lightsOutDimmingActive = false,
+                        )
                     )
                 }
                 refreshWatchlist()
@@ -944,27 +1405,36 @@ object WorkbenchStore {
         scope.launch {
             val targetName = _state.value.watchlist.firstOrNull { it.symbol == symbol }?.name ?: symbol
             PythonBridge.call(appContext, "remove_watchlist", JSONObject().put("symbol", symbol)).onSuccess {
+                val keysToDrop = panelCache.keys.filter { it.endsWith(":$symbol") || it.startsWith("${symbol}_") }
+                keysToDrop.forEach { panelCache.remove(it) }
                 _state.update { cur ->
                     val remainingWatchlist = cur.watchlist.filterNot { it.symbol == symbol }
-                    val remainingSelected = cur.selectedSymbols.filterNot { it == symbol }.ifEmpty {
-                        remainingWatchlist.firstOrNull()?.let { listOf(it.symbol) } ?: emptyList()
+                    var filteredBoards = cur.marketBoards.map { b ->
+                        b.copy(selectedSymbols = b.selectedSymbols.filterNot { it == symbol })
                     }
-                    val nextFocus = if (cur.focusSymbol == symbol || cur.focusSymbol !in remainingSelected) {
-                        remainingSelected.firstOrNull().orEmpty()
+                    if (filteredBoards.all { it.selectedSymbols.isEmpty() } && remainingWatchlist.isNotEmpty()) {
+                        val first = filteredBoards.first()
+                        filteredBoards = listOf(first.copy(selectedSymbols = listOf(remainingWatchlist.first().symbol))) +
+                            filteredBoards.drop(1)
+                    }
+                    val allRemainingDisplayed = filteredBoards.flatMap { it.selectedSymbols }.distinct()
+                    val nextFocus = if (cur.focusSymbol == symbol || (allRemainingDisplayed.isNotEmpty() && cur.focusSymbol !in allRemainingDisplayed)) {
+                        allRemainingDisplayed.firstOrNull() ?: remainingWatchlist.firstOrNull()?.symbol.orEmpty()
                     } else {
                         cur.focusSymbol
                     }
-                    cur.copy(
-                        watchlist = remainingWatchlist,
-                        selectedSymbols = remainingSelected,
-                        focusSymbol = nextFocus,
-                        marketPanels = cur.marketPanels.filterNot { it.symbol == symbol },
-                        lightsOutDimmingActive = false,
+                    hydrateAllBoardsInstant(
+                        cur.copy(
+                            watchlist = remainingWatchlist,
+                            marketBoards = filteredBoards,
+                            focusSymbol = nextFocus,
+                            lightsOutDimmingActive = false,
+                        )
                     )
                 }
                 refreshWatchlist(silent = true)
-                refreshCenterMarketPanels()
-                refreshNewsFeed()
+                refreshCenterMarketPanels(onlyMissingOrStale = true)
+                scheduleNewsFeedRefresh(delayMs = 150L)
                 refreshNearStageCards()
                 showBanner("已从自选移除 $targetName ($symbol)")
             }.onFailure { err ->
@@ -973,8 +1443,8 @@ object WorkbenchStore {
         }
     }
 
-    fun openTradeModal(symbol: String?) {
-        _state.update { it.copy(showTradeModalSymbol = symbol) }
+    fun openTradeModal(symbol: String?, screenId: String = SCREEN_PRIMARY) {
+        _state.update { it.copy(showTradeModalSymbol = symbol, tradeModalScreenId = screenId) }
     }
 
     fun recordTrade(symbol: String, tradeType: String, shares: Double, price: Double, note: String = "") {

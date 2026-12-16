@@ -414,14 +414,15 @@ fun SpatialDebateCarouselScreen(
     }
 
     // Pure Floating Cover-Flow Canvas — ZERO bottom bar, ZERO background, ZERO base platter!
+    // Symmetric 460.dp height keeps the front 282.dp card dead-center vertically (89.dp top/bottom headroom
+    // so V1/V2/V3 peeking CD sleeves never clip at the top while AugmentContentAlignment.Center stays true).
     val cardW = 224.dp
     val cardH = 282.dp
     val canSwipeSlots = orderedSlots.size > 1
 
     Box(
         modifier = Modifier
-            .size(width = 840.dp, height = 416.dp)
-            .padding(top = 34.dp),
+            .size(width = 840.dp, height = 460.dp),
         contentAlignment = Alignment.Center,
     ) {
         orderedSlots.forEachIndexed { slotIdx, slot ->
@@ -429,11 +430,11 @@ fun SpatialDebateCarouselScreen(
             val absRel = abs(rel)
             if (absRel <= 3.0f) {
                 val visAlpha = if (absRel > 2.2f) (1f - (absRel - 2.2f) / 0.8f).coerceIn(0f, 1f) else 1f
-                val transXPx = sin(rel * 0.56f) * 290f * density
-                val baseScale = (1.0f - absRel * 0.14f).coerceIn(0.62f, 1.0f)
-                val rotY = (-rel * 22f).coerceIn(-50f, 50f)
+                val transXPx = sin(rel * 0.56f) * 280f * density
+                val baseScale = (1.0f - absRel * 0.12f).coerceIn(0.68f, 1.0f)
+                val rotY = (-rel * 12f).coerceIn(-28f, 28f)
                 val baseZIndex = 100f - absRel * 15f
-                val heroLiftYPx = (1f - absRel.coerceIn(0f, 1f)) * (-8f * density)
+                val heroLiftYPx = (1f - absRel.coerceIn(0f, 1f)) * (-6f * density)
 
                 when (slot) {
                     DebateCarouselSlot.Launch -> {
@@ -448,7 +449,7 @@ fun SpatialDebateCarouselScreen(
                                     scaleX = baseScale
                                     scaleY = baseScale
                                     alpha = visAlpha
-                                    cameraDistance = 18f * density
+                                    cameraDistance = 32f * density
                                 }
                                 .cardSwipeOrSafeTap(canSwipe = canSwipeSlots) {
                                     if (centeredSlotIdx != 0) {
@@ -488,7 +489,7 @@ fun SpatialDebateCarouselScreen(
                                     scaleX = baseScale
                                     scaleY = baseScale
                                     alpha = visAlpha
-                                    cameraDistance = 18f * density
+                                    cameraDistance = 32f * density
                                 }
                                 .cardSwipeOrSafeTap(canSwipe = canSwipeSlots) {
                                     if (centeredSlotIdx != slotIdx) {
@@ -523,7 +524,7 @@ fun SpatialDebateCarouselScreen(
                                     scaleX = baseScale
                                     scaleY = baseScale
                                     alpha = visAlpha
-                                    cameraDistance = 18f * density
+                                    cameraDistance = 32f * density
                                 }
                                 .cardSwipeOrSafeTap(canSwipe = canSwipeSlots) {
                                     if (centeredSlotIdx != slotIdx) {
@@ -573,7 +574,7 @@ fun SpatialDebateCarouselScreen(
                                         scaleX = cdScale
                                         scaleY = cdScale
                                         alpha = visAlpha * (1f - depthRank * 0.08f).coerceAtLeast(0.68f)
-                                        cameraDistance = 18f * density
+                                        cameraDistance = 32f * density
                                     }
                                     .cardSwipeOrSafeTap(canSwipe = canSwipeSlots) {
                                         if (!isFrontVersion) {

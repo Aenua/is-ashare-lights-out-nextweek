@@ -439,6 +439,8 @@ def _list_watchlist_sync(db: Database, refresh_quotes: bool = True) -> dict[str,
     for row in stocks:
         sym = row["symbol"]
         quote = quotes.get(sym)
+        if quote:
+            _xr_mem_set(f"quote:{sym}", quote, ttl_sec=15.0)
         last_price = quote.get("price") if quote else None
         stock_name = row["name"] or (quote.get("name") if quote else "") or sym
         if stock_name != sym and not row["name"]:
@@ -525,12 +527,47 @@ def _xr_mem_set(key: str, val: Any, ttl_sec: float) -> None:
         _XR_MEM_CACHE[key] = (time.monotonic() + ttl_sec, val)
 
 
+def _xr_mem_find_kline_superset(tx_code: str, period: str, adjust: str, min_count: int) -> dict[str, Any] | None:
+    prefix = f"kl:{tx_code}:{period}:{adjust}:"
+    now_t = time.monotonic()
+    with _XR_MEM_LOCK:
+        for k, (exp_t, val) in list(_XR_MEM_CACHE.items()):
+            if not k.startswith(prefix):
+                continue
+            if now_t >= exp_t:
+                _XR_MEM_CACHE.pop(k, None)
+                continue
+            try:
+                cached_cnt = int(k[len(prefix) :])
+            except ValueError:
+                continue
+            if cached_cnt >= min_count and isinstance(val, dict) and val.get("bars"):
+                return {**val, "bars": list(val["bars"])[-min_count:]}
+    return None
+
+
+async def _cached_single_quote(norm_code: str, tx_code: str, fresh: bool = False) -> dict[str, Any]:
+    ck = f"quote:{norm_code}"
+    if not fresh:
+        hit = _xr_mem_get(ck)
+        if isinstance(hit, dict):
+            return {norm_code: hit}
+    q_map = await asyncio.to_thread(fetch_tencent_quotes, [tx_code], 6.0)
+    q = q_map.get(norm_code)
+    if q:
+        _xr_mem_set(ck, q, ttl_sec=15.0)
+    return q_map
+
+
 async def _cached_tx_kline(tx_code: str, period: str, count: int, adjust: str, fresh: bool = False) -> dict[str, Any]:
     ck = f"kl:{tx_code}:{period}:{adjust}:{count}"
     if not fresh:
         hit = _xr_mem_get(ck)
         if hit is not None:
             return hit
+        sup = _xr_mem_find_kline_superset(tx_code, period, adjust, count)
+        if sup is not None:
+            return sup
     res = await fetch_tx_kline_async(tx_code, period=period, count=count, adjust=adjust)
     if res.get("bars"):
         _xr_mem_set(ck, res, ttl_sec=120.0)
@@ -543,9 +580,13 @@ async def _cached_intraday(tx_code: str, days: int = 30, fresh: bool = False) ->
         hit = _xr_mem_get(ck)
         if hit is not None:
             return hit
+        if days < 30:
+            sup = _xr_mem_get(f"intra:{tx_code}:30")
+            if sup is not None:
+                return sup
     res = await fetch_intraday_async(tx_code, days=days)
-    if res.get("points_1m") or res.get("points_5m") or res.get("points"):
-        _xr_mem_set(ck, res, ttl_sec=25.0)
+    has_pts = bool(res.get("points_1m") or res.get("points_5m") or res.get("points"))
+    _xr_mem_set(ck, res, ttl_sec=25.0 if has_pts else 60.0)
     return res
 
 
@@ -583,14 +624,14 @@ async def _build_single_market_panel(
         intraday_res: dict[str, Any] = {"status": "ok", "points": [], "points_1m": [], "points_5m": [], "dates": [], "dates_1m": [], "pre_close": None}
     elif period == "intraday":
         quotes, kline_res, intraday_res = await asyncio.gather(
-            asyncio.to_thread(fetch_tencent_quotes, [norm.tx_code], 6.0),
+            _cached_single_quote(norm.code, norm.tx_code, fresh=fresh),
             _cached_tx_kline(norm.tx_code, period="day", count=90, adjust="qfq", fresh=fresh),
             _cached_intraday(norm.tx_code, days=intraday_days, fresh=fresh),
         )
     else:
         k_period = period if period in {"day", "week", "month"} else "day"
         quotes, kline_res = await asyncio.gather(
-            asyncio.to_thread(fetch_tencent_quotes, [norm.tx_code], 6.0),
+            _cached_single_quote(norm.code, norm.tx_code, fresh=fresh),
             _cached_tx_kline(norm.tx_code, period=k_period, count=max(60, count), adjust=adj, fresh=fresh),
         )
         intraday_res = {"status": "ok", "points": [], "points_1m": [], "points_5m": [], "dates": [], "dates_1m": [], "pre_close": None}
@@ -642,6 +683,27 @@ async def _build_single_market_panel(
             intra_pre_close = prev_px
             intra_dates = [ref_date]
             intra_dates_1m = [ref_date]
+            synth_5m_times = [
+                *(f"{m // 60:02d}:{m % 60:02d}" for m in range(575, 695, 5)),
+                *(f"{m // 60:02d}:{m % 60:02d}" for m in range(785, 905, 5)),
+            ]
+            synth_1m_times = [
+                *(f"{m // 60:02d}:{m % 60:02d}" for m in range(570, 691)),
+                *(f"{m // 60:02d}:{m % 60:02d}" for m in range(780, 901)),
+            ]
+            pts_5m = [
+                {
+                    "datetime": f"{ref_date} {tm}",
+                    "date": ref_date,
+                    "time": tm,
+                    "price": ref_px,
+                    "avg_price": ref_px,
+                    "volume": 0.0,
+                    "amount": 0.0,
+                    "prev_close": prev_px,
+                }
+                for tm in synth_5m_times
+            ]
             pts_1m = [
                 {
                     "datetime": f"{ref_date} {tm}",
@@ -653,7 +715,7 @@ async def _build_single_market_panel(
                     "amount": 0.0,
                     "prev_close": prev_px,
                 }
-                for tm in ("09:30", "10:30", "11:30", "14:00", "15:00")
+                for tm in synth_1m_times
             ]
 
     return {
@@ -1734,11 +1796,17 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
         )
         raw_count = payload.get("count")
         count = int(raw_count) if raw_count is not None else default_counts.get(period, 120)
-        intra_days = 30 if len(syms) <= 1 else 10
+        # Keep uniform 30-day intraday cache horizon across single & multi-stock views (same 2 HTTP calls, 100% cache hit!)
+        intra_days = 30
+        skip_benchmarks = bool(payload.get("skip_benchmarks", False))
 
         async def _fetch_top_benchmarks() -> list[dict[str, Any]]:
-            if not _RUNTIME.enable_live_quotes:
+            if not _RUNTIME.enable_live_quotes or skip_benchmarks:
                 return []
+            if not fresh:
+                cached_b = _xr_mem_get("benchmarks:top8")
+                if isinstance(cached_b, list) and cached_b:
+                    return cached_b
             # 1:1 parity with desktop `/api/market/indices` (CN + US + HK)
             idx_defs = [
                 ("sh000001", "000001", "上证", "CN"),
@@ -1768,6 +1836,8 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
                             "change_pct": q.get("change_pct"),
                         }
                     )
+            if out:
+                _xr_mem_set("benchmarks:top8", out, ttl_sec=15.0)
             return out
 
         async def _batch() -> dict[str, Any]:

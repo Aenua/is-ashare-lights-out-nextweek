@@ -47,15 +47,26 @@ fun RightNewsScreen() {
                 .padding(horizontal = 16.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Drawer Header (auto-switches to multi-stock news whenever multiple stocks are selected)
-            val isMultiMode = state.selectedSymbols.size > 1
-            val selectedNamesSubtitle = remember(state.selectedSymbols, state.watchlist, state.focusSymbol) {
-                if (state.selectedSymbols.size > 1) {
+            // Drawer Header (auto-switches to multi-stock news whenever multiple stocks are displayed across open screens)
+            val allDisplayed = remember(state.marketBoards) {
+                state.allDisplayedSymbols()
+            }
+            val isMultiMode = allDisplayed.size > 1
+            val selectedNamesSubtitle = remember(allDisplayed, state.watchlist, state.focusSymbol) {
+                if (allDisplayed.size > 1) {
                     val bySym = state.watchlist.associateBy { it.symbol }
-                    state.selectedSymbols.take(4).joinToString(" · ") { sym -> bySym[sym]?.name ?: sym }
+                    val ordered = if (state.focusSymbol in allDisplayed) {
+                        listOf(state.focusSymbol) + allDisplayed.filterNot { it == state.focusSymbol }
+                    } else allDisplayed
+                    ordered.take(4).joinToString(" · ") { sym -> bySym[sym]?.name ?: sym }
                 } else {
-                    "${state.focusSymbol} · 公告 · 资讯 · 7×24电报"
+                    val singleSym = allDisplayed.firstOrNull() ?: state.focusSymbol
+                    "$singleSym · 公告 · 资讯 · 7×24电报"
                 }
+            }
+            val singleFocusItem = remember(allDisplayed, state.watchlist, state.focusSymbol) {
+                val singleSym = allDisplayed.firstOrNull() ?: state.focusSymbol
+                state.watchlist.firstOrNull { it.symbol == singleSym } ?: focusItem
             }
             Row(
                 modifier = Modifier
@@ -70,9 +81,9 @@ fun RightNewsScreen() {
                 ) {
                     Text(
                         text = if (isMultiMode) {
-                            "多股资讯 (${state.selectedSymbols.size})"
+                            "多股资讯 (${allDisplayed.size})"
                         } else {
-                            "${focusItem?.name ?: state.focusSymbol} 资讯"
+                            "${singleFocusItem?.name ?: state.focusSymbol} 资讯"
                         },
                         style = PicoTheme.typography.titleLarge.copy(
                             fontSize = 17.5.sp,
