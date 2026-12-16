@@ -2151,34 +2151,41 @@ private fun CloudAndByokSettingsOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    // Show `内测获Token` ONLY on top-level `模型和费用` (`tab == 1 && byokView == "primary"`)
+                    // Show eye-catching champagne-gold `内测获Token` gift badge ONLY on top-level `模型和费用`
                     if (tab == 1 && byokView == "primary") {
                         val isCloudActive = state.cloudAccount.computeMode == "cloud" && state.cloudAccount.loggedIn
                         val betaShape = RoundedCornerShape(999.dp)
                         Row(
                             modifier = Modifier
                                 .clip(betaShape)
-                                .background(if (isCloudActive) Color(0x12FFFFFF) else Color.Transparent)
+                                .background(
+                                    Brush.linearGradient(
+                                        colors = if (isCloudActive) {
+                                            listOf(Color(0x42F5C469), Color(0x26E09A3E))
+                                        } else {
+                                            listOf(Color(0x33F5C469), Color(0x1AE09A3E))
+                                        },
+                                    ),
+                                )
                                 .border(
                                     1.dp,
-                                    if (isCloudActive) Color(0x4DFFFFFF) else Color(0x22FFFFFF),
+                                    if (isCloudActive) Color(0xC7F8D48E) else Color(0x8AF2C16C),
                                     betaShape,
                                 )
                                 .subtleSpatialHover()
                                 .clickable { tab = 0 }
-                                .padding(horizontal = 10.dp, vertical = 4.5.dp),
+                                .padding(horizontal = 11.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text(
-                                text = "◇",
-                                style = PicoTheme.typography.bodyTiny.copy(fontSize = 11.sp),
-                                color = if (isCloudActive) Color.White else Color(0xFFD4D4DE),
+                            XrBetaGiftIcon(
+                                size = 13.5.dp,
+                                tint = if (isCloudActive) Color(0xFFFFD88A) else Color(0xFFF6C467),
                             )
                             Text(
                                 text = "内测获Token",
-                                style = PicoTheme.typography.bodyTiny.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
-                                color = if (isCloudActive) Color(0xFFF5F5F7) else Color(0xFFB8B8C4),
+                                style = PicoTheme.typography.bodyTiny.copy(fontSize = 11.8.sp, fontWeight = FontWeight.SemiBold),
+                                color = if (isCloudActive) Color(0xFFFFF3D6) else Color(0xFFFAE3B4),
                             )
                         }
                     }
@@ -2212,7 +2219,11 @@ private fun CloudAndByokSettingsOverlay(
                                     color = AppColors.textPrimary,
                                 )
                                 Text(
-                                    text = "已启用内测云算力",
+                                    text = if (state.cloudAccount.balanceCredits <= 0) {
+                                        "已登记内测，未来一周请留意邮件邀请获取额度"
+                                    } else {
+                                        "已启用内测云算力"
+                                    },
                                     style = PicoTheme.typography.bodyTiny.copy(fontSize = 11.5.sp),
                                     color = AppColors.textMuted,
                                 )
@@ -2240,7 +2251,7 @@ private fun CloudAndByokSettingsOverlay(
                         }
                     } else {
                         Text(
-                            text = "在桌面或手机端访问 $cloudUrl 获取 4 位头显配对码：",
+                            text = "注册登录，加入内测获得算力额度。\n在桌面或网页端登录后生成 4 位头显配对码：",
                             style = PicoTheme.typography.bodySmall.copy(fontSize = 12.sp),
                             color = AppColors.textSecondary,
                         )
@@ -2634,6 +2645,55 @@ private fun CloudAndByokSettingsOverlay(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun XrBetaGiftIcon(
+    size: Dp = 14.dp,
+    tint: Color = Color(0xFFF6C467),
+) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = w * 0.092f
+        // Gift lid
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(w * 0.13f, h * 0.34f),
+            size = Size(w * 0.74f, h * 0.17f),
+            cornerRadius = CornerRadius(w * 0.05f, w * 0.05f),
+            style = Stroke(width = sw),
+        )
+        // Gift body
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(w * 0.20f, h * 0.51f),
+            size = Size(w * 0.60f, h * 0.36f),
+            cornerRadius = CornerRadius(w * 0.06f, w * 0.06f),
+            style = Stroke(width = sw),
+        )
+        // Vertical ribbon
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.50f, h * 0.34f),
+            end = Offset(w * 0.50f, h * 0.87f),
+            strokeWidth = sw,
+            cap = StrokeCap.Round,
+        )
+        // Twin ribbon bow loops on top
+        drawCircle(
+            color = tint,
+            radius = w * 0.11f,
+            center = Offset(w * 0.39f, h * 0.23f),
+            style = Stroke(width = sw * 0.92f),
+        )
+        drawCircle(
+            color = tint,
+            radius = w * 0.11f,
+            center = Offset(w * 0.61f, h * 0.23f),
+            style = Stroke(width = sw * 0.92f),
+        )
     }
 }
 

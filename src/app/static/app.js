@@ -8551,6 +8551,32 @@ function syncComputeModeUI(mode) {
   }
 }
 
+function setBetaAuthMode(mode) {
+  const isReg = mode !== "login";
+  const regTab = document.getElementById("tab-cloud-register");
+  const loginTab = document.getElementById("tab-cloud-login");
+  const regForm = document.getElementById("cloud-register-form");
+  const loginForm = document.getElementById("cloud-login-form");
+  const regMsg = document.getElementById("cloud-reg-msg");
+  const loginMsg = document.getElementById("cloud-login-msg");
+
+  regTab?.classList.toggle("is-active", isReg);
+  loginTab?.classList.toggle("is-active", !isReg);
+  if (regForm) regForm.style.display = isReg ? "flex" : "none";
+  if (loginForm) loginForm.style.display = isReg ? "none" : "flex";
+  if (regMsg) regMsg.textContent = "";
+  if (loginMsg) loginMsg.textContent = "";
+
+  // Carry over typed email smoothly when switching between Register and Login
+  const regEmailEl = document.getElementById("cloud-reg-email");
+  const loginEmailEl = document.getElementById("cloud-login-email");
+  if (isReg && regEmailEl && !regEmailEl.value && loginEmailEl?.value) {
+    regEmailEl.value = loginEmailEl.value.trim();
+  } else if (!isReg && loginEmailEl && !loginEmailEl.value && regEmailEl?.value) {
+    loginEmailEl.value = regEmailEl.value.trim();
+  }
+}
+
 function renderCloudAccountState(info) {
   const loggedIn = !!info?.logged_in;
   const guestBox = document.getElementById("cloud-guest-box");
@@ -8572,7 +8598,7 @@ function renderCloudAccountState(info) {
     }
     if (hintEl) {
       if (bal <= 0) {
-        hintEl.textContent = "已登记内测，请留意邮件邀请添加微信获取额度";
+        hintEl.textContent = "已登记内测，未来一周请留意邮件邀请获取额度";
       } else if (isCloudMode) {
         hintEl.textContent = "当前正在使用内测云端算力";
       } else {
@@ -8598,14 +8624,18 @@ async function refreshCloudAccountLive(silent = true) {
 }
 
 document.getElementById("btn-open-beta-token")?.addEventListener("click", async () => {
-  const msgEl = document.getElementById("cloud-auth-msg");
-  if (msgEl) msgEl.textContent = "";
+  setBetaAuthMode("register");
   await loadSettings();
   openModal("modal-beta-token");
   if (state.settings?.has_cloud_auth_token) {
     refreshCloudAccountLive(true);
   }
 });
+
+document.getElementById("tab-cloud-register")?.addEventListener("click", () => setBetaAuthMode("register"));
+document.getElementById("tab-cloud-login")?.addEventListener("click", () => setBetaAuthMode("login"));
+document.getElementById("btn-switch-to-login")?.addEventListener("click", () => setBetaAuthMode("login"));
+document.getElementById("btn-switch-to-register")?.addEventListener("click", () => setBetaAuthMode("register"));
 
 document.getElementById("btn-cloud-use-toggle")?.addEventListener("click", async () => {
   const cur = (state.settings?.compute_mode || "byok").toLowerCase();
@@ -8631,9 +8661,11 @@ document.getElementById("btn-cloud-use-toggle")?.addEventListener("click", async
 });
 
 async function handleCloudAuthSubmit(action) {
-  const email = (document.getElementById("cloud-auth-email")?.value || "").trim();
-  const password = document.getElementById("cloud-auth-pwd")?.value || "";
-  const msgEl = document.getElementById("cloud-auth-msg");
+  const isReg = action === "register";
+  const email = (document.getElementById(isReg ? "cloud-reg-email" : "cloud-login-email")?.value || "").trim();
+  const password = document.getElementById(isReg ? "cloud-reg-pwd" : "cloud-login-pwd")?.value || "";
+  const password2 = isReg ? (document.getElementById("cloud-reg-pwd2")?.value || "") : password;
+  const msgEl = document.getElementById(isReg ? "cloud-reg-msg" : "cloud-login-msg");
   if (msgEl) {
     msgEl.className = "cloud-auth-msg";
     msgEl.textContent = "";
@@ -8642,24 +8674,37 @@ async function handleCloudAuthSubmit(action) {
     if (msgEl) msgEl.textContent = "请填写邮箱与密码";
     return;
   }
-  const btn = document.getElementById(action === "register" ? "btn-cloud-register" : "btn-cloud-login");
+  if (isReg) {
+    if (password.length < 6) {
+      if (msgEl) msgEl.textContent = "密码长度至少为 6 位";
+      return;
+    }
+    if (password !== password2) {
+      if (msgEl) msgEl.textContent = "两次输入的密码不一致";
+      return;
+    }
+  }
+  const btn = document.getElementById(isReg ? "btn-cloud-register" : "btn-cloud-login");
   if (btn) btn.disabled = true;
   try {
-    const ep = action === "register" ? "/api/cloud/register" : "/api/cloud/login";
+    const ep = isReg ? "/api/cloud/register" : "/api/cloud/login";
     const res = await api(ep, {
       method: "POST",
       body: JSON.stringify({ email, password }),
     });
     state.settings = res.settings || state.settings;
+    // Registration returns a live JWT and logs the user straight into the inner beta page
     renderCloudAccountState({
       logged_in: true,
       user: res.user,
       store_url: res.store_url,
     });
-    const pwdEl = document.getElementById("cloud-auth-pwd");
-    if (pwdEl) pwdEl.value = "";
+    ["cloud-reg-pwd", "cloud-reg-pwd2", "cloud-login-pwd"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.value = "";
+    });
     await loadUsageSummary();
-    showToast(action === "register" ? "内测注册成功，请留意邮箱通知添加微信" : "内测账号已登录");
+    showToast(isReg ? "已登记内测并自动登录，未来一周请留意邮件邀请获取额度" : "内测账号已登录");
   } catch (err) {
     if (msgEl) msgEl.textContent = err.message || "请求失败";
   } finally {
@@ -8667,8 +8712,14 @@ async function handleCloudAuthSubmit(action) {
   }
 }
 
-document.getElementById("btn-cloud-login")?.addEventListener("click", () => handleCloudAuthSubmit("login"));
-document.getElementById("btn-cloud-register")?.addEventListener("click", () => handleCloudAuthSubmit("register"));
+document.getElementById("cloud-register-form")?.addEventListener("submit", (e) => {
+  e.preventDefault();
+  handleCloudAuthSubmit("register");
+});
+document.getElementById("cloud-login-form")?.addEventListener("submit", (e) => {
+  e.preventDefault();
+  handleCloudAuthSubmit("login");
+});
 document.getElementById("btn-cloud-refresh")?.addEventListener("click", () => refreshCloudAccountLive(false));
 document.getElementById("btn-cloud-logout")?.addEventListener("click", async () => {
   try {

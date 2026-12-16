@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>大A下周关灯吗？</title>
-  <link rel="stylesheet" href="static/styles.css?v=20261216m7" />
+  <link rel="stylesheet" href="static/styles.css?v=20261216m8" />
 </head>
 <body>
   <div class="window-root">
@@ -435,10 +435,12 @@
           <h3 id="settings-modal-title">模型和费用</h3>
         </div>
         <div class="modal-header-actions">
-          <button type="button" class="beta-brand-btn ed-header-pill-btn" id="btn-open-beta-token" title="注册加入内测获取算力 Token">
-            <svg class="beta-brand-mark" width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path d="M12 2.4L20.8 12L12 21.6L3.2 12L12 2.4Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
-              <path d="M12 7.6L16.0 12L12 16.4L8.0 12L12 7.6Z" fill="currentColor"/>
+          <button type="button" class="beta-brand-btn ed-header-pill-btn" id="btn-open-beta-token" title="注册登录，加入内测获得算力额度">
+            <svg class="beta-brand-mark" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="8" width="18" height="4" rx="1"></rect>
+              <path d="M12 8v13"></path>
+              <path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"></path>
+              <path d="M7.5 8a2.5 2.5 0 0 1 0-5A4.8 8 0 0 1 12 8a4.8 8 0 0 1 4.5-5 2.5 2.5 0 0 1 0 5"></path>
             </svg>
             <span class="beta-brand-text" id="beta-brand-btn-text">内测获Token</span>
           </button>
@@ -860,50 +862,82 @@
     </div>
   </div>
 
-  <!-- Modal: Beta Token Registration & Account (Editorial Magazine Sheet) -->
+  <!-- Modal: Beta Token Registration & Account (Editorial Magazine Sheet with Distinct Register & Login Views) -->
   <div class="modal-backdrop modal-backdrop-top" id="modal-beta-token">
     <div class="modal modal-settings-compact ed-settings-modal beta-token-modal">
       <div class="modal-header ed-settings-masthead">
         <div class="beta-modal-title-row">
-          <svg class="beta-brand-mark" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <path d="M12 2.4L20.8 12L12 21.6L3.2 12L12 2.4Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
-            <path d="M12 7.6L16.0 12L12 16.4L8.0 12L12 7.6Z" fill="currentColor"/>
+          <svg class="beta-brand-mark" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="8" width="18" height="4" rx="1"></rect>
+            <path d="M12 8v13"></path>
+            <path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"></path>
+            <path d="M7.5 8a2.5 2.5 0 0 1 0-5A4.8 8 0 0 1 12 8a4.8 8 0 0 1 4.5-5 2.5 2.5 0 0 1 0 5"></path>
           </svg>
-          <h3>内测获Token</h3>
+          <h3 id="beta-modal-title">内测获Token</h3>
         </div>
         <button type="button" class="icon-close ed-icon-ghost-btn" data-close-modal="modal-beta-token" title="关闭">✕</button>
       </div>
       <div class="modal-scroll-body ed-settings-body">
-        <!-- 未登录：注册加入内测 / 登录 -->
+        <!-- 未登录：独立的「注册内测」与「账号登录」两个不同视图 -->
         <div id="cloud-guest-box" class="form-stack ed-beta-stack">
-          <div class="ed-beta-card">
+          <div class="ed-beta-card ed-beta-card-warm">
             <div class="ed-beta-top-meta">
-              <span>◇ BETA ACCESS</span>
+              <span>BETA ACCESS</span>
               <span>GEMINI 4</span>
             </div>
-            <p class="ed-beta-prose">注册登记内测邮箱，我们将通过邮件邀请您添加微信并发放算力额度。</p>
+            <p class="ed-beta-prose">注册登录，加入内测获得算力额度。</p>
             <div class="ed-beta-dashed-rule" aria-hidden="true"></div>
           </div>
-          <label class="field ed-config-field">
-            <span>邮箱</span>
-            <input type="email" id="cloud-auth-email" placeholder="name@example.com" autocomplete="email" />
-          </label>
-          <label class="field ed-config-field">
-            <span>密码</span>
-            <input type="password" id="cloud-auth-pwd" placeholder="输入至少 6 位密码" autocomplete="current-password" />
-          </label>
-          <div class="cloud-auth-msg" id="cloud-auth-msg"></div>
-          <div class="ed-beta-actions-row">
-            <button type="button" class="pill-btn ghost sm" id="btn-cloud-login">已有账号登录</button>
-            <button type="button" class="pill-btn primary sm" id="btn-cloud-register">注册加入内测</button>
+
+          <div class="ed-auth-tabs" role="tablist" aria-label="注册或登录切换">
+            <button type="button" class="ed-auth-tab is-active" id="tab-cloud-register" data-auth-mode="register">注册内测</button>
+            <button type="button" class="ed-auth-tab" id="tab-cloud-login" data-auth-mode="login">账号登录</button>
           </div>
+
+          <!-- 页面 A：注册页面（两次密码输入，注册完直接自动登录） -->
+          <form id="cloud-register-form" class="form-stack ed-auth-pane">
+            <label class="field ed-config-field">
+              <span>邮箱</span>
+              <input type="email" id="cloud-reg-email" placeholder="name@example.com" autocomplete="email" required />
+            </label>
+            <label class="field ed-config-field">
+              <span>设置密码</span>
+              <input type="password" id="cloud-reg-pwd" placeholder="输入至少 6 位密码" autocomplete="new-password" required />
+            </label>
+            <label class="field ed-config-field">
+              <span>确认密码</span>
+              <input type="password" id="cloud-reg-pwd2" placeholder="再次输入密码确认" autocomplete="new-password" required />
+            </label>
+            <div class="cloud-auth-msg" id="cloud-reg-msg"></div>
+            <div class="ed-beta-actions-row">
+              <button type="button" class="ed-auth-switch-link" id="btn-switch-to-login">已有账号？去登录 →</button>
+              <button type="submit" class="pill-btn primary sm" id="btn-cloud-register">注册并登录</button>
+            </div>
+          </form>
+
+          <!-- 页面 B：登录页面（仅邮箱与单次密码） -->
+          <form id="cloud-login-form" class="form-stack ed-auth-pane" style="display:none;">
+            <label class="field ed-config-field">
+              <span>邮箱</span>
+              <input type="email" id="cloud-login-email" placeholder="输入已注册的邮箱" autocomplete="email" required />
+            </label>
+            <label class="field ed-config-field">
+              <span>密码</span>
+              <input type="password" id="cloud-login-pwd" placeholder="输入登录密码" autocomplete="current-password" required />
+            </label>
+            <div class="cloud-auth-msg" id="cloud-login-msg"></div>
+            <div class="ed-beta-actions-row">
+              <button type="button" class="ed-auth-switch-link" id="btn-switch-to-register">还没有账号？注册内测 →</button>
+              <button type="submit" class="pill-btn primary sm" id="btn-cloud-login">登录</button>
+            </div>
+          </form>
         </div>
 
-        <!-- 已登录：额度状态与启用开关 -->
+        <!-- 已登录：内测额度状态页 -->
         <div id="cloud-user-box" class="form-stack ed-beta-stack" style="display:none;">
-          <div class="ed-beta-card">
+          <div class="ed-beta-card ed-beta-card-warm">
             <div class="ed-beta-top-meta">
-              <span>◇ CLOUD CREDITS</span>
+              <span>BETA CREDITS</span>
               <span class="ed-beta-status-pill" id="cloud-user-mode-pill">待启用</span>
             </div>
             <div class="ed-beta-balance-line">
@@ -912,7 +946,7 @@
             </div>
             <div class="ed-beta-dashed-rule" aria-hidden="true"></div>
             <div class="cloud-email-line" id="cloud-user-email-txt">--</div>
-            <div class="ed-beta-hint" id="cloud-user-status-hint">已登记内测，请留意邮件邀请添加微信获取额度</div>
+            <div class="ed-beta-hint" id="cloud-user-status-hint">已登记内测，未来一周请留意邮件邀请获取额度</div>
           </div>
           <div class="ed-beta-actions-row">
             <div style="display:flex; gap:6px;">
@@ -927,6 +961,6 @@
   </div>
 
   <div class="toast" id="toast"></div>
-  <script src="static/app.js?v=20261216m7"></script>
+  <script src="static/app.js?v=20261216m8"></script>
 </body>
 </html>
