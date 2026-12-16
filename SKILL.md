@@ -71,6 +71,8 @@ Any AI agent modifying or porting this system **MUST preserve** the following 9 
 | `src/tracking/exporter.py` | Self-contained Markdown dossier exporter (`export_prediction_markdown`). |
 | `src/app/server.py` | FastAPI application, SSE streaming (`/api/debate/stream`), CRUD routes for watchlist, trades, predictions, midweek checks, reviews, memories, settings, usage summary, and prompts. |
 | `src/app/static/` | Vanilla HTML/CSS/JS single-page workbench (`index.html`, `styles.css`, `app.js`) — frameless desktop topbar, HTML5 Canvas K-line/intraday chart, poker-fan weekly card stack, editorial magazine report view, and mobile 3-pane touch navigation. |
+| `src/xr_bridge.py` | Persistent `asyncio` event-loop RPC facade shared with Kotlin (`PythonBridge.kt`) inside the PICO OS 6 Spatial APK (`pico-xr/`), exposing the exact 45-source fetcher, multi-market quotes/K-lines, `T+1` ledger, and 2-round deliberation engine with zero business-logic forking. |
+| `pico-xr/` & `pico-xr/skills/` | Native **PICO OS 6 Multi-Window Spatial Computing Client** (`com.aenua.lightsout.xr`, Spatial SDK `6.3.4`, Chaquopy Python 3.12) + **5 hardware-verified PICO OS 6 SpatialUI choreography & 90Hz GPU optimization skills** (indexed in `pico-xr/SKILL.md`). |
 
 ---
 

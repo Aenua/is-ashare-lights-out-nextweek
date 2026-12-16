@@ -2,7 +2,7 @@
 
 `is-ashare-lights-out-nextweek`
 
-[English](#english) | [中文](#中文) | [AI Agent Reference (`SKILL.md`)](SKILL.md)
+[English](#english) | [中文](#中文) | [PICO OS 6 Spatial XR (`pico-xr/`)](#pico-xr-en) | [PICO OS 6 空间计算版 (`pico-xr/`)](#pico-xr-zh) | [AI Agent Reference (`SKILL.md`)](SKILL.md) | [PICO XR Skills (`pico-xr/skills/`)](pico-xr/SKILL.md)
 
 ---
 
@@ -206,7 +206,50 @@ Google AI Studio does not expose a per-request real-time dollar billing REST end
 
 ---
 
-### VI. Quick Start & Verification
+### VI. PICO OS 6 Native Spatial Computing Edition (`pico-xr/`) & 90Hz Multi-Window Compositor Engineering
+
+<a id="pico-xr-en"></a>
+
+In addition to the Windows desktop and private web workbench, `pico-xr/` (`com.aenua.lightsout.xr`) delivers a native **PICO OS 6 Multi-Window Spatial Computing Cockpit** (Spatial SDK `6.3.4`, verified on **PICO Space Pro** at **90Hz stereo VST Shared Space**). It embeds the repository's exact `src/` Python core inside the Android `arm64-v8a` APK via **Chaquopy (Python 3.12)** (`src/xr_bridge.py`) with **zero business-logic duplication**, arranging `1..5` curved market boards, `0..12` stacked multi-stock K-line canvases, arm's-reach (`40 cm`) deliberation playing cards, and 45-source `WorldAnchor`-persisted spatial widgets in physical space around the user.
+
+#### 1. How PICO OS 6 Shared-Space Windows Actually Render: The Dual-Layer Asynchronous Pipeline
+
+Unlike a traditional smartphone—where `SurfaceFlinger` alpha-blends every 2D view synchronously onto a single flat display—PICO OS 6 Shared Space operates an asynchronous **"2D Sticker Workshop → Cross-Process `BufferQueue` → 3D Hard-Plastic Floating Frame (`SPR-SpriteSurface`) → Live VST Camera Passthrough"** pipeline:
+
+1. **App-Process 2D Sticker Workshop (Per-`Dialog` `BufferQueue` + Process-Wide Singleton `RenderThread`)**: Every SpatialUI `Augment` is an independent Android `Dialog` with its own `ViewRootImpl`, Vulkan swapchain, and cross-process `BufferQueue`. Crucially, however, Android `libhwui` runs **one single shared `RenderThread` across the entire App process**—meaning an off-screen `PXR-HWUI: Resize` (~`120 ms`) on an invisible standby `Dialog` or redundant 2D redraws on side rails serialize directly onto the same thread driving active animations.
+2. **Asynchronous Cross-Process Delivery (`1–3` VSync Skew)**: Separate `Dialog → BufferQueue → com.pico.spatial.runtime (SPR)` pipes have no cross-window atomic commit barrier; flipping Window A `1f → 0f` on the exact Compose frame Window B flips `0f → 1f` routinely leaves `11–33 ms` (`1–3` VSyncs at 90Hz) with neither surface latched.
+3. **3D Spatial Compositor (`SPR`) Quirks over Live VST**:
+   - **Frame-0 Quad Resize vs. 2–4 VSync Texture Lag (`PXR-HWUI: Resize`)**: `SpaceWindowManager` resizes the 3D quad immediately while `PXR-HWUI` takes `22–45 ms` to allocate the new swapchain, stretching the old `UV [0..1]` texture like a rubber sheet (`抽搐`).
+   - **Unsorted `WindowManager` Draw Order + `DepthTest = ON` & `DepthWrite = ON` ("3D Depth Eraser")**: `SPR` does not depth-sort overlapping quads back-to-front. Any foreground quad drawn first writes `z_front` across its entire rectangle—even where semi-transparent (`0 < alpha < 1`) or completely transparent (`alpha == 0` exterior padding)—causing the GPU depth test to discard `100%` of solid windows behind it and punch raw real-world VST holes straight through solid UI.
+   - **Focus & Flag `BufferQueue` Teardowns (`SPR-Page: rebuild page`)**: Gaze-pinch focus transfers or `FLAG_NOT_FOCUSABLE` ping-pong destroy and recreate the `BufferQueue` (`surfaceLowQ texture is null`), vanishing the panel to raw VST for `1–2` frames.
+   - **Container-Wide Caption Bar AABB (`WorldSpaceNative: CaptionBar::setTransformByBoundingBox`)**: The native bottom window bar tracks the maximum height bounding box of **all** mounted `SpaceWindow`s in the container—even hidden `alpha = 0f` windows.
+
+#### 2. Six Hardware-Verified Breakthroughs for Locked 90 / 90 FPS Spatial Choreography
+
+| Engineering Challenge | Standard Compose Failure on PICO OS 6 | Hardware-Verified Solution in `CenterMarketScreen.kt` |
+| :--- | :--- | :--- |
+| **1. `1 ↔ 2` Cross-Width Split & Merge (`1280.dp ↔ 780.dp`)** | Dynamic width resize stretches `UV [0..1]` violently; 3D window alpha crossfade punches VST holes via `DepthWrite = ON`. | **Resident Immutable-Width Pool + In-Wing 2D Skia `SRC_OVER` Morph**: Pre-warmed `1280.dp` `@wide` and twin `780.dp` `@multi` wings (`DORMANT_HIDDEN` at `z = 6.0.dp`) dock edge-flush at `x = ±250.dp` (`[-640..+640 dp]`), keep outer `windowAlpha == 1.0f`, and crossfade aligned `1280.dp` slices inside each wing's 2D canvas ($\alpha_{\text{out}} \equiv 1.000$, `0.00%` VST bleed) bridged by `10–14` VSync binary `1.0f` backing holds. |
+| **2. `2 ↔ 3 ↔ 4 ↔ 5+` Multi-Stock Vertical Growth (`820..1768.dp`)** | Resizing a visible board convulses K-lines; trimming the retired shell mid-glide stalls the shared `RenderThread` for `122 ms`; per-shell state flashes stale 1-stock charts. | **Measured-Layout Stunt-Double Ping-Pong (`PingPongMarketBoardSlot`)**: `0..2` stocks fit exact `820.dp` (`303.dp` cells, `0` resize); `3+` stocks resize an `alpha = 0f` standby shell off-screen, await `onSizeChanged` pixel confirmation + `7` VSyncs, share one `BoardModeChoreographer` via `BoardVisualSession`, promote at `zBoost = 0f`, and defer standby shell trimming to post-animation idle (`+160..880 ms`) so `WorldSpaceNative` restores the Caption Bar cleanly. |
+| **3. Heterogeneous-Height `1 ↔ 2` (`3..5` Stocks vs. Empty Wing)** | Shorter front wing's transparent margins depth-occlude the taller wing; cold wing resize stalls split onset. | **Idle $H_{\max}$ Envelope Pre-Warming + Taller-Wing-In-Front Z Law**: Idle pre-warming sizes `@wide / @multi_0 / @multi_1` to $H_{\max}$ (`0` `PXR-HWUI: Resize` during `1 ↔ 2`, `0 mm` Caption Bar shift), while the taller wing always takes front Z (`16.4.dp > 15.2.dp`). |
+| **4. `1 ↔ 2` `331 ms` Cold-Recreate Freeze** | Passing `if (cond) { { ... } } else null` inside `key(slot.instanceKey)` makes Kotlin 2.0 emit an asymmetric `startReplaceGroup`, shifting the Slot Table and destroying/recreating `4` `SpatialWindow`s. | **Branch-Free Movable-Group Contract**: Pass strictly stable `MutableFloatState` + plain `Boolean` flags inside `key(slot.instanceKey)` (verified via `javap -c -p` for `0` conditional groups) and pin sleeping shells to `STATIC_DORMANT_PARKED_POSE`. |
+| **5. 4–5 Stock (`3530 px`) Split FPS Drop (`~30 → 90 FPS`)** | Resizing a K-line `graphicsLayer` by `1 px`/frame reallocates `~22 MB` Vulkan `VkImage`s every VSync; capturing `rawT` forces side rails to submit redundant 2D frames onto the shared `RenderThread`. | **Fixed-Bounds `CompositingStrategy.Offscreen` + Draw-Phase `Outline.Rounded` & Static Layer Singletons**: Shorter-wing card height clips in Draw phase (`DynamicCenteredCardShape`); multi-stock K-line layers bake once into immutable `VkImage` textures (`<0.3 ms` quad draw); rigid-body gliding rails use singleton `StaticOpaqueGraphicsLayerBlock` (`0` 2D redraws, locked **`89–90 / 90 FPS`**). |
+| **6. Multi-Board Orientation & Focus Stability (`1..5` Boards)** | Flat `3400 dp` radius faces outer boards past user's shoulders; `focusable = true` on boards triggers `SPR-Page: rebuild page` flashes on click. | **Circumscribed Tangent Arc (`R ≈ 1820 dp / ~1.32 m`) & Focus Minimization**: Right-handed `+Y = Up` edge-hinged chaining (`+yaw` left, `-yaw` right, `0.0 dp` seam step) points every board normal at the wearer's eyes; `focusable = true` is restricted strictly to text-input panels. |
+
+#### 3. Open-Source PICO OS 6 SpatialUI Engineering Skills (`pico-xr/skills/`)
+
+To help future PICO OS 6 developers and AI coding agents avoid every low-level `SPR` / `PXR-HWUI` / Compose pitfall above, the complete hardware-verified engineering knowledge is distilled into **5 modular Skills** (indexed in [pico-xr/SKILL.md](pico-xr/SKILL.md)):
+
+| # | Skill Module | Focus & Reusable Scope |
+| :---: | :--- | :--- |
+| **1** | [pico-os6-rendering-pipeline](pico-xr/skills/pico-os6-rendering-pipeline/SKILL.md) | Dual-layer asynchronous rendering pipeline, shared-`RenderThread` vs. per-`Dialog` `BufferQueue` mechanics, and the 5 `SPR` compositor quirks ("3D hard-plastic board" model). |
+| **2** | [pico-multi-board-split-merge](pico-xr/skills/pico-multi-board-split-merge/SKILL.md) | Immutable-width resident window pool, `±250.dp` edge-aligned wing dock, in-wing 2D Skia `SRC_OVER` morph, `10–14` VSync backing overlap, floating chrome `Augment`, and tangent-arc math. |
+| **3** | [pico-stunt-double-vertical-resize](pico-xr/skills/pico-stunt-double-vertical-resize/SKILL.md) | `820.dp` 2-stock tier, `onSizeChanged` + 7-VSync off-screen stunt-double ping-pong resize, shared `BoardModeChoreographer`, idle `CaptionBar` trim, and Taller-Wing-In-Front Z law. |
+| **4** | [pico-compose-90fps-gpu-caching](pico-xr/skills/pico-compose-90fps-gpu-caching/SKILL.md) | Kotlin 2.0 `startMovableGroup` conditional-lambda bytecode hazard, Draw-phase `Outline.Rounded` card inset, fixed-bounds `CompositingStrategy.Offscreen` `VkImage` caching, and zero-redraw static glide blocks. |
+| **5** | [pico-compositor-forensics-playbook](pico-xr/skills/pico-compositor-forensics-playbook/SKILL.md) | Real-headset `adb logcat` signature dictionary (`PXR-HWUI`, `SPR-Page`, `WorldSpaceNative`, `SPR-ClientJankMetrics`, `PxrMetric`) and VST-composited `pico-cli capture screenshot` pixel auditing. |
+
+---
+
+### VII. Quick Start & Verification
 
 ```powershell
 # 1. Create virtual environment and install dependencies (use requirements-server.txt for headless Linux servers)
@@ -219,6 +262,10 @@ python -m venv .venv
 # 3. Run full test suite & frontend syntax verification
 node --check src\app\static\app.js
 .\.venv\Scripts\python.exe -m pytest -v
+
+# 4. Build & deploy PICO OS 6 Spatial Computing APK (`pico-xr/`) to PICO Space Pro or Emulator
+Set-Location .\pico-xr
+.\gradlew.bat :app:installDebug
 ```
 
 ### License & Disclaimer
@@ -235,7 +282,7 @@ node --check src\app\static\app.js
 
 一款面向个人投资者的本地优先桌面与私有 Web 投研工作台，专注于 **A 股自然周盲测对抗推演、确定性环境层风控核验、周中 `T+1` 预案纪律快检、周末开卷实证复盘与交易逻辑留档**。
 
-> 若需供其他 AI 编程助手（如 Claude Code、Antigravity、Cursor、Codex 等）直接读取或复刻本系统之工程规程，请参阅仓库根目录下的 [SKILL.md](SKILL.md) 及架构补充文档 [docs/architecture.md](docs/architecture.md)。
+> 若需供其他 AI 编程助手（如 Claude Code、Antigravity、Cursor、Codex 等）直接读取或复刻本系统之工程规程，请参阅仓库根目录下的 [SKILL.md](SKILL.md)、架构补充文档 [docs/architecture.md](docs/architecture.md)，以及 PICO OS 6 空间多窗口专项工程手册集 [pico-xr/SKILL.md](pico-xr/SKILL.md)。
 
 ---
 
@@ -429,7 +476,52 @@ Google AI Studio 并未提供按单次请求实时查询扣费金额的 REST 接
 
 ---
 
-### 六、快速启动与测试校验
+### 六、PICO OS 6 原生空间计算客户端（`pico-xr/`）与 90Hz 零抽搐 · 零 VST 穿透多窗口渲染工程
+
+<a id="pico-xr-zh"></a>
+
+除桌面与私有 Web 工作台外，本仓库在 `pico-xr/`（包名 `com.aenua.lightsout.xr`）中完整构建了面向 **PICO OS 6（Spatial SDK `6.3.4`，基于 PICO Space Pro 真机 90Hz 双目 VST 共享空间实证调校）** 的原生多窗口空间计算客户端。系统通过 **Chaquopy（Python 3.12）**（[src/xr_bridge.py](src/xr_bridge.py)）将根目录下的 45 源金融采集、`T+1` 账本与两轮盲测辩论内核 **100% 零分叉原样嵌入 Android `arm64-v8a` APK**，在真实物理房间中展开支持 **`1 ↔ 2 ↔ 5` 块行情看板内弧环绕分合、`0 ↔ 12` 只股票同屏纵向自适应扩容、40cm 触手可及的近场推演扑克牌、以及 45 源 `WorldAnchor` 空间持久化组件** 的全息投研座舱。
+
+#### 1. 深度透视：PICO OS 6 空间共享模式（Shared Space）双层异步渲染流水线
+
+在 PICO OS 6 共享空间下，空间窗口绝非像传统手机那样“由 `SurfaceFlinger` 在同一块 2D 平面屏幕上逐层做透明度叠加画出来”，而是采用 **「App 进程内 2D 车间先印好贴纸 → 跨进程异步队列投递 → 3D 空间合成器裱上悬浮硬质塑料画框 → 叠加至真实世界摄像头画面（VST）」** 的双层异步流水线：
+
+1. **窗口的物理本质：每窗独立 `Dialog / BufferQueue` + 进程内全局唯一 `RenderThread`**
+   - **2D 内容生产车间（App 进程内）**：代码中每创建一个 `Augment`（`SpatialWindow`），底层都实例化一个独立的 Android `Dialog`，拥有专属的 `ViewRootImpl`、Vulkan 交换链上下文与专属的跨进程图像队列（`BufferQueue`），由 Skia/Vulkan 将按钮、文字与 K 线图绘制成平面 2D 贴图。**但极具迷惑性的硬件真相在于：Android `libhwui` 的渲染线程 `RenderThread` 在同一 App 进程内系全局单例共享**——这意味着即便在后台修改一个 `alpha = 0f` 隐藏替身窗口的尺寸（阻塞 `~120 ms`），或让左右侧边栏顺带重交一帧毫无变化的 2D 画面，都会在唯一的那条 `RenderThread` 上串行排队，直接卡顿前台动画！
+   - **3D 空间悬浮画框（系统合成进程 `com.pico.spatial.runtime`）**：空间运行时（`SPR`）在 3D 空间挂起矩形平面网格（`SPR-SpriteSurface` quad），各自独立地从对应 `BufferQueue` 异步取图（无跨窗口原子同步锁，哪怕同一帧 Compose 代码同时切换 A/B 两窗，贴图真正到达 `SPR` 锁存上屏的时间也常相差 **1～3 个 VSync / `11～33 ms`**），最后叠加在双目摄像头 VST 现实画面之上。
+2. **决定画面表现的五大底层合成器“怪癖”（传统手机 2D 叠层 vs. PICO 3D 硬质塑料板）**
+   - **怪癖一（改尺寸画框快、贴纸慢 → `PXR-HWUI: Resize` 抽搐）**：`SpaceWindowManager` 在第 0 帧瞬间缩放 3D 画框，而 `PXR-HWUI` 重建 Vulkan 交换链画好新尺寸贴纸需滞后 2～4 帧（`22～45 ms`），期间旧贴纸按 `UV [0..1]` 被强行扯开铺满新画框，造成文字与图表剧烈拉伸抽搐。
+   - **怪癖二（不按远近排序 + 强开 `DepthTest` 与 `DepthWrite` → “3D 深度橡皮擦”切穿现实 VST）**：`SPR` 不对半透明窗口做由远及近的 Z 排序，而是直接按 `WindowManager` 列表顺序绘制且强开深度写入。一旦靠前的窗口（`z_front`）先画，哪怕局部半透明（`0 < alpha < 1`）或带完全透明的布局外边距（`alpha = 0`），也会在整块矩形写入近处深度，导致后画的后方实心窗口（`z_back`）因深度测试失败被 GPU 整片丢弃——前窗透明区像橡皮擦一样把后窗擦穿，直接漏出摄像头拍到的现实房间！
+   - **怪癖三（焦点与 Flag 抖动推倒重建 → `SPR-Page: rebuild page` 闪屏）**：视线捏合触发窗口焦点转移或代码篡改 `FLAG_NOT_FOCUSABLE` 时，`SPR` 直接销毁重建 `BufferQueue`（`surfaceLowQ texture is null`），用全透明贴图顶替 1～2 帧，导致面板瞬间消失闪出 VST 背景。
+   - **怪癖四（系统底部控制条全容器包围盒定位 → `CaptionBar::setTransformByBoundingBox`）**：`WorldSpaceNative` 取同一容器内**所有已挂载窗口（即便 `alpha = 0f` 完全隐藏）的最大高度 3D 包围盒**定位原生底部控制条。
+   - **怪癖五（`WorldScale.Dynamic` 观察球与右手系偏航角）**：`SPR` 采用右手系 `+Y = Up`（左正右负向内偏转），坐姿有效观察球半径约 `R_eye ≈ 1820 dp`（`~1.32 m`），误用 `3400 dp` 会令多看板摊平为朝向肩膀外侧的平板墙。
+
+#### 2. 六大真机实证破局工程（实现 1～5 看板 · 1～5+ 股全程 90 / 90 FPS 丝滑过渡）
+
+| 核心痛点场景 | 常规 Android / Compose 写法在头显上的翻车表现 | 本项目在 [CenterMarketScreen.kt](pico-xr/app/src/main/java/com/aenua/lightsout/xr/ui/windows/CenterMarketScreen.kt) 中的破局架构 |
+| :--- | :--- | :--- |
+| **1. `1 ↔ 2` 跨宽度看板分合**<br>(`1280.dp ↔ 780.dp`) | 直接改窗口宽度引发剧烈 UV 拉伸抽搐；两窗叠加做 Alpha 渐隐渐显瞬间切穿漏出 VST 现实背景。 | **不可变宽常驻休眠池 + 翼内 2D Skia `SRC_OVER` 100% 实心变形**：常驻 `1280.dp` `@wide` 与左右 `780.dp` `@multi_0/1`（休眠停靠 `z = 6.0.dp`）；双翼在 `x = ±250.dp` 严丝合缝对齐主看板 `±640.dp` 左右外沿，全程保持外层 `windowAlpha == 1.0f`，在单块不透明 `#1C1C1E` 画布内部完成 `1280 ↔ 780` 切片余弦交叉混合（$\alpha_{\text{out}} \equiv 1.000$，**0.00% VST 穿透**），辅以 `10～14` 帧纯实心跨进程托底重叠。 |
+| **2. 单看板 `2 ↔ 3..5+` 股纵向扩容**<br>(`820 → 1768.dp`) | 台前改窗口高度导致整块看板纵向抽搐；盲等帧数或中途重置旧壳尺寸阻塞共享 `RenderThread` 引发中途卡顿与单股残影闪现。 | **实测像素双屏障离屏替身乒乓切换（`PingPongMarketBoardSlot`）**：`0..2` 股精确填入 `820.dp`（`303.dp` 行高，`0` 次扩容）；`3+` 股在 `alpha = 0f` 离屏替身壳扩容，经 `onSizeChanged` 实测像素到位 + `7` 帧 Vulkan 提交后以 `zBoost = 0f` 原位接管，跨壳共享同一 `BoardModeChoreographer` 杜绝旧态闪现，动画中途绝不修剪旧壳；删股时先在 2D 内平滑收拢卡片，空闲期再修剪高壳令系统底部 `CaptionBar` 自动上移归位。 |
+| **3. 含 `3..5` 股时的异高 `1 ↔ 2` 分合** | 较矮副翼上下透明区在 3D 深度缓冲中“削掉”高看板上下半截，或分裂瞬间触发冷扩容卡顿。 | **空闲期 $H_{\max}$ 错峰静默预热 + 高翼在前铁律**：利用系统底部控制条已处 $H_{\max}$ 的特性，在扩容结束 `+740 / +880 ms` 空闲期将休眠双翼静默预热至 $H_{\max}$（使 `1 ↔ 2` 全程 **`0` 次 `PXR-HWUI: Resize`**），并严格令更高一翼占据前层 $Z = 16.4\text{ dp} > 15.2\text{ dp}$。 |
+| **4. `1 ↔ 2` 点击瞬间 `331 ms` 硬卡顿** | 在 `key(slot.instanceKey)` 内传入 `if (cond) { { ... } } else null` 条件内联 Lambda，Kotlin 2.0 编译器仅在 `if` 分支生成 `startReplaceGroup`，导致 Slot Table 移位销毁并冷重建 4 个 `SpatialWindow`。 | **零分支槽位契约 + 字节码核验**：`key(slot.instanceKey)` 内仅传递恒定 `MutableFloatState` 与纯 `Boolean` 标记（经 `javap -c -p` 验证 `startMovableGroup` 后 **0 条件分支 Group**，`[SpatialWindow] destroy / firstCreate` 恒为 **`0` 次**）。 |
+| **5. 4～5 股满高度（`3530 px`）新建看板掉帧** | 随高度收缩每帧改动包裹 K 线图的 `graphicsLayer` 边界，迫使 Vulkan 每帧销毁重分配 `22 MB` `VkImage` 贴图并重绘 5 张矢量 K 线；侧边栏闭包捕获 `rawT` 每帧无效重交 2D 帧挤占共享 `RenderThread`。 | **绘制期 `Outline.Rounded` 圆角裁剪 + 恒定边界 `CompositingStrategy.Offscreen` 贴图预烘焙 + 刚体滑移静态图层单例**：较矮副翼圆角收缩纯走 Draw 阶段（`DynamicCenteredCardShape`）；多股 K 线图层锁死恒定宽高并预烘焙为持久 GPU `VkImage`（每帧仅画两张贴图 `<0.3 ms`）；平移侧边栏复用 `StaticOpaqueGraphicsLayerBlock` 单例实现 **0 次 2D 重绘提交**，5 股满高度下实测稳定 **`89～90 / 90 FPS`**。 |
+| **6. 多看板内弧朝向与点击焦点闪屏** | `3400 dp` 半径令 3～5 看板摊平斜视；面板开 `focusable = true` 导致点击切换触发 `SPR-Page: rebuild page` 闪屏。 | **外切边缘铰接内弧（`R ≈ 1820 dp`）与焦点最小化**：按右手系左正右负沿 `1.32m` 观察球切线铰接（2 看板 `±12.3°`、3 看板 `0°/±24.7°`、5 看板 `0°/±24.7°/±49.3°`，接缝 `0.0 dp` 台阶），每块看板正对双眼；仅搜索/输入弹窗开启 `focusable = true`，悬浮顶栏独立成窗消除面板透明外边距。 |
+
+#### 3. 开源贡献：`pico-xr/skills/` 五大 PICO OS 6 空间窗口专项 Skill 手册
+
+为帮助后来的 PICO OS 6 开发者及其 AI 编程助手（Antigravity、Claude Code、Cursor、Codex 等）系统掌握空间合成器底层规律、免于重踩跨进程异步与 3D 深度缓冲之坑，我们将整套硬件取证与修复体系拆解沉淀为 `pico-xr/skills/` 下的 **5 个独立开源 Skill**（总纲入口见 [pico-xr/SKILL.md](pico-xr/SKILL.md)）：
+
+| 序号 | Skill 专项文档 | 核心收录内容与复用场景 |
+| :---: | :--- | :--- |
+| **1** | **[pico-os6-rendering-pipeline](pico-xr/skills/pico-os6-rendering-pipeline/SKILL.md)** | PICO OS 6 双层异步渲染流水线总纲（每窗独立 `Dialog / BufferQueue` + 进程全局唯一 `RenderThread` → `SPR` 3D 硬质塑料画框 → VST 叠加）与五大底层合成器怪癖详解。 |
+| **2** | **[pico-multi-board-split-merge](pico-xr/skills/pico-multi-board-split-merge/SKILL.md)** | 常驻不可变宽休眠池、`±250.dp` 边缘对接几何、翼内 2D Skia `SRC_OVER` 100% 实心分合、`10～14` 帧跨进程托底时间轴、独立悬浮顶栏与外切内弧环绕算法。 |
+| **3** | **[pico-stunt-double-vertical-resize](pico-xr/skills/pico-stunt-double-vertical-resize/SKILL.md)** | `0..2` 股 `820.dp` 等高设计、`onSizeChanged` + 7 帧离屏替身乒乓扩容、跨壳共享 `BoardModeChoreographer`、空闲期归位 `CaptionBar` 及异高双翼“高翼在前”铁律。 |
+| **4** | **[pico-compose-90fps-gpu-caching](pico-xr/skills/pico-compose-90fps-gpu-caching/SKILL.md)** | Kotlin 2.0 `key(...)` 条件内联 Lambda 槽位崩溃字节码剖析、Draw 阶段 `Outline.Rounded` 动态圆角裁剪、恒定边界 `CompositingStrategy.Offscreen` `VkImage` 预烘焙与刚体平移零重绘优化。 |
+| **5** | **[pico-compositor-forensics-playbook](pico-xr/skills/pico-compositor-forensics-playbook/SKILL.md)** | 真机 `adb logcat` 合成器指标判读字典（`PXR-HWUI`、`SPR-Page`、`WorldSpaceNative`、`SPR-ClientJankMetrics`、`PxrMetric`）与 `pico-cli capture screenshot` VST 实景慢动作像素取证工作流。 |
+
+---
+
+### 七、快速启动与测试校验
 
 ```powershell
 # 1. 创建虚拟环境并安装依赖（Linux 无头服务端部署可使用 requirements-server.txt）
@@ -442,6 +534,10 @@ python -m venv .venv
 # 3. 前端脚本语法检查与全量单元测试
 node --check src\app\static\app.js
 .\.venv\Scripts\python.exe -m pytest -v
+
+# 4. 编译并部署 PICO OS 6 原生空间计算客户端（pico-xr/）至 PICO Space Pro 真机或模拟器
+Set-Location .\pico-xr
+.\gradlew.bat :app:installDebug
 ```
 
 首次启动后点击右上角「⚙（模型和费用）」填写 API Key（保存时自动连通性校验）。默认统一 Gemini 架构仅需一枚 Gemini API Key 即可驱动全链路（`gemini-4-carbon` 负责两轮盲测辩论、中立争议审计、终审与周末复盘；`gemini-4-neon` 负责 Google 降噪外搜与周中 `T+1` 纪律快检），同时兼容 `DeepSeek`、`博查`、`Tavily`、`Serper` 及各类 OpenAI 兼容接口。

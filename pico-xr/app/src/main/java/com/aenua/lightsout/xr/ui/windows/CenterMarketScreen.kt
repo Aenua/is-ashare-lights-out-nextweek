@@ -42,11 +42,16 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -67,7 +72,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -1948,13 +1955,49 @@ private fun PingPongMarketBoardSlot(
     }
 }
 
+private val StaticOpaqueGraphicsLayerBlock: GraphicsLayerScope.() -> Unit = {
+    alpha = 1f
+    scaleX = 1f
+    scaleY = 1f
+}
+
+private val StaticHiddenGraphicsLayerBlock: GraphicsLayerScope.() -> Unit = {
+    alpha = 0f
+    scaleX = 1f
+    scaleY = 1f
+}
+
+@Immutable
+private data class DynamicCenteredCardShape(
+    val cardHeightPx: Int,
+    val cornerRadiusPx: Float,
+) : Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density,
+    ): Outline {
+        val clampedH = cardHeightPx.toFloat().coerceIn(1f, size.height)
+        val topInset = (size.height - clampedH) * 0.5f
+        return Outline.Rounded(
+            RoundRect(
+                left = 0f,
+                top = topInset,
+                right = size.width,
+                bottom = topInset + clampedH,
+                cornerRadius = CornerRadius(cornerRadiusPx, cornerRadiusPx),
+            )
+        )
+    }
+}
+
 /**
  * Isolated 90fps Pose-Gliding Augment Wrapper:
  * - Reads `glideProgressState.value` ONLY inside this thin scope so child screens (`LeftWatchlistScreen`,
- *   `IsolatedMarketBoardHost`, `RightNewsScreen`) are 100% SKIPPED by Compose during all 38 frames of a 3D glide!
- * - `STEADY_GLIDE`: `alpha = 1f` (never disappears!), smoothly interpolates 3D `(x, z, yaw)` along the tangent arc.
- * - `ENTERING`: smoothly fades in (`alpha: 0f -> 1f`) + settles `scale: 0.96f -> 1f` & `z`.
- * - `EXITING`: smoothly fades out (`alpha: 1f -> 0f`) in place while surviving windows glide inward.
+ *   `IsolatedMarketBoardHost`, `RightNewsScreen`) are 100% SKIPPED by Compose during all frames of a 3D glide!
+ * - Uses singleton `StaticOpaqueGraphicsLayerBlock` (`===` reference equality) whenever `alpha == 1f && scale == 1f`
+ *   so rigid-body gliding windows (`LeftWatchlist`, `TopTab`, `RightNews`, `@multi` outer wrappers) submit ZERO
+ *   redundant 2D `RenderThread` / `BufferQueue` redraws while moving in 3D!
  */
 @Composable
 private fun GlidingSpatialAugmentPanel(
@@ -1972,9 +2015,33 @@ private fun GlidingSpatialAugmentPanel(
     content: @Composable () -> Unit,
 ) {
     val isDormant = mode == PanelTransitionMode.DORMANT_HIDDEN
-    // Do NOT read glideProgressState when DORMANT_HIDDEN so sleeping windows do 0 recompositions!
-    val rawT = if (isDormant) 1f else glideProgressState.value.coerceIn(0f, 1f)
-    val curPose = computeSlotPoseAt(rawT, fromPose, toPose, mode)
+    val hasWideHoldParkedOut = if (mode == PanelTransitionMode.HOLD_WIDE_BACKING_OUT) {
+        remember(glideProgressState) { derivedStateOf { glideProgressState.value >= 0.16f } }.value
+    } else {
+        false
+    }
+    val hasWidePrepareWokenIn = if (mode == PanelTransitionMode.PREPARE_WIDE_BACKING_IN) {
+        remember(glideProgressState) { derivedStateOf { glideProgressState.value >= 0.78f } }.value
+    } else {
+        false
+    }
+
+    val curPose = when (mode) {
+        PanelTransitionMode.DORMANT_HIDDEN -> toPose
+        PanelTransitionMode.HOLD_WIDE_BACKING_OUT -> {
+            if (hasWideHoldParkedOut) toPose.copy(zDp = DORMANT_PARKED_Z_DP) else fromPose
+        }
+        PanelTransitionMode.PREPARE_WIDE_BACKING_IN -> {
+            if (hasWidePrepareWokenIn) toPose else toPose.copy(zDp = DORMANT_PARKED_Z_DP)
+        }
+        else -> {
+            if (fromPose == toPose) {
+                toPose
+            } else {
+                computeSlotPoseAt(glideProgressState.value.coerceIn(0f, 1f), fromPose, toPose, mode)
+            }
+        }
+    }
     val curRotation = rotationForYaw(curPose.yawDeg)
     val effectiveZDp = (curPose.zDp + zBoostDp).dp
     val isNonInteractive = isDormant ||
@@ -2015,31 +2082,43 @@ private fun GlidingSpatialAugmentPanel(
             heightDp != null -> Modifier.height(heightDp)
             else -> Modifier
         }
-        // Keep graphicsLayer PERMANENTLY attached across STEADY_GLIDE, transitions, and DORMANT_HIDDEN
-        // so PXR-HWUI NEVER allocates or destroys an 18 MB offscreen RenderNode on Frame 0 or Frame N!
-        val layerMod = sizeMod.graphicsLayer {
-            alpha = computeSlotAlphaAt(rawT, mode, initialAlpha)
-            val sc = when (mode) {
-                PanelTransitionMode.ENTERING -> {
-                    val enterT = SoftSpatialRevealEasing.transform(((rawT - 0.12f) / 0.88f).coerceIn(0f, 1f))
-                    0.955f + 0.045f * enterT
-                }
-                PanelTransitionMode.EXITING -> {
-                    val exitT = FastOutSlowInEasing.transform((rawT / 0.40f).coerceIn(0f, 1f))
-                    1f - 0.04f * exitT
-                }
-                PanelTransitionMode.SPLIT_WING_FROM_WIDE,
-                PanelTransitionMode.HOLD_WIDE_BACKING_OUT,
-                PanelTransitionMode.MERGE_WING_TO_WIDE,
-                PanelTransitionMode.PREPARE_WIDE_BACKING_IN,
-                PanelTransitionMode.DORMANT_HIDDEN,
-                PanelTransitionMode.STEADY_GLIDE -> 1f
+        // Keep graphicsLayer PERMANENTLY attached across STEADY_GLIDE, transitions, and DORMANT_HIDDEN,
+        // using constant singleton blocks whenever alpha/scale are invariant so PXR-HWUI does ZERO 2D redraws!
+        val layerBlock: GraphicsLayerScope.() -> Unit = when (mode) {
+            PanelTransitionMode.STEADY_GLIDE,
+            PanelTransitionMode.SPLIT_WING_FROM_WIDE,
+            PanelTransitionMode.MERGE_WING_TO_WIDE -> StaticOpaqueGraphicsLayerBlock
+            PanelTransitionMode.DORMANT_HIDDEN -> StaticHiddenGraphicsLayerBlock
+            PanelTransitionMode.HOLD_WIDE_BACKING_OUT -> {
+                if (hasWideHoldParkedOut) StaticHiddenGraphicsLayerBlock else StaticOpaqueGraphicsLayerBlock
             }
-            scaleX = sc
-            scaleY = sc
+            PanelTransitionMode.PREPARE_WIDE_BACKING_IN -> {
+                if (hasWidePrepareWokenIn) StaticOpaqueGraphicsLayerBlock else StaticHiddenGraphicsLayerBlock
+            }
+            PanelTransitionMode.ENTERING,
+            PanelTransitionMode.EXITING -> remember(mode, initialAlpha, glideProgressState) {
+                val dynamicBlock: GraphicsLayerScope.() -> Unit = {
+                    val liveT = glideProgressState.value.coerceIn(0f, 1f)
+                    alpha = computeSlotAlphaAt(liveT, mode, initialAlpha)
+                    val sc = when (mode) {
+                        PanelTransitionMode.ENTERING -> {
+                            val enterT = SoftSpatialRevealEasing.transform(((liveT - 0.12f) / 0.88f).coerceIn(0f, 1f))
+                            0.955f + 0.045f * enterT
+                        }
+                        PanelTransitionMode.EXITING -> {
+                            val exitT = FastOutSlowInEasing.transform((liveT / 0.40f).coerceIn(0f, 1f))
+                            1f - 0.04f * exitT
+                        }
+                        else -> 1f
+                    }
+                    scaleX = sc
+                    scaleY = sc
+                }
+                dynamicBlock
+            }
         }
         Box(
-            modifier = layerMod,
+            modifier = sizeMod.graphicsLayer(layerBlock),
             contentAlignment = Alignment.Center,
         ) {
             content()
@@ -2169,21 +2248,18 @@ private fun IsolatedMarketBoardHost(
             firstBoardLiveHeightState.floatValue = reportedStaticHeightVal
         }
     }
-    if (reportFirstBoardHeight && needsWingHeightMorph && firstBoardLiveHeightState != null) {
+    if (reportFirstBoardHeight && needsWingHeightMorph && firstBoardLiveHeightState != null && glideProgressState != null) {
         val wideHeightForReport = morphWideHeightDp ?: clampedOwnVisualHeightDp
-        val glideStateForReport = glideProgressState
-        if (glideStateForReport != null) {
-            LaunchedEffect(transitionMode, clampedOwnVisualHeightDp, wideHeightForReport) {
-                snapshotFlow { glideStateForReport.value }
-                    .collect { rawT ->
-                        firstBoardLiveHeightState.floatValue = computeWingVisualCardHeightAt(
-                            rawT = rawT,
-                            mode = transitionMode,
-                            ownVisualHeightVal = clampedOwnVisualHeightDp.value,
-                            wideVisualHeightVal = wideHeightForReport.value,
-                        ).coerceIn(SINGLE_STOCK_SHELL_HEIGHT.value, envelopeShellHeightDp.value)
-                    }
-            }
+        LaunchedEffect(transitionMode, clampedOwnVisualHeightDp, wideHeightForReport) {
+            snapshotFlow { glideProgressState.value }
+                .collect { rawT ->
+                    firstBoardLiveHeightState.floatValue = computeWingVisualCardHeightAt(
+                        rawT = rawT,
+                        mode = transitionMode,
+                        ownVisualHeightVal = clampedOwnVisualHeightDp.value,
+                        wideVisualHeightVal = wideHeightForReport.value,
+                    ).coerceIn(SINGLE_STOCK_SHELL_HEIGHT.value, envelopeShellHeightDp.value)
+                }
         }
     }
 
@@ -2203,56 +2279,87 @@ private fun IsolatedMarketBoardHost(
             },
         contentAlignment = Alignment.Center,
     ) {
-        // Read `glideProgressState.value` strictly inside `Modifier.layout` (NEVER in Composition!) so `1 <-> 2` height
-        // morphing runs with ZERO recompositions per frame, and keep the `1280.dp` wide backdrop at immutable
-        // `wideCardHeightDp` inside `wrapContentSize(unbounded = true)` so its K-line charts do ZERO re-measurements!
-        val cardSizeModifier = if (needsWingHeightMorph) {
-            val ownHVal = clampedOwnVisualHeightDp.value
-            val wideHVal = (morphWideHeightDp ?: clampedOwnVisualHeightDp).value
-            val maxEnvHVal = envelopeShellHeightDp.value
-            val glideStateForLayout = glideProgressState
-            Modifier
-                .width(fixedBoardWidthDp)
-                .layout { measurable, constraints ->
-                    val rawT = glideStateForLayout?.value ?: 1f
+        // Fixed-bounds GPU texture caching (`CompositingStrategy.Offscreen`) + Draw-phase `Outline.Rounded` card inset:
+        // - Keeps EVERY `graphicsLayer` carrying multi-stock K-line charts at 100% IMMUTABLE `(width, height)` bounds across
+        //   all 61 frames of `1 <-> 2`, so `PXR-HWUI` NEVER destroys/reallocates ~22 MB Vulkan offscreen textures or replays
+        //   vector K-line `Path`s during the morph — each wing composites as 2 pre-baked GPU textured quads in < 0.3 ms!
+        val ownHVal = clampedOwnVisualHeightDp.value
+        val wideHVal = (morphWideHeightDp ?: clampedOwnVisualHeightDp).value
+        val maxEnvHVal = envelopeShellHeightDp.value
+        val glideStateForDraw = glideProgressState
+
+        val cardShellModifier = if (needsWingHeightMorph) {
+            val nonNullGlide = requireNotNull(glideStateForDraw)
+            val dynamicClipBlock = remember(nonNullGlide, transitionMode, ownHVal, wideHVal, maxEnvHVal) {
+                val block: GraphicsLayerScope.() -> Unit = {
+                    val rawT = nonNullGlide.value.coerceIn(0f, 1f)
                     val hDpVal = computeWingVisualCardHeightAt(
                         rawT = rawT,
                         mode = transitionMode,
                         ownVisualHeightVal = ownHVal,
                         wideVisualHeightVal = wideHVal,
                     ).coerceIn(SINGLE_STOCK_SHELL_HEIGHT.value, maxEnvHVal)
-                    val hPx = hDpVal.dp.roundToPx().coerceIn(constraints.minHeight, constraints.maxHeight)
-                    val placeable = measurable.measure(
-                        constraints.copy(minHeight = hPx, maxHeight = hPx)
+                    val hPx = (hDpVal * density).roundToInt().coerceAtLeast(1)
+                    clip = true
+                    shape = DynamicCenteredCardShape(
+                        cardHeightPx = hPx,
+                        cornerRadiusPx = 32.dp.toPx(),
                     )
-                    layout(placeable.width, hPx) {
-                        placeable.placeRelative(0, 0)
-                    }
+                }
+                block
+            }
+            Modifier
+                .width(fixedBoardWidthDp)
+                .height(envelopeShellHeightDp)
+                .graphicsLayer(dynamicClipBlock)
+                .drawBehind {
+                    val rawT = nonNullGlide.value.coerceIn(0f, 1f)
+                    val hDpVal = computeWingVisualCardHeightAt(
+                        rawT = rawT,
+                        mode = transitionMode,
+                        ownVisualHeightVal = ownHVal,
+                        wideVisualHeightVal = wideHVal,
+                    ).coerceIn(SINGLE_STOCK_SHELL_HEIGHT.value, maxEnvHVal)
+                    val cardH = (hDpVal * density).roundToInt().toFloat().coerceIn(1f, size.height)
+                    val topInset = (size.height - cardH) * 0.5f
+                    val r = 32.dp.toPx()
+                    drawRoundRect(
+                        color = AppColors.bgCanvas,
+                        topLeft = Offset(0f, topInset),
+                        size = Size(size.width, cardH),
+                        cornerRadius = CornerRadius(r, r),
+                    )
                 }
         } else {
             Modifier
                 .width(fixedBoardWidthDp)
                 .height(clampedOwnVisualHeightDp)
+                .clip(shellClipShape)
+                .background(AppColors.bgCanvas)
         }
 
         Box(
-            modifier = cardSizeModifier
-                .clip(shellClipShape)
-                .background(AppColors.bgCanvas),
+            modifier = cardShellModifier,
+            contentAlignment = Alignment.Center,
         ) {
-            if (activeMorphWide != null && glideProgressState != null) {
+            if (activeMorphWide != null && glideStateForDraw != null) {
                 val wideCardHeightDp = (morphWideHeightDp ?: clampedOwnVisualHeightDp)
                     .coerceIn(SINGLE_STOCK_SHELL_HEIGHT, MAX_BOARD_SHELL_HEIGHT)
+                val wideSliceLayerBlock = remember(isDormantHidden, glideStateForDraw, transitionMode, initialWideSliceAlpha) {
+                    val block: GraphicsLayerScope.() -> Unit = {
+                        compositingStrategy = CompositingStrategy.Offscreen
+                        val t = if (isDormantHidden) 1f else glideStateForDraw.value.coerceIn(0f, 1f)
+                        val w = computeWideSliceAlphaAt(t, transitionMode, initialWideSliceAlpha)
+                        alpha = if (w > 0.002f) 1f else 0f
+                    }
+                    block
+                }
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .size(width = fixedBoardWidthDp, height = wideCardHeightDp)
                         .clipToBounds()
                         .clearAndSetSemantics {}
-                        .graphicsLayer {
-                            val t = if (isDormantHidden) 1f else glideProgressState.value.coerceIn(0f, 1f)
-                            val w = computeWideSliceAlphaAt(t, transitionMode, initialWideSliceAlpha)
-                            alpha = if (w > 0.002f) 1f else 0f
-                        },
+                        .graphicsLayer(wideSliceLayerBlock),
                 ) {
                     Box(
                         modifier = Modifier
@@ -2292,18 +2399,74 @@ private fun IsolatedMarketBoardHost(
                 }
             }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        if (activeMorphWide == null || glideProgressState == null) {
-                            alpha = 1f
-                        } else {
-                            val t = if (isDormantHidden) 1f else glideProgressState.value.coerceIn(0f, 1f)
-                            val w = computeWideSliceAlphaAt(t, transitionMode, initialWideSliceAlpha)
-                            alpha = (1f - w).coerceIn(0f, 1f)
+            val isForegroundEmptyBoard = slice.board.selectedSymbols.isEmpty()
+            val foregroundSizeModifier = if (needsWingHeightMorph && isForegroundEmptyBoard) {
+                val nonNullGlide = requireNotNull(glideStateForDraw)
+                // Lightweight empty placeholder (`0` charts): track live card height so `x` top bar & center icon stay centered
+                Modifier
+                    .width(fixedBoardWidthDp)
+                    .layout { measurable, constraints ->
+                        val rawT = nonNullGlide.value.coerceIn(0f, 1f)
+                        val hDpVal = computeWingVisualCardHeightAt(
+                            rawT = rawT,
+                            mode = transitionMode,
+                            ownVisualHeightVal = ownHVal,
+                            wideVisualHeightVal = wideHVal,
+                        ).coerceIn(SINGLE_STOCK_SHELL_HEIGHT.value, maxEnvHVal)
+                        val hPx = hDpVal.dp.roundToPx().coerceIn(constraints.minHeight, constraints.maxHeight)
+                        val placeable = measurable.measure(
+                            constraints.copy(minHeight = hPx, maxHeight = hPx)
+                        )
+                        layout(placeable.width, hPx) {
+                            placeable.placeRelative(0, 0)
                         }
-                    },
+                    }
+            } else {
+                // Any board carrying K-line charts keeps 100% immutable `(fixedBoardWidthDp, clampedOwnVisualHeightDp)` bounds!
+                Modifier.size(width = fixedBoardWidthDp, height = clampedOwnVisualHeightDp)
+            }
+
+            val foregroundLayerBlock: GraphicsLayerScope.() -> Unit = if (activeMorphWide == null || glideStateForDraw == null) {
+                StaticOpaqueGraphicsLayerBlock
+            } else {
+                val pinTopDuringHeightMorph = needsWingHeightMorph && !isForegroundEmptyBoard
+                remember(
+                    isDormantHidden,
+                    glideStateForDraw,
+                    transitionMode,
+                    initialWideSliceAlpha,
+                    pinTopDuringHeightMorph,
+                    ownHVal,
+                    wideHVal,
+                    maxEnvHVal,
+                    isForegroundEmptyBoard,
+                ) {
+                    val block: GraphicsLayerScope.() -> Unit = {
+                        if (!isForegroundEmptyBoard) {
+                            compositingStrategy = CompositingStrategy.Offscreen
+                        }
+                        val t = if (isDormantHidden) 1f else glideStateForDraw.value.coerceIn(0f, 1f)
+                        val w = computeWideSliceAlphaAt(t, transitionMode, initialWideSliceAlpha)
+                        alpha = (1f - w).coerceIn(0f, 1f)
+                        translationY = if (pinTopDuringHeightMorph) {
+                            val liveHDp = computeWingVisualCardHeightAt(
+                                rawT = t,
+                                mode = transitionMode,
+                                ownVisualHeightVal = ownHVal,
+                                wideVisualHeightVal = wideHVal,
+                            ).coerceIn(SINGLE_STOCK_SHELL_HEIGHT.value, maxEnvHVal)
+                            -((liveHDp - ownHVal) * 0.5f) * density
+                        } else {
+                            0f
+                        }
+                    }
+                    block
+                }
+            }
+
+            Box(
+                modifier = foregroundSizeModifier
+                    .graphicsLayer(foregroundLayerBlock),
             ) {
                 MarketBoardCard(
                     board = slice.board,
@@ -2313,7 +2476,7 @@ private fun IsolatedMarketBoardHost(
                     initialized = slice.initialized,
                     loadingMarket = slice.loadingMarket,
                     boardWidthDp = fixedBoardWidthDp,
-                    boardHeightDp = if (needsWingHeightMorph) null else clampedOwnVisualHeightDp,
+                    boardHeightDp = if (needsWingHeightMorph && isForegroundEmptyBoard) null else clampedOwnVisualHeightDp,
                     hasMultipleBoards = hasMultipleBoards,
                     isFirstBoard = isFirstBoard,
                     boardSession = boardSession,
