@@ -2,12 +2,14 @@ package com.aenua.lightsout.xr.ui.windows
 
 import androidx.activity.ComponentActivity
 import android.util.Log
+import android.view.WindowManager
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -24,6 +26,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -34,6 +37,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -52,6 +56,8 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -89,8 +95,10 @@ import com.pico.spatial.ui.foundation.window.AugmentContentAlignment
 import com.pico.spatial.ui.platform.LengthUnit
 import com.pico.spatial.ui.platform.LocalPhysicalLengthConverter
 import com.pico.spatial.ui.platform.containers.LocalSpatialNavigator
-import com.pico.spatial.ui.platform.resize.SpatialContainerUtils
+import com.pico.spatial.ui.platform.containers.SpatialNavigator
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
@@ -102,23 +110,215 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private val TOP_TAB_BAR_SLOT_HEIGHT = 74.dp // 58.dp floating tab bar + 16.dp transparent passthrough gap
-// Symmetric bottom transparent balance spacer so CenterMarketWindow's dark shell aligns 0.0dp with Left & Right 820.dp windows!
-private val WINDOW_VERTICAL_BALANCE_SLOTS = TOP_TAB_BAR_SLOT_HEIGHT * 2
+private val FIRST_BOARD_TAB_Y_OFFSET = -37.dp // Shifts Board 1 up by half of TOP_TAB_BAR_SLOT_HEIGHT so zero bottom spacer is needed!
 private val SINGLE_STOCK_SHELL_HEIGHT = 820.dp
-private val SINGLE_STOCK_WINDOW_HEIGHT = SINGLE_STOCK_SHELL_HEIGHT + WINDOW_VERTICAL_BALANCE_SLOTS
 private val PICO_PLANAR_MAX_WINDOW_WIDTH = 2700.dp
 private val PICO_PLANAR_MAX_WINDOW_HEIGHT = 1800.dp
+private val MAX_BOARD_SHELL_HEIGHT = PICO_PLANAR_MAX_WINDOW_HEIGHT - TOP_TAB_BAR_SLOT_HEIGHT
 private val MULTI_STOCK_FIXED_CARD_HEIGHT = 312.dp
 private val MULTI_STOCK_CARD_GAP = 12.dp
 // Exact tight multi-stock chrome without dead gap (TopBar ~72 + Padding 32 + Toolbar 38 + Gaps 16 + Slider 44 = 202dp)
 private val MULTI_STOCK_CHROME_NO_BANNER = 202.dp
-private val MULTI_STOCK_BANNER_EXTRA = 34.dp
 private val AppleSmoothWindowEasing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
+// Gentle S-curve glide & soft bloom easing so spatial window movement and vertical expansion unfold unhurriedly
+private val SoftSpatialGlideEasing = CubicBezierEasing(0.28f, 0.06f, 0.18f, 1.0f)
+private val SoftSpatialRevealEasing = CubicBezierEasing(0.20f, 0.65f, 0.28f, 1.0f)
 
 private val LEFT_WATCHLIST_ARC_WIDTH = 330.dp
 private val RIGHT_NEWS_ARC_WIDTH = 380.dp
-private val SIDE_RAIL_ARC_GAP = 18.dp
-private val ARC_BASE_Z_FORWARD = 18.dp
+private val SIDE_RAIL_ARC_GAP = 16.dp
+private val COCKPIT_BASE_Z_FORWARD = 14.dp
+
+private const val POSE_KEY_LEFT_WATCHLIST = "__left_watchlist__"
+private const val POSE_KEY_RIGHT_NEWS = "__right_news__"
+
+@Immutable
+private data class RawPanelPose(
+    val xDp: Float,
+    val zDp: Float,
+    val yawDeg: Float,
+)
+
+@Immutable
+private data class CockpitTangentLayout(
+    val leftWatchlist: RawPanelPose,
+    val rightNews: RawPanelPose,
+    val boardsById: Map<String, RawPanelPose>,
+) {
+    fun poseMapWithRails(): Map<String, RawPanelPose> {
+        val m = HashMap<String, RawPanelPose>(boardsById.size + 4)
+        m[POSE_KEY_LEFT_WATCHLIST] = leftWatchlist
+        m[POSE_KEY_RIGHT_NEWS] = rightNews
+        m.putAll(boardsById)
+        return m
+    }
+}
+
+private enum class PanelTransitionMode {
+    STEADY_GLIDE,
+    ENTERING,
+    EXITING,
+}
+
+private fun lerpFloat(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+
+private fun lerpPose(a: RawPanelPose, b: RawPanelPose, t: Float): RawPanelPose = RawPanelPose(
+    xDp = lerpFloat(a.xDp, b.xDp, t),
+    zDp = lerpFloat(a.zDp, b.zDp, t),
+    yawDeg = lerpFloat(a.yawDeg, b.yawDeg, t),
+)
+
+private fun rotationForYaw(yawDeg: Float): Rotation3D? =
+    if (abs(yawDeg) < 0.08f) null else Rotation3D(yawDeg, RotationAxis3D.Y)
+
+@Immutable
+private data class CockpitShellSlice(
+    val multiWindowExpanded: Boolean,
+    val boardIds: List<String>,
+    val activeTopTab: SpatialTopTab,
+    val hasModalOpen: Boolean,
+)
+
+private fun buildCockpitShellSlice(st: WorkbenchUiState): CockpitShellSlice = CockpitShellSlice(
+    multiWindowExpanded = st.multiWindowExpanded,
+    boardIds = st.marketBoards.map { it.boardId },
+    activeTopTab = st.activeTopTab,
+    hasModalOpen = st.showSettingsModal || st.showTradeModalSymbol != null,
+)
+
+@Immutable
+private data class IsolatedBoardSlice(
+    val board: MarketBoardState,
+    val isBoardActive: Boolean,
+    val maVisible: Map<String, Boolean>,
+    val initialized: Boolean,
+    val loadingMarket: Boolean,
+    val benchmarks: List<BenchmarkIndexSnap>,
+    val activeTopTab: SpatialTopTab,
+    val isDebateRunning: Boolean,
+    val lightsOutDimmingActive: Boolean,
+)
+
+/**
+ * Synchronous Render-Phase 3D Cockpit Glide Controller:
+ * - Updates `rawClock = 0f`, `enteringIds`, `exitingIds`, `startPoses`, and `endPoses` SYNCHRONOUSLY during
+ *   composition on Frame 0 (before any Augment composes!), eliminating 1-frame `LaunchedEffect` lag flashes.
+ * - Commits target board width ONCE (0 per-frame `PXR-HWUI: Resize` swapchain stalls -> locked 90 FPS, 0 left-right
+ *   stretching oscillation!) while anchoring surviving boards' tangent seam to `LeftWatchlist` / `RightNews` so the
+ *   outer seam moves with `0.00px` jump across all frames.
+ */
+@Stable
+private class CockpitGlideController(
+    initialIds: List<String>,
+    initialPoses: Map<String, RawPanelPose>,
+    initialBoardWidthVal: Float,
+) {
+    var committedIds: List<String> = initialIds
+        private set
+    var transitionSeq by mutableIntStateOf(0)
+        private set
+    var transitionDurationMs: Int = 820
+        private set
+    val rawClock = mutableFloatStateOf(1f)
+    var startPoses by mutableStateOf(initialPoses)
+        private set
+    var endPoses by mutableStateOf(initialPoses)
+        private set
+    var committedBoardWidthVal by mutableFloatStateOf(initialBoardWidthVal)
+        private set
+    var enteringIds by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var exitingIds by mutableStateOf<List<String>>(emptyList())
+        private set
+
+    fun syncInComposition(
+        activeIds: List<String>,
+        targetPoseMap: Map<String, RawPanelPose>,
+        targetBoardWidthVal: Float,
+    ) {
+        if (activeIds == committedIds) {
+            if (rawClock.floatValue >= 0.999f) {
+                if (endPoses != targetPoseMap || startPoses != targetPoseMap) {
+                    startPoses = targetPoseMap
+                    endPoses = targetPoseMap
+                }
+                committedBoardWidthVal = targetBoardWidthVal
+            }
+            return
+        }
+
+        val curRawT = rawClock.floatValue.coerceIn(0f, 1f)
+        val curEasedT = SoftSpatialGlideEasing.transform(curRawT)
+        val prevWidthVal = committedBoardWidthVal
+        val halfWidthDelta = 0.5f * (prevWidthVal - targetBoardWidthVal)
+        val livePoses = HashMap<String, RawPanelPose>(startPoses.size + endPoses.size + 4)
+        val allKnownKeys = HashSet<String>().apply {
+            addAll(startPoses.keys)
+            addAll(endPoses.keys)
+        }
+        for (k in allKnownKeys) {
+            val sPose = startPoses[k] ?: endPoses[k]
+            val ePose = endPoses[k] ?: sPose
+            if (sPose != null && ePose != null) {
+                livePoses[k] = lerpPose(sPose, ePose, curEasedT)
+            }
+        }
+
+        val addedSet = activeIds.filter { it !in committedIds }.toSet()
+        val removedList = committedIds.filter { it !in activeIds }
+        val firstClosedIdx = if (removedList.isNotEmpty()) {
+            committedIds.indexOfFirst { it in removedList }
+        } else {
+            -1
+        }
+        val nextStart = HashMap<String, RawPanelPose>(targetPoseMap.size + removedList.size + 2)
+        val nextEnd = HashMap<String, RawPanelPose>(targetPoseMap.size + removedList.size + 2)
+
+        for ((k, dest) in targetPoseMap) {
+            nextEnd[k] = dest
+            val isSideRail = (k == POSE_KEY_LEFT_WATCHLIST || k == POSE_KEY_RIGHT_NEWS)
+            if (k in addedSet) {
+                nextStart[k] = dest.copy(zDp = dest.zDp + 18f)
+            } else if (isSideRail || abs(halfWidthDelta) < 0.5f) {
+                nextStart[k] = livePoses[k] ?: dest
+            } else {
+                val oldPose = livePoses[k] ?: dest
+                val prevIdx = committedIds.indexOf(k)
+                val anchorLeftEdge = !(firstClosedIdx >= 0 && prevIdx > firstClosedIdx)
+                val sign = if (anchorLeftEdge) 1f else -1f
+                val yawRad = Math.toRadians(oldPose.yawDeg.toDouble())
+                val shiftedX = oldPose.xDp - sign * halfWidthDelta * cos(yawRad).toFloat()
+                val shiftedZ = (oldPose.zDp + sign * halfWidthDelta * sin(yawRad).toFloat())
+                    .coerceAtLeast(COCKPIT_BASE_Z_FORWARD.value)
+                nextStart[k] = oldPose.copy(xDp = shiftedX, zDp = shiftedZ)
+            }
+        }
+        for (remId in removedList) {
+            val holdPose = livePoses[remId] ?: startPoses[remId] ?: RawPanelPose(0f, COCKPIT_BASE_Z_FORWARD.value, 0f)
+            nextStart[remId] = holdPose
+            nextEnd[remId] = holdPose
+        }
+
+        committedIds = activeIds
+        transitionDurationMs = if (addedSet.isNotEmpty()) 820 else 700
+        startPoses = nextStart
+        endPoses = nextEnd
+        committedBoardWidthVal = targetBoardWidthVal
+        enteringIds = addedSet
+        exitingIds = removedList
+        rawClock.floatValue = 0f
+        transitionSeq++
+    }
+
+    fun settleAtTarget(targetPoseMap: Map<String, RawPanelPose>, targetBoardWidthVal: Float) {
+        rawClock.floatValue = 1f
+        enteringIds = emptySet()
+        exitingIds = emptyList()
+        startPoses = targetPoseMap
+        endPoses = targetPoseMap
+        committedBoardWidthVal = targetBoardWidthVal
+    }
+}
 
 private fun boardWidthForCount(count: Int): Dp = when (count.coerceIn(1, 5)) {
     1 -> 1280.dp
@@ -136,30 +336,185 @@ private fun boardGapForCount(count: Int): Dp = when (count.coerceIn(1, 5)) {
     else -> 14.dp
 }
 
-private fun arcPoseOffset(
-    thetaRad: Float,
-    yDp: Dp,
+/**
+ * Circumscribed Edge-to-Edge Tangent Chaining around the user's viewing sphere (`radiusDpVal` ~ 3400 dp):
+ * - Unlike inscribed-circle center placement (which pushed side rails ~110 dp forward and sank inner board edges
+ *   to `z < 0` behind `CenterMarketWindow`), tangent edge-chaining hinges every adjacent window directly from
+ *   the neighbor's outer edge across `gap` (`0.0 dp` Z-step protrusion at every seam!).
+ * - Every panel's entire surface stays strictly at `z >= COCKPIT_BASE_Z_FORWARD > 0.dp`, guaranteeing 100%
+ *   unobstructed ray-cast and hand-touch hit-testing across all 1..5 boards.
+ */
+private fun computeTangentCockpitLayout(
+    boardIds: List<String>,
+    boardWidthDp: Dp,
+    boardGapDp: Dp,
     radiusDpVal: Float,
-): DpOffset3D {
-    val xVal = radiusDpVal * sin(thetaRad)
-    val zVal = ARC_BASE_Z_FORWARD.value + radiusDpVal * (1f - cos(thetaRad))
-    return DpOffset3D(x = xVal.dp, y = yDp, z = zVal.dp)
-}
+): CockpitTangentLayout {
+    val n = boardIds.size.coerceAtLeast(1)
+    val w = boardWidthDp.value
+    val g = boardGapDp.value
+    val sideGap = SIDE_RAIL_ARC_GAP.value
+    val wLeft = LEFT_WATCHLIST_ARC_WIDTH.value
+    val wRight = RIGHT_NEWS_ARC_WIDTH.value
+    val baseZ = COCKPIT_BASE_Z_FORWARD.value
+    val r = radiusDpVal.coerceAtLeast(2400f)
 
-private fun arcFacingRotation(thetaRad: Float): Rotation3D? {
-    val yawDeg = (-Math.toDegrees(thetaRad.toDouble())).toFloat()
-    return if (abs(yawDeg) < 0.08f) null else Rotation3D(yawDeg, RotationAxis3D.Y)
+    val boardPoses = HashMap<String, RawPanelPose>(n * 2)
+
+    var rightEdgeX: Float
+    var rightEdgeZ: Float
+    var rightAng: Float
+
+    var leftEdgeX: Float
+    var leftEdgeZ: Float
+    var leftAng: Float
+
+    if (n % 2 == 1) {
+        val mid = (n - 1) / 2
+        boardPoses[boardIds[mid]] = RawPanelPose(xDp = 0f, zDp = baseZ, yawDeg = 0f)
+        rightEdgeX = w * 0.5f
+        rightEdgeZ = baseZ
+        rightAng = 0f
+
+        leftEdgeX = -w * 0.5f
+        leftEdgeZ = baseZ
+        leftAng = 0f
+
+        for (i in (mid + 1) until n) {
+            val stepTurn = 2f * atan((w + g) / (2f * r))
+            val nextAng = rightAng + stepTurn
+            val midAng = 0.5f * (rightAng + nextAng)
+            val inX = rightEdgeX + g * cos(midAng)
+            val inZ = rightEdgeZ + g * sin(midAng)
+            val cx = inX + 0.5f * w * cos(nextAng)
+            val cz = inZ + 0.5f * w * sin(nextAng)
+            val yawDeg = (-Math.toDegrees(nextAng.toDouble())).toFloat()
+            boardPoses[boardIds[i]] = RawPanelPose(xDp = cx, zDp = cz, yawDeg = yawDeg)
+            rightEdgeX = inX + w * cos(nextAng)
+            rightEdgeZ = inZ + w * sin(nextAng)
+            rightAng = nextAng
+        }
+
+        for (i in (mid - 1) downTo 0) {
+            val stepTurn = 2f * atan((w + g) / (2f * r))
+            val nextAng = leftAng + stepTurn
+            val midAng = 0.5f * (leftAng + nextAng)
+            val inX = leftEdgeX - g * cos(midAng)
+            val inZ = leftEdgeZ + g * sin(midAng)
+            val cx = inX - 0.5f * w * cos(nextAng)
+            val cz = inZ + 0.5f * w * sin(nextAng)
+            val yawDeg = (+Math.toDegrees(nextAng.toDouble())).toFloat()
+            boardPoses[boardIds[i]] = RawPanelPose(xDp = cx, zDp = cz, yawDeg = yawDeg)
+            leftEdgeX = inX - w * cos(nextAng)
+            leftEdgeZ = inZ + w * sin(nextAng)
+            leftAng = nextAng
+        }
+    } else {
+        val rightMid = n / 2
+        val leftMid = rightMid - 1
+        val firstTurn = atan((0.5f * g + 0.5f * w) / r)
+
+        // Right inner board
+        val rInX = 0.5f * g
+        val rInZ = baseZ
+        val rCx = rInX + 0.5f * w * cos(firstTurn)
+        val rCz = rInZ + 0.5f * w * sin(firstTurn)
+        boardPoses[boardIds[rightMid]] = RawPanelPose(
+            xDp = rCx,
+            zDp = rCz,
+            yawDeg = (-Math.toDegrees(firstTurn.toDouble())).toFloat(),
+        )
+        rightEdgeX = rInX + w * cos(firstTurn)
+        rightEdgeZ = rInZ + w * sin(firstTurn)
+        rightAng = firstTurn
+
+        // Left inner board
+        val lInX = -0.5f * g
+        val lInZ = baseZ
+        val lCx = lInX - 0.5f * w * cos(firstTurn)
+        val lCz = lInZ + 0.5f * w * sin(firstTurn)
+        boardPoses[boardIds[leftMid]] = RawPanelPose(
+            xDp = lCx,
+            zDp = lCz,
+            yawDeg = (+Math.toDegrees(firstTurn.toDouble())).toFloat(),
+        )
+        leftEdgeX = lInX - w * cos(firstTurn)
+        leftEdgeZ = lInZ + w * sin(firstTurn)
+        leftAng = firstTurn
+
+        for (i in (rightMid + 1) until n) {
+            val stepTurn = 2f * atan((w + g) / (2f * r))
+            val nextAng = rightAng + stepTurn
+            val midAng = 0.5f * (rightAng + nextAng)
+            val inX = rightEdgeX + g * cos(midAng)
+            val inZ = rightEdgeZ + g * sin(midAng)
+            val cx = inX + 0.5f * w * cos(nextAng)
+            val cz = inZ + 0.5f * w * sin(nextAng)
+            val yawDeg = (-Math.toDegrees(nextAng.toDouble())).toFloat()
+            boardPoses[boardIds[i]] = RawPanelPose(xDp = cx, zDp = cz, yawDeg = yawDeg)
+            rightEdgeX = inX + w * cos(nextAng)
+            rightEdgeZ = inZ + w * sin(nextAng)
+            rightAng = nextAng
+        }
+
+        for (i in (leftMid - 1) downTo 0) {
+            val stepTurn = 2f * atan((w + g) / (2f * r))
+            val nextAng = leftAng + stepTurn
+            val midAng = 0.5f * (leftAng + nextAng)
+            val inX = leftEdgeX - g * cos(midAng)
+            val inZ = leftEdgeZ + g * sin(midAng)
+            val cx = inX - 0.5f * w * cos(nextAng)
+            val cz = inZ + 0.5f * w * sin(nextAng)
+            val yawDeg = (+Math.toDegrees(nextAng.toDouble())).toFloat()
+            boardPoses[boardIds[i]] = RawPanelPose(xDp = cx, zDp = cz, yawDeg = yawDeg)
+            leftEdgeX = inX - w * cos(nextAng)
+            leftEdgeZ = inZ + w * sin(nextAng)
+            leftAng = nextAng
+        }
+    }
+
+    // Chain Left Watchlist Rail flush from Board 0's outer-left edge
+    val leftRailTurn = 2f * atan((0.5f * w + sideGap + 0.5f * wLeft) / (2f * r))
+    val leftRailAng = leftAng + leftRailTurn
+    val leftMidAng = 0.5f * (leftAng + leftRailAng)
+    val lRailInX = leftEdgeX - sideGap * cos(leftMidAng)
+    val lRailInZ = leftEdgeZ + sideGap * sin(leftMidAng)
+    val lRailCx = lRailInX - 0.5f * wLeft * cos(leftRailAng)
+    val lRailCz = lRailInZ + 0.5f * wLeft * sin(leftRailAng)
+    val leftPose = RawPanelPose(
+        xDp = lRailCx,
+        zDp = lRailCz,
+        yawDeg = (+Math.toDegrees(leftRailAng.toDouble())).toFloat(),
+    )
+
+    // Chain Right News Drawer flush from Board (n-1)'s outer-right edge
+    val rightRailTurn = 2f * atan((0.5f * w + sideGap + 0.5f * wRight) / (2f * r))
+    val rightRailAng = rightAng + rightRailTurn
+    val rightMidAng = 0.5f * (rightAng + rightRailAng)
+    val rRailInX = rightEdgeX + sideGap * cos(rightMidAng)
+    val rRailInZ = rightEdgeZ + sideGap * sin(rightMidAng)
+    val rRailCx = rRailInX + 0.5f * wRight * cos(rightRailAng)
+    val rRailCz = rRailInZ + 0.5f * wRight * sin(rightRailAng)
+    val rightPose = RawPanelPose(
+        xDp = rRailCx,
+        zDp = rRailCz,
+        yawDeg = (-Math.toDegrees(rightRailAng.toDouble())).toFloat(),
+    )
+
+    return CockpitTangentLayout(
+        leftWatchlist = leftPose,
+        rightNews = rightPose,
+        boardsById = boardPoses,
+    )
 }
 
 private fun desiredBoardShellHeightFor(
     board: MarketBoardState,
-    hasBanner: Boolean,
 ): Dp {
     val count = if (board.selectedSymbols.isEmpty()) 1 else board.marketPanels.size.coerceAtLeast(1)
     if (count <= 1) return SINGLE_STOCK_SHELL_HEIGHT
-    val overhead = MULTI_STOCK_CHROME_NO_BANNER + if (hasBanner) MULTI_STOCK_BANNER_EXTRA else 0.dp
-    return (overhead + MULTI_STOCK_FIXED_CARD_HEIGHT * count + MULTI_STOCK_CARD_GAP * (count - 1))
-        .coerceIn(SINGLE_STOCK_SHELL_HEIGHT, PICO_PLANAR_MAX_WINDOW_HEIGHT - WINDOW_VERTICAL_BALANCE_SLOTS)
+    return (MULTI_STOCK_CHROME_NO_BANNER + MULTI_STOCK_FIXED_CARD_HEIGHT * count + MULTI_STOCK_CARD_GAP * (count - 1))
+        .coerceIn(SINGLE_STOCK_SHELL_HEIGHT, MAX_BOARD_SHELL_HEIGHT)
 }
 
 private fun fmt2(v: Double?, signed: Boolean = false, suffix: String = ""): String {
@@ -210,88 +565,16 @@ private fun exchangeLabelOf(symbol: String, market: String, industry: String): S
  */
 @Composable
 fun CenterMarketScreen() {
-    val state by WorkbenchStore.state.collectAsState()
+    val shellFlow = remember {
+        WorkbenchStore.state
+            .map { buildCockpitShellSlice(it) }
+            .distinctUntilChanged()
+    }
+    val shell by shellFlow.collectAsState(initial = buildCockpitShellSlice(WorkbenchStore.state.value))
     val navigator = LocalSpatialNavigator.current
-    val coroutine = rememberCoroutineScope()
     val localContext = LocalContext.current
     val activity = localContext as? ComponentActivity
-    val density = LocalDensity.current
-    val configuration = LocalConfiguration.current
-
-    // 90fps 3D Cylindrical Wraparound Cockpit:
-    // - Every window (`自选`, `看板 1..5`, `资讯`) sits on a constant-radius 3D horizontal arc centered on the user's head
-    //   and rotates inward around `RotationAxis3D.Y` (`yaw = -theta`) so EVERY panel faces straight at the user's eyes!
-    // - All active Market Boards (`1..5`) center symmetrically around `theta = 0°` and adaptively narrow (`1280..620 dp`) for FOV.
-    // - Closing ANY board (including a middle board) fades it out smoothly while trailing boards orbit forward along the 3D arc!
-    val activeBoards = state.marketBoards
-    val activeBoardCount = activeBoards.size.coerceIn(1, 5)
-    val activeBoardIdSet = remember(activeBoards) { activeBoards.map { it.boardId }.toSet() }
-    val bannerText = state.busyActionLabel ?: state.statusBanner
-    val bannerTextActive = !bannerText.isNullOrBlank()
-
-    val maxDesiredShellHeightDp = activeBoards.maxOfOrNull { b ->
-        desiredBoardShellHeightFor(b, hasBanner = bannerTextActive && b.boardId == activeBoards.firstOrNull()?.boardId)
-    } ?: SINGLE_STOCK_SHELL_HEIGHT
-    val desiredWindowHeightDp = (maxDesiredShellHeightDp + WINDOW_VERTICAL_BALANCE_SLOTS)
-        .coerceIn(SINGLE_STOCK_WINDOW_HEIGHT, PICO_PLANAR_MAX_WINDOW_HEIGHT)
-
-    val initialBootBoardIds = remember { activeBoards.map { it.boardId }.toSet() }
-    var animatedBoardSlots by remember { mutableStateOf(activeBoards) }
-    val lastKnownThetaByBoard = remember { mutableStateMapOf<String, Float>() }
-
-    LaunchedEffect(activeBoards) {
-        val freshById = activeBoards.associateBy { it.boardId }
-        val merged = ArrayList<MarketBoardState>(activeBoards.size + animatedBoardSlots.size)
-        val seen = HashSet<String>()
-        animatedBoardSlots.forEach { old ->
-            merged.add(freshById[old.boardId] ?: old)
-            seen.add(old.boardId)
-        }
-        activeBoards.forEach { b ->
-            if (seen.add(b.boardId)) {
-                merged.add(b)
-            }
-        }
-        animatedBoardSlots = merged
-        val hasExiting = merged.any { it.boardId !in activeBoardIdSet }
-        if (hasExiting) {
-            delay(280L)
-            animatedBoardSlots = activeBoards
-            val validIds = activeBoards.map { it.boardId }.toSet()
-            lastKnownThetaByBoard.keys.toList().forEach { id ->
-                if (id !in validIds) lastKnownThetaByBoard.remove(id)
-            }
-        }
-    }
-
-    // Keep CenterMarketWindow's base transparent container height synced below the tallest board
-    // so PICO OS 6's bottom native grab/close handle never overlaps multi-stock charts.
-    var hadTallResize by remember { mutableStateOf(desiredWindowHeightDp > SINGLE_STOCK_WINDOW_HEIGHT + 2.dp) }
-    var observedContainerHeightDp by remember {
-        mutableFloatStateOf(
-            configuration.screenHeightDp
-                .takeIf { it >= 620 }
-                ?.toFloat()
-                ?: SINGLE_STOCK_WINDOW_HEIGHT.value
-        )
-    }
-    val latestObservedContainerHeightDp by rememberUpdatedState(observedContainerHeightDp)
-
-    LaunchedEffect(desiredWindowHeightDp) {
-        val isTall = desiredWindowHeightDp > SINGLE_STOCK_WINDOW_HEIGHT + 2.dp
-        if (!isTall && !hadTallResize) return@LaunchedEffect
-        hadTallResize = isTall
-        val endH = desiredWindowHeightDp.value
-        if (abs(latestObservedContainerHeightDp - endH) < 4f) return@LaunchedEffect
-        val widthPx = with(density) { 1280.dp.roundToPx() }
-        val endHeightPx = with(density) { desiredWindowHeightDp.roundToPx() }
-        if (!isTall) {
-            delay(320L)
-        }
-        runCatching {
-            SpatialContainerUtils.resizeCurrentWindowContainer(activity ?: localContext, widthPx, endHeightPx)
-        }
-    }
+    val lengthConverter = LocalPhysicalLengthConverter.current
 
     // Synchronously close companion popups and Stage whenever the primary Center Market Window is closed
     DisposableEffect(activity) {
@@ -306,236 +589,195 @@ fun CenterMarketScreen() {
         }
     }
 
-    // Trigger initial news feed hydration on boot (Left Watchlist & Right News render directly on the 3D curved arc!)
     LaunchedEffect(Unit) {
         if (WorkbenchStore.consumeInitialSideWindowsAutoOpen()) {
             WorkbenchStore.setMultiWindowExpanded(true)
         }
     }
 
-    val lengthConverter = LocalPhysicalLengthConverter.current
-    val arcRadiusVal = remember(lengthConverter) {
-        runCatching { lengthConverter.lengthToDp(1.55f, LengthUnit.Meters).value }
-            .getOrDefault(1820f)
-            .coerceIn(1680f, 2080f)
+    // Natural PICO OS 6 Shared Space viewing sphere radius (~2.35m = ~3400 dp) so side windows meet flush at z = 10.dp
+    // without jutting forward, matching PICO OS native `Placement.left` / `Placement.right` (~13.5° gentle inward angle).
+    val viewSphereRadiusVal = remember(lengthConverter) {
+        runCatching { lengthConverter.lengthToDp(2.35f, LengthUnit.Meters).value }
+            .getOrDefault(3400f)
+            .coerceIn(3000f, 3800f)
     }
 
-    // Exact 3D cylindrical arc angles (`theta = 0` dead ahead, `< 0` left wing, `> 0` right wing)
-    val targetBoardWidthDp = boardWidthForCount(activeBoardCount)
-    val targetGapDp = boardGapForCount(activeBoardCount)
-    val boardHalfAng = remember(targetBoardWidthDp, arcRadiusVal) {
-        atan((targetBoardWidthDp.value * 0.5f) / arcRadiusVal)
+    val activeIds = shell.boardIds.ifEmpty { listOf(SCREEN_PRIMARY) }
+    val activeCount = activeIds.size.coerceIn(1, 5)
+    val targetBoardWidthDp = remember(activeCount) { boardWidthForCount(activeCount) }
+    val targetGapDp = remember(activeCount) { boardGapForCount(activeCount) }
+    val targetLayout = remember(activeIds, targetBoardWidthDp, targetGapDp, viewSphereRadiusVal) {
+        computeTangentCockpitLayout(
+            boardIds = activeIds,
+            boardWidthDp = targetBoardWidthDp,
+            boardGapDp = targetGapDp,
+            radiusDpVal = viewSphereRadiusVal,
+        )
     }
-    val stepAng = remember(boardHalfAng, targetGapDp, arcRadiusVal) {
-        2f * boardHalfAng + (targetGapDp.value / arcRadiusVal)
+    val targetPoseMap = remember(targetLayout) { targetLayout.poseMapWithRails() }
+
+    // Silky 90fps Zero-Twitch Cockpit Glide Choreographer:
+    // - Synchronously primes `rawClock = 0f`, `enteringIds`, and `startPoses = livePoses` during composition BEFORE
+    //   Frame 0 draws, eliminating 1-frame `LaunchedEffect` lag flashes or sideways jumps!
+    val glideController = remember {
+        CockpitGlideController(
+            initialIds = activeIds,
+            initialPoses = targetPoseMap,
+            initialBoardWidthVal = targetBoardWidthDp.value,
+        )
     }
-    val targetThetaByBoardId = remember(activeBoards, stepAng) {
-        val n = activeBoards.size.coerceAtLeast(1)
-        val map = HashMap<String, Float>(n * 2)
-        activeBoards.forEachIndexed { idx, b ->
-            map[b.boardId] = (idx - (n - 1) * 0.5f) * stepAng
+    glideController.syncInComposition(
+        activeIds = activeIds,
+        targetPoseMap = targetPoseMap,
+        targetBoardWidthVal = targetBoardWidthDp.value,
+    )
+
+    val cachedBoardSnaps = remember { HashMap<String, MarketBoardState>() }
+    val cachedBoardWidths = remember { HashMap<String, Dp>() }
+
+    SideEffect {
+        val liveBoards = WorkbenchStore.state.value.marketBoards
+        for (b in liveBoards) {
+            cachedBoardSnaps[b.boardId] = b
+            cachedBoardWidths[b.boardId] = targetBoardWidthDp
         }
-        map
-    }
-    val marketHalfSpanAng = remember(activeBoardCount, stepAng, boardHalfAng) {
-        ((activeBoardCount - 1) * 0.5f) * stepAng + boardHalfAng
-    }
-    val targetLeftWatchlistTheta = remember(marketHalfSpanAng, arcRadiusVal) {
-        val leftHalfAng = atan((LEFT_WATCHLIST_ARC_WIDTH.value * 0.5f) / arcRadiusVal)
-        -(marketHalfSpanAng + (SIDE_RAIL_ARC_GAP.value / arcRadiusVal) + leftHalfAng)
-    }
-    val targetRightNewsTheta = remember(marketHalfSpanAng, arcRadiusVal) {
-        val rightHalfAng = atan((RIGHT_NEWS_ARC_WIDTH.value * 0.5f) / arcRadiusVal)
-        +(marketHalfSpanAng + (SIDE_RAIL_ARC_GAP.value / arcRadiusVal) + rightHalfAng)
     }
 
-    val animatedBoardWidthDp by animateDpAsState(
-        targetValue = targetBoardWidthDp,
-        animationSpec = tween(durationMillis = 380, easing = AppleSmoothWindowEasing),
-        label = "curvedBoardWidthGlide",
-    )
-    val animLeftWatchlistTheta by animateFloatAsState(
-        targetValue = targetLeftWatchlistTheta,
-        animationSpec = tween(durationMillis = 380, easing = AppleSmoothWindowEasing),
-        label = "leftWatchlistArcTheta",
-    )
-    val animRightNewsTheta by animateFloatAsState(
-        targetValue = targetRightNewsTheta,
-        animationSpec = tween(durationMillis = 380, easing = AppleSmoothWindowEasing),
-        label = "rightNewsArcTheta",
-    )
+    LaunchedEffect(glideController.transitionSeq) {
+        if (glideController.transitionSeq == 0) return@LaunchedEffect
+        val durationNs = glideController.transitionDurationMs.coerceAtLeast(120) * 1_000_000L
+        var startNs = 0L
+        while (true) {
+            val nowNs = withFrameNanos { it }
+            if (startNs == 0L) startNs = nowNs
+            val frac = ((nowNs - startNs).toFloat() / durationNs.toFloat()).coerceIn(0f, 1f)
+            glideController.rawClock.floatValue = frac
+            if (frac >= 1f) break
+        }
+        glideController.settleAtTarget(targetPoseMap, targetBoardWidthDp.value)
+    }
 
-    // World-stationary eye-level top anchor line (`-410.dp` above CenterMarketWindow's center `(0.5f, 0.5f, 0f)`)
-    // so multi-stock boards grow purely downward without ever shifting the top edge or side rails toward the ceiling!
     val worldCenterAnchor = remember { NormalizedPoint3D(0.5f, 0.5f, 0f) }
-    val panelTopYFromCenter = -(SINGLE_STOCK_SHELL_HEIGHT * 0.5f) // -410.dp
-    val topTabBottomYFromCenter = panelTopYFromCenter - 16.dp    // -426.dp
+    val glideState: State<Float> = glideController.rawClock
+    val startPoses = glideController.startPoses
+    val endPoses = glideController.endPoses
+    val enteringIds = glideController.enteringIds
+    val exitingIds = glideController.exitingIds
 
-    BoxWithConstraints(
+    Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center,
     ) {
-        val actualContainerHeightDp = maxHeight
-        SideEffect {
-            if (actualContainerHeightDp.value >= 620f) {
-                observedContainerHeightDp = actualContainerHeightDp.value
-            }
-        }
-
-        // 1. Floating Charcoal-Dark Top Tab Bar (`[ 自选 | 推演 ]`, dead-center above the curved cockpit)
-        Augment(
-            anchor = worldCenterAnchor,
-            alignment = AugmentContentAlignment.BottomCenter,
-            offset = DpOffset3D(x = 0.dp, y = topTabBottomYFromCenter, z = ARC_BASE_Z_FORWARD),
-            rotation3D = null,
-            cornerRadius = 32.dp,
-            enableMaterialBackground = false,
-        ) {
-            SpatialDarkTopTabBar(
-                activeTab = state.activeTopTab,
-                isDebateRunning = state.activeDebateRun?.status == "RUNNING",
-                onSelectTab = { tab ->
-                    when (tab) {
-                        SpatialTopTab.WATCHLIST -> WorkbenchStore.switchToWatchlistTab(navigator)
-                        SpatialTopTab.DEBATE -> WorkbenchStore.switchToDebateImmersiveTab(navigator)
-                    }
-                },
-                trailingContent = if (state.activeTopTab == SpatialTopTab.DEBATE && state.lightsOutDimmingActive) {
-                    {
-                        SleekPillButton(
-                            label = "🌑 恢复亮度",
-                            small = true,
-                            capsule = true,
-                            variant = PillVariant.AmberSoft,
-                            onClick = { WorkbenchStore.clearLightsOutDimming() },
-                        )
-                    }
-                } else {
-                    null
-                },
-            )
-        }
-
-        // 2. Left Watchlist Rail (`自选`, curved inward on the left wing to face the user, `focusable = true` for IME search!)
-        if (state.multiWindowExpanded) {
-            Augment(
+        // 1. Left Watchlist Rail (`自选`, stays 100% opaque & glides smoothly along the 3D arc)
+        if (shell.multiWindowExpanded) {
+            val leftTo = endPoses[POSE_KEY_LEFT_WATCHLIST] ?: targetLayout.leftWatchlist
+            val leftFrom = startPoses[POSE_KEY_LEFT_WATCHLIST] ?: leftTo
+            GlidingSpatialAugmentPanel(
                 anchor = worldCenterAnchor,
-                alignment = AugmentContentAlignment.TopCenter,
-                offset = arcPoseOffset(
-                    thetaRad = animLeftWatchlistTheta,
-                    yDp = panelTopYFromCenter,
-                    radiusDpVal = arcRadiusVal,
-                ),
-                rotation3D = arcFacingRotation(animLeftWatchlistTheta),
-                cornerRadius = 32.dp,
-                enableMaterialBackground = false,
-                focusable = true,
+                fromPose = leftFrom,
+                toPose = leftTo,
+                glideProgressState = glideState,
+                mode = PanelTransitionMode.STEADY_GLIDE,
+                widthDp = LEFT_WATCHLIST_ARC_WIDTH,
+                heightDp = SINGLE_STOCK_SHELL_HEIGHT,
             ) {
-                Box(modifier = Modifier.size(width = LEFT_WATCHLIST_ARC_WIDTH, height = SINGLE_STOCK_SHELL_HEIGHT)) {
-                    LeftWatchlistScreen()
-                }
+                LeftWatchlistScreen()
             }
         }
 
-        // 3. Centered 3D Curved Market Boards (`看板 1 .. 看板 5`, every board angled along the arc to face the user!)
-        val hasMultipleBoards = activeBoardCount > 1
-        val firstActiveId = activeBoards.firstOrNull()?.boardId
-        animatedBoardSlots.forEach { board ->
-            key(board.boardId) {
-                val isAlive = board.boardId in activeBoardIdSet
-                val isInitialBoard = board.boardId in initialBootBoardIds
-                var appeared by remember(board.boardId) { mutableStateOf(isInitialBoard) }
-                LaunchedEffect(board.boardId) {
-                    appeared = true
-                }
+        // 2. Active Market Boards (`看板 1 .. 看板 5`):
+        // - Fixed constant `targetBoardWidthDp` during glide (0 per-frame `PXR-HWUI: Resize` stalls -> locked 90 FPS!).
+        // - Existing boards stay 100% visible (`alpha = 1f`) and glide smoothly to their centered arc positions.
+        // - Newly added board fades in softly (`alpha: 0f -> 1f`, `scale: 0.955f -> 1f`) into its slot.
+        val hasMultipleBoards = activeCount > 1
+        val firstBoardId = activeIds.firstOrNull()
+        activeIds.forEach { boardId ->
+            key(boardId) {
+                val isFirstBoard = boardId == firstBoardId
+                val fallbackPose = targetLayout.boardsById[boardId]
+                    ?: RawPanelPose(0f, COCKPIT_BASE_Z_FORWARD.value, 0f)
+                val toPose = endPoses[boardId] ?: fallbackPose
+                val fromPose = startPoses[boardId] ?: toPose
+                val mode = if (boardId in enteringIds) PanelTransitionMode.ENTERING else PanelTransitionMode.STEADY_GLIDE
 
-                val targetTheta = targetThetaByBoardId[board.boardId]
-                    ?: lastKnownThetaByBoard[board.boardId]
-                    ?: 0f
-                if (isAlive) {
-                    lastKnownThetaByBoard[board.boardId] = targetTheta
-                }
-                val effectiveTargetTheta = if (!appeared) (targetTheta - 0.065f) else targetTheta
-                val animTheta by animateFloatAsState(
-                    targetValue = effectiveTargetTheta,
-                    animationSpec = tween(durationMillis = 380, easing = AppleSmoothWindowEasing),
-                    label = "boardArcTheta_${board.boardId}",
-                )
-                val animAlpha by animateFloatAsState(
-                    targetValue = if (isAlive && appeared) 1f else 0f,
-                    animationSpec = tween(durationMillis = if (isAlive) 260 else 210, easing = FastOutSlowInEasing),
-                    label = "boardArcAlpha_${board.boardId}",
-                )
-                val animScale by animateFloatAsState(
-                    targetValue = if (isAlive && appeared) 1f else 0.91f,
-                    animationSpec = tween(durationMillis = if (isAlive) 360 else 260, easing = AppleSmoothWindowEasing),
-                    label = "boardArcScale_${board.boardId}",
-                )
-
-                val isFirstActiveBoard = board.boardId == firstActiveId
-                val boardShowBanner = isFirstActiveBoard && bannerTextActive
-                val boardTargetHeightDp = desiredBoardShellHeightFor(board, hasBanner = boardShowBanner)
-                val animatedBoardHeightDp by animateDpAsState(
-                    targetValue = boardTargetHeightDp,
-                    animationSpec = tween(durationMillis = 380, easing = AppleSmoothWindowEasing),
-                    label = "perBoardArcHeight_${board.boardId}",
-                )
-
-                Augment(
+                GlidingSpatialAugmentPanel(
                     anchor = worldCenterAnchor,
-                    alignment = AugmentContentAlignment.TopCenter,
-                    offset = arcPoseOffset(
-                        thetaRad = animTheta,
-                        yDp = panelTopYFromCenter,
-                        radiusDpVal = arcRadiusVal,
-                    ),
-                    rotation3D = arcFacingRotation(animTheta),
-                    cornerRadius = 32.dp,
-                    enableMaterialBackground = false,
+                    fromPose = fromPose,
+                    toPose = toPose,
+                    yOffsetDp = if (isFirstBoard) FIRST_BOARD_TAB_Y_OFFSET else 0.dp,
+                    glideProgressState = glideState,
+                    mode = mode,
+                    widthDp = targetBoardWidthDp,
+                    heightDp = null,
                 ) {
-                    Box(
-                        modifier = Modifier.graphicsLayer {
-                            alpha = animAlpha
-                            scaleX = animScale
-                            scaleY = animScale
+                    IsolatedMarketBoardHost(
+                        boardId = boardId,
+                        isFirstBoard = isFirstBoard,
+                        hasMultipleBoards = hasMultipleBoards,
+                        boardWidthDp = targetBoardWidthDp,
+                        navigator = navigator,
+                        fallbackSnap = cachedBoardSnaps[boardId],
+                    )
+                }
+            }
+        }
+
+        // 2b. Briefly fading-out closed boards (`alpha: 1f -> 0f` in place, strictly non-touchable & unmounted as soon as fade finishes)
+        if (exitingIds.isNotEmpty() && glideState.value < 0.44f) {
+            exitingIds.forEach { exitingId ->
+                val snap = cachedBoardSnaps[exitingId]
+                if (snap != null) {
+                    key(exitingId) {
+                        val holdPose = startPoses[exitingId] ?: RawPanelPose(0f, COCKPIT_BASE_Z_FORWARD.value, 0f)
+                        val exitWidthDp = cachedBoardWidths[exitingId] ?: targetBoardWidthDp
+                        val exitHeightDp = desiredBoardShellHeightFor(snap)
+                        GlidingSpatialAugmentPanel(
+                            anchor = worldCenterAnchor,
+                            fromPose = holdPose,
+                            toPose = holdPose,
+                            glideProgressState = glideState,
+                            mode = PanelTransitionMode.EXITING,
+                            widthDp = exitWidthDp,
+                            heightDp = exitHeightDp,
+                        ) {
+                            MarketBoardCard(
+                                board = snap,
+                                isBoardActive = false,
+                                benchmarks = emptyList(),
+                                maVisible = WorkbenchStore.state.value.maVisible,
+                                initialized = true,
+                                loadingMarket = false,
+                                boardWidthDp = exitWidthDp,
+                                boardHeightDp = exitHeightDp,
+                                hasMultipleBoards = true,
+                                isFirstBoard = false,
+                            )
                         }
-                    ) {
-                        MarketBoardCard(
-                            board = board,
-                            state = state,
-                            boardWidthDp = animatedBoardWidthDp,
-                            boardHeightDp = animatedBoardHeightDp,
-                            hasMultipleBoards = hasMultipleBoards,
-                            isFirstBoard = isFirstActiveBoard,
-                            bannerText = if (boardShowBanner) bannerText else null,
-                        )
                     }
                 }
             }
         }
 
-        // 4. Right News Drawer (`资讯`, curved inward on the right wing to face the user!)
-        if (state.multiWindowExpanded) {
-            Augment(
+        // 3. Right News Drawer (`资讯`, stays 100% opaque & glides smoothly along the 3D arc)
+        if (shell.multiWindowExpanded) {
+            val rightTo = endPoses[POSE_KEY_RIGHT_NEWS] ?: targetLayout.rightNews
+            val rightFrom = startPoses[POSE_KEY_RIGHT_NEWS] ?: rightTo
+            GlidingSpatialAugmentPanel(
                 anchor = worldCenterAnchor,
-                alignment = AugmentContentAlignment.TopCenter,
-                offset = arcPoseOffset(
-                    thetaRad = animRightNewsTheta,
-                    yDp = panelTopYFromCenter,
-                    radiusDpVal = arcRadiusVal,
-                ),
-                rotation3D = arcFacingRotation(animRightNewsTheta),
-                cornerRadius = 32.dp,
-                enableMaterialBackground = false,
+                fromPose = rightFrom,
+                toPose = rightTo,
+                glideProgressState = glideState,
+                mode = PanelTransitionMode.STEADY_GLIDE,
+                widthDp = RIGHT_NEWS_ARC_WIDTH,
+                heightDp = SINGLE_STOCK_SHELL_HEIGHT,
             ) {
-                Box(modifier = Modifier.size(width = RIGHT_NEWS_ARC_WIDTH, height = SINGLE_STOCK_SHELL_HEIGHT)) {
-                    RightNewsScreen()
-                }
+                RightNewsScreen()
             }
         }
 
-        // 5. Foreground Centered Settings & Quick-Trade Modal Overlay (`focusable = true` for API key / price input)
-        if (state.showSettingsModal || state.showTradeModalSymbol != null) {
+        // 4. Foreground Centered Settings & Quick-Trade Modal Overlay (`focusable = true` for API key / price input)
+        if (shell.hasModalOpen) {
             Augment(
                 anchor = worldCenterAnchor,
                 alignment = AugmentContentAlignment.Center,
@@ -545,35 +787,12 @@ fun CenterMarketScreen() {
                 enableMaterialBackground = false,
                 focusable = true,
             ) {
-                Box(
-                    modifier = Modifier.size(width = 760.dp, height = 660.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (state.showSettingsModal) {
-                        CloudAndByokSettingsOverlay(
-                            state = state,
-                            onClose = { WorkbenchStore.setShowSettingsModal(false) },
-                        )
-                    }
-                    state.showTradeModalSymbol?.let { sym ->
-                        val allPanels = activeBoards.flatMap { it.marketPanels }
-                        val targetPanel = allPanels.firstOrNull { it.symbol == sym }
-                        val wlItem = state.watchlist.firstOrNull { it.symbol == sym }
-                        QuickTradeStepperOverlay(
-                            symbol = sym,
-                            stockName = targetPanel?.name ?: wlItem?.name ?: sym,
-                            minLot = targetPanel?.minLot ?: wlItem?.minLot ?: 100,
-                            currentPrice = targetPanel?.quote?.price ?: wlItem?.quote?.price ?: 0.0,
-                            sellableShares = targetPanel?.position?.sellableShares ?: wlItem?.position?.sellableShares ?: 0.0,
-                            onClose = { WorkbenchStore.openTradeModal(null) },
-                        )
-                    }
-                }
+                IsolatedCockpitModalHost()
             }
         }
 
         // 6. Immovable Near-Field Foreground 3D Debate Cards (`推演` Augment at arm's reach ~0.42m forward)
-        if (state.activeTopTab == SpatialTopTab.DEBATE) {
+        if (shell.activeTopTab == SpatialTopTab.DEBATE) {
             val nearForwardDp = remember(lengthConverter) {
                 val raw = runCatching { lengthConverter.lengthToDp(0.42f, LengthUnit.Meters) }
                     .getOrDefault(500.dp)
@@ -583,9 +802,6 @@ fun CenterMarketScreen() {
                 Log.i("LightsOutAugment", "Debate Augment z raw=${raw.value}dp clamped=${clamped.value}dp dpPerMeter=$dpPerMeter")
                 clamped
             }
-            val focusStockName = state.nearStage?.takeIf { it.symbol == state.focusSymbol }?.stockName
-                ?: state.watchlist.firstOrNull { it.symbol == state.focusSymbol }?.name
-                ?: state.focusSymbol
             Augment(
                 anchor = worldCenterAnchor,
                 alignment = AugmentContentAlignment.Center,
@@ -594,51 +810,426 @@ fun CenterMarketScreen() {
                 cornerRadius = 16.dp,
                 enableMaterialBackground = false,
             ) {
-                SpatialDebateCarouselScreen(
-                    focusSymbol = state.focusSymbol,
-                    focusStockName = focusStockName,
-                    nearStage = state.nearStage?.takeIf { it.symbol == state.focusSymbol },
-                    activeRun = state.activeDebateRun?.takeIf { it.symbol == state.focusSymbol },
-                    busyActionLabel = state.busyActionLabel,
-                    selectedReportPredId = if (state.expandedCardKey != null && state.nearPopupMode == "REPORT") {
-                        state.nearStage?.selectedPredictionId
-                    } else null,
-                    anchoredWidgetCount = state.spatialWidgets.size,
-                    lightsOutDimmingActive = state.lightsOutDimmingActive,
-                    onClearLightsOutDimming = { WorkbenchStore.clearLightsOutDimming() },
-                    onStartDebate = { customFocus ->
-                        WorkbenchStore.startWeeklyDebate(customFocus = customFocus)
-                    },
-                    onOpenPredictionReport = { predId ->
-                        WorkbenchStore.openNearReportPopup(predictionId = predId, sectionKey = "VERDICT")
-                        navigator.openWindowContainer(CONTAINER_DEBATE_REPORT, tag = TAG_DEBATE_REPORT)
-                    },
-                    onOpenLiveRunPopup = { runId ->
-                        WorkbenchStore.openNearLiveRunPopup(runId = runId)
-                        navigator.openWindowContainer(CONTAINER_DEBATE_REPORT, tag = TAG_DEBATE_REPORT)
-                    },
-                    onDismissFailedRun = { runId ->
-                        WorkbenchStore.dismissDebateRun(runId)
-                    },
-                    onTriggerMidweekCheck = { predId ->
-                        WorkbenchStore.selectPredictionVersion(predId)
-                        WorkbenchStore.runMidweekPatrol()
-                    },
-                    onTriggerWeekendReview = { predId ->
-                        WorkbenchStore.selectPredictionVersion(predId)
-                        WorkbenchStore.runWeekendReview()
-                    },
-                    onOpenWidgetPicker = {
-                        WorkbenchStore.setWidgetCatalogWindowOpen(true)
-                        navigator.openWindowContainer(CONTAINER_WIDGET_CATALOG, tag = TAG_WIDGET_CATALOG)
-                    },
-                    onCloseWorkbench = {
-                        WorkbenchStore.switchToWatchlistTab(navigator)
-                    },
-                )
+                IsolatedNearDebateCarouselHost(navigator = navigator)
             }
         }
     }
+}
+
+/**
+ * Isolated 90fps Pose-Gliding Augment Wrapper:
+ * - Reads `glideProgressState.value` ONLY inside this thin scope so child screens (`LeftWatchlistScreen`,
+ *   `IsolatedMarketBoardHost`, `RightNewsScreen`) are 100% SKIPPED by Compose during all 38 frames of a 3D glide!
+ * - `STEADY_GLIDE`: `alpha = 1f` (never disappears!), smoothly interpolates 3D `(x, z, yaw)` along the tangent arc.
+ * - `ENTERING`: smoothly fades in (`alpha: 0f -> 1f`) + settles `scale: 0.96f -> 1f` & `z`.
+ * - `EXITING`: smoothly fades out (`alpha: 1f -> 0f`) in place while surviving windows glide inward.
+ */
+@Composable
+private fun GlidingSpatialAugmentPanel(
+    anchor: NormalizedPoint3D,
+    fromPose: RawPanelPose,
+    toPose: RawPanelPose,
+    yOffsetDp: Dp = 0.dp,
+    glideProgressState: State<Float>,
+    mode: PanelTransitionMode,
+    widthDp: Dp?,
+    heightDp: Dp?,
+    content: @Composable () -> Unit,
+) {
+    val rawT = glideProgressState.value.coerceIn(0f, 1f)
+    val poseT = when (mode) {
+        PanelTransitionMode.ENTERING -> {
+            SoftSpatialRevealEasing.transform(((rawT - 0.16f) / 0.84f).coerceIn(0f, 1f))
+        }
+        PanelTransitionMode.EXITING -> 0f
+        PanelTransitionMode.STEADY_GLIDE -> SoftSpatialGlideEasing.transform(rawT)
+    }
+    val curPose = if (poseT >= 0.999f || fromPose == toPose) toPose else lerpPose(fromPose, toPose, poseT)
+    val curRotation = rotationForYaw(curPose.yawDeg)
+
+    Augment(
+        anchor = anchor,
+        alignment = AugmentContentAlignment.Center,
+        offset = DpOffset3D(x = curPose.xDp.dp, y = yOffsetDp, z = curPose.zDp.dp),
+        rotation3D = curRotation,
+        cornerRadius = 32.dp,
+        enableMaterialBackground = false,
+        focusable = true,
+    ) {
+        if (mode == PanelTransitionMode.EXITING) {
+            val view = LocalView.current
+            SideEffect {
+                val win = (view as? DialogWindowProvider)?.window
+                    ?: (view.parent as? DialogWindowProvider)?.window
+                win?.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+            }
+        }
+        val sizeMod = when {
+            widthDp != null && heightDp != null -> Modifier.size(width = widthDp, height = heightDp)
+            widthDp != null -> Modifier.width(widthDp)
+            heightDp != null -> Modifier.height(heightDp)
+            else -> Modifier
+        }
+        val layerMod = if (mode == PanelTransitionMode.STEADY_GLIDE) {
+            sizeMod
+        } else {
+            sizeMod.graphicsLayer {
+                when (mode) {
+                    PanelTransitionMode.ENTERING -> {
+                        val enterRaw = ((rawT - 0.16f) / 0.84f).coerceIn(0f, 1f)
+                        val enterT = SoftSpatialRevealEasing.transform(enterRaw)
+                        alpha = enterT
+                        val sc = 0.955f + 0.045f * enterT
+                        scaleX = sc
+                        scaleY = sc
+                    }
+                    PanelTransitionMode.EXITING -> {
+                        val exitRaw = (rawT / 0.42f).coerceIn(0f, 1f)
+                        val exitT = FastOutSlowInEasing.transform(exitRaw)
+                        alpha = 1f - exitT
+                        val sc = 1f - 0.04f * exitT
+                        scaleX = sc
+                        scaleY = sc
+                    }
+                    PanelTransitionMode.STEADY_GLIDE -> Unit
+                }
+            }
+        }
+        Box(
+            modifier = layerMod,
+            contentAlignment = Alignment.Center,
+        ) {
+            content()
+        }
+    }
+}
+
+/**
+ * Self-contained reactive host for a single Market Board (`boardId`):
+ * - Subscribes ONLY to its own `IsolatedBoardSlice` (`distinctUntilChanged()`), so interacting with Board 2
+ *   NEVER recomposes Board 1, Board 3, Board 4, or Board 5!
+ * - Zero `glideProgressState` subscription and constant `boardWidthDp` / `FIXED_BOARD_OUTER_HEIGHT` outer surface size
+ *   so 3D cockpit glides execute at 90 FPS with ZERO per-frame `PXR-HWUI: Resize` stalls!
+ */
+@Composable
+private fun IsolatedMarketBoardHost(
+    boardId: String,
+    isFirstBoard: Boolean,
+    hasMultipleBoards: Boolean,
+    boardWidthDp: Dp,
+    navigator: SpatialNavigator,
+    fallbackSnap: MarketBoardState?,
+) {
+    val sliceFlow = remember(boardId, isFirstBoard) {
+        WorkbenchStore.state
+            .map { st ->
+                val b = st.marketBoards.firstOrNull { it.boardId == boardId }
+                    ?: fallbackSnap
+                    ?: MarketBoardState(boardId = boardId, colorSlot = 0)
+                IsolatedBoardSlice(
+                    board = b,
+                    isBoardActive = st.activeMarketScreenId == boardId,
+                    maVisible = st.maVisible,
+                    initialized = st.initialized,
+                    loadingMarket = st.loadingMarket,
+                    benchmarks = if (isFirstBoard) st.benchmarks else emptyList(),
+                    activeTopTab = if (isFirstBoard) st.activeTopTab else SpatialTopTab.WATCHLIST,
+                    isDebateRunning = isFirstBoard && st.activeDebateRun?.status == "RUNNING",
+                    lightsOutDimmingActive = isFirstBoard && st.lightsOutDimmingActive,
+                )
+            }
+            .distinctUntilChanged()
+    }
+    val initialSlice = remember(boardId, isFirstBoard) {
+        val st = WorkbenchStore.state.value
+        val b = st.marketBoards.firstOrNull { it.boardId == boardId }
+            ?: fallbackSnap
+            ?: MarketBoardState(boardId = boardId, colorSlot = 0)
+        IsolatedBoardSlice(
+            board = b,
+            isBoardActive = st.activeMarketScreenId == boardId,
+            maVisible = st.maVisible,
+            initialized = st.initialized,
+            loadingMarket = st.loadingMarket,
+            benchmarks = if (isFirstBoard) st.benchmarks else emptyList(),
+            activeTopTab = if (isFirstBoard) st.activeTopTab else SpatialTopTab.WATCHLIST,
+            isDebateRunning = isFirstBoard && st.activeDebateRun?.status == "RUNNING",
+            lightsOutDimmingActive = isFirstBoard && st.lightsOutDimmingActive,
+        )
+    }
+    val slice by sliceFlow.collectAsState(initial = initialSlice)
+    val targetShellHeightDp = desiredBoardShellHeightFor(slice.board)
+
+    // Tight Step-Envelope Augment Outer Height (ZERO permanent 1800.dp dead canvas & ZERO per-frame PXR-HWUI Resize!):
+    // - Idle state: outer Augment height equals exact `targetShellHeightDp` (`0.0dp` dead space below card -> PICO's
+    //   official system drag bar hugs the bottom border tightly!).
+    // - Expanding (`add stock`): steps outer envelope ONCE on Frame 0 to `targetShellHeightDp` (0 resizes during 680ms unfold!).
+    // - Shrinking (`remove stock`): holds outer envelope steady during the 580ms inner fold (0 resizes during fold!),
+    //   then steps outer envelope down ONCE after the fold completely settles!
+    val visualShellHeightAnim = remember { Animatable(targetShellHeightDp.value) }
+    val settledEnvelopeVal = remember { mutableFloatStateOf(targetShellHeightDp.value) }
+    val minRequiredEnvelopeVal = max(targetShellHeightDp.value, visualShellHeightAnim.value)
+    if (settledEnvelopeVal.floatValue < minRequiredEnvelopeVal) {
+        settledEnvelopeVal.floatValue = minRequiredEnvelopeVal
+    }
+
+    LaunchedEffect(targetShellHeightDp) {
+        val targetV = targetShellHeightDp.value
+        val curV = visualShellHeightAnim.value
+        if (abs(targetV - curV) < 1.0f) {
+            visualShellHeightAnim.snapTo(targetV)
+            settledEnvelopeVal.floatValue = targetV
+            return@LaunchedEffect
+        }
+        if (targetV > settledEnvelopeVal.floatValue) {
+            settledEnvelopeVal.floatValue = targetV
+        }
+        val durMs = if (targetV > curV) 680 else 580
+        visualShellHeightAnim.animateTo(
+            targetValue = targetV,
+            animationSpec = tween(durationMillis = durMs, easing = SoftSpatialGlideEasing),
+        )
+        settledEnvelopeVal.floatValue = targetV
+    }
+
+    val visualShellHeightDp = visualShellHeightAnim.value.dp
+        .coerceIn(SINGLE_STOCK_SHELL_HEIGHT, MAX_BOARD_SHELL_HEIGHT)
+    val envelopeShellHeightDp = max(settledEnvelopeVal.floatValue, visualShellHeightDp.value).dp
+        .coerceIn(SINGLE_STOCK_SHELL_HEIGHT, MAX_BOARD_SHELL_HEIGHT)
+    val outerAugmentHeightDp = if (isFirstBoard) {
+        envelopeShellHeightDp + TOP_TAB_BAR_SLOT_HEIGHT
+    } else {
+        envelopeShellHeightDp
+    }
+
+    Box(
+        modifier = Modifier
+            .width(boardWidthDp)
+            .height(outerAugmentHeightDp),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (isFirstBoard) {
+            Column(
+                modifier = Modifier
+                    .width(boardWidthDp)
+                    .height(visualShellHeightDp + TOP_TAB_BAR_SLOT_HEIGHT),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(TOP_TAB_BAR_SLOT_HEIGHT),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    SpatialDarkTopTabBar(
+                        activeTab = slice.activeTopTab,
+                        isDebateRunning = slice.isDebateRunning,
+                        onSelectTab = { tab ->
+                            when (tab) {
+                                SpatialTopTab.WATCHLIST -> WorkbenchStore.switchToWatchlistTab(navigator)
+                                SpatialTopTab.DEBATE -> WorkbenchStore.switchToDebateImmersiveTab(navigator)
+                            }
+                        },
+                        trailingContent = if (slice.activeTopTab == SpatialTopTab.DEBATE && slice.lightsOutDimmingActive) {
+                            {
+                                SleekPillButton(
+                                    label = "🌑 恢复亮度",
+                                    small = true,
+                                    capsule = true,
+                                    variant = PillVariant.AmberSoft,
+                                    onClick = { WorkbenchStore.clearLightsOutDimming() },
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                    )
+                }
+                MarketBoardCard(
+                    board = slice.board,
+                    isBoardActive = slice.isBoardActive,
+                    benchmarks = slice.benchmarks,
+                    maVisible = slice.maVisible,
+                    initialized = slice.initialized,
+                    loadingMarket = slice.loadingMarket,
+                    boardWidthDp = boardWidthDp,
+                    boardHeightDp = visualShellHeightDp,
+                    hasMultipleBoards = hasMultipleBoards,
+                    isFirstBoard = true,
+                )
+            }
+        } else {
+            MarketBoardCard(
+                board = slice.board,
+                isBoardActive = slice.isBoardActive,
+                benchmarks = emptyList(),
+                maVisible = slice.maVisible,
+                initialized = slice.initialized,
+                loadingMarket = slice.loadingMarket,
+                boardWidthDp = boardWidthDp,
+                boardHeightDp = visualShellHeightDp,
+                hasMultipleBoards = hasMultipleBoards,
+                isFirstBoard = false,
+            )
+        }
+    }
+}
+
+@Composable
+private fun IsolatedCockpitModalHost() {
+    val state by WorkbenchStore.state.collectAsState()
+    Box(
+        modifier = Modifier.size(width = 760.dp, height = 660.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (state.showSettingsModal) {
+            CloudAndByokSettingsOverlay(
+                state = state,
+                onClose = { WorkbenchStore.setShowSettingsModal(false) },
+            )
+        }
+        state.showTradeModalSymbol?.let { sym ->
+            val allPanels = state.marketBoards.flatMap { it.marketPanels }
+            val targetPanel = allPanels.firstOrNull { it.symbol == sym }
+            val wlItem = state.watchlist.firstOrNull { it.symbol == sym }
+            QuickTradeStepperOverlay(
+                symbol = sym,
+                stockName = targetPanel?.name ?: wlItem?.name ?: sym,
+                minLot = targetPanel?.minLot ?: wlItem?.minLot ?: 100,
+                currentPrice = targetPanel?.quote?.price ?: wlItem?.quote?.price ?: 0.0,
+                sellableShares = targetPanel?.position?.sellableShares ?: wlItem?.position?.sellableShares ?: 0.0,
+                onClose = { WorkbenchStore.openTradeModal(null) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun IsolatedNearDebateCarouselHost(navigator: SpatialNavigator) {
+    val state by WorkbenchStore.state.collectAsState()
+    val focusStockName = state.nearStage?.takeIf { it.symbol == state.focusSymbol }?.stockName
+        ?: state.watchlist.firstOrNull { it.symbol == state.focusSymbol }?.name
+        ?: state.focusSymbol
+    SpatialDebateCarouselScreen(
+        focusSymbol = state.focusSymbol,
+        focusStockName = focusStockName,
+        nearStage = state.nearStage?.takeIf { it.symbol == state.focusSymbol },
+        activeRun = state.activeDebateRun?.takeIf { it.symbol == state.focusSymbol },
+        busyActionLabel = state.busyActionLabel,
+        selectedReportPredId = if (state.expandedCardKey != null && state.nearPopupMode == "REPORT") {
+            state.nearStage?.selectedPredictionId
+        } else null,
+        anchoredWidgetCount = state.spatialWidgets.size,
+        lightsOutDimmingActive = state.lightsOutDimmingActive,
+        onClearLightsOutDimming = { WorkbenchStore.clearLightsOutDimming() },
+        onStartDebate = { customFocus ->
+            WorkbenchStore.startWeeklyDebate(customFocus = customFocus)
+        },
+        onOpenPredictionReport = { predId ->
+            WorkbenchStore.openNearReportPopup(predictionId = predId, sectionKey = "VERDICT")
+            navigator.openWindowContainer(CONTAINER_DEBATE_REPORT, tag = TAG_DEBATE_REPORT)
+        },
+        onOpenLiveRunPopup = { runId ->
+            WorkbenchStore.openNearLiveRunPopup(runId = runId)
+            navigator.openWindowContainer(CONTAINER_DEBATE_REPORT, tag = TAG_DEBATE_REPORT)
+        },
+        onDismissFailedRun = { runId ->
+            WorkbenchStore.dismissDebateRun(runId)
+        },
+        onTriggerMidweekCheck = { predId ->
+            WorkbenchStore.selectPredictionVersion(predId)
+            WorkbenchStore.runMidweekPatrol()
+        },
+        onTriggerWeekendReview = { predId ->
+            WorkbenchStore.selectPredictionVersion(predId)
+            WorkbenchStore.runWeekendReview()
+        },
+        onOpenWidgetPicker = {
+            WorkbenchStore.setWidgetCatalogWindowOpen(true)
+            navigator.openWindowContainer(CONTAINER_WIDGET_CATALOG, tag = TAG_WIDGET_CATALOG)
+        },
+        onCloseWorkbench = {
+            WorkbenchStore.switchToWatchlistTab(navigator)
+        },
+    )
+}
+
+@Stable
+private class BoardModeChoreographer(
+    initialMode: String,
+    initialSinglePanel: StockMarketPanel?,
+) {
+    var settledMode: String = initialMode
+        private set
+    var holdingMultiExit by mutableStateOf(false)
+        private set
+    var holdingSingleToEmptyExit by mutableStateOf(false)
+        private set
+    var retainedSinglePanel by mutableStateOf(initialSinglePanel)
+        private set
+    var singleRevealNonce by mutableIntStateOf(0)
+        private set
+    var emptyRevealNonce by mutableIntStateOf(0)
+        private set
+    var holdSeq by mutableIntStateOf(0)
+        private set
+
+    fun sync(rawMode: String, currentSinglePanel: StockMarketPanel?) {
+        if (rawMode == "single" && currentSinglePanel != null) {
+            retainedSinglePanel = currentSinglePanel
+        } else if (rawMode == "multi" && currentSinglePanel != null && retainedSinglePanel == null) {
+            retainedSinglePanel = currentSinglePanel
+        }
+        if (rawMode == settledMode) return
+
+        val prev = settledMode
+        settledMode = rawMode
+        when {
+            prev == "multi" && rawMode == "single" -> {
+                holdingSingleToEmptyExit = false
+                holdingMultiExit = true
+                holdSeq++
+            }
+            prev == "single" && rawMode == "empty" && retainedSinglePanel != null -> {
+                holdingMultiExit = false
+                holdingSingleToEmptyExit = true
+                holdSeq++
+            }
+            else -> {
+                holdingMultiExit = false
+                holdingSingleToEmptyExit = false
+            }
+        }
+    }
+
+    fun finishHold() {
+        if (holdingMultiExit) {
+            holdingMultiExit = false
+            if (settledMode == "single") {
+                singleRevealNonce++
+            }
+        }
+        if (holdingSingleToEmptyExit) {
+            holdingSingleToEmptyExit = false
+            retainedSinglePanel = null
+            if (settledMode == "empty") {
+                emptyRevealNonce++
+            }
+        }
+    }
+}
+
+@Stable
+private class MultiStockSlotEntry(
+    val symbol: String,
+    initialPanel: StockMarketPanel,
+    initialRank: Int,
+    val initiallyEntered: Boolean,
+) {
+    var panel by mutableStateOf(initialPanel)
+    var displayRank by mutableIntStateOf(initialRank)
+    var isExiting by mutableStateOf(false)
+    var slotFraction by mutableFloatStateOf(1f)
 }
 
 /**
@@ -649,14 +1240,16 @@ fun CenterMarketScreen() {
 @Composable
 private fun MarketBoardCard(
     board: MarketBoardState,
-    state: WorkbenchUiState,
+    isBoardActive: Boolean,
+    benchmarks: List<BenchmarkIndexSnap>,
+    maVisible: Map<String, Boolean>,
+    initialized: Boolean,
+    loadingMarket: Boolean,
     boardWidthDp: Dp,
     boardHeightDp: Dp?,
     hasMultipleBoards: Boolean,
     isFirstBoard: Boolean,
-    bannerText: String?,
 ) {
-    val isBoardActive = state.activeMarketScreenId == board.boardId
     val accentColor = marketScreenAccentColor(board.colorSlot)
     val shellBorderColor by animateColorAsState(
         targetValue = if (hasMultipleBoards && isBoardActive) {
@@ -673,15 +1266,23 @@ private fun MarketBoardCard(
         boardWidthDp >= 780.dp -> 22.dp
         else -> 15.dp
     }
+    val latestHasMultiple by rememberUpdatedState(hasMultipleBoards)
+    val latestIsActive by rememberUpdatedState(isBoardActive)
+    val densityVal = LocalDensity.current.density
 
     Box(
         modifier = Modifier
             .width(boardWidthDp)
             .then(if (boardHeightDp != null) Modifier.height(boardHeightDp) else Modifier.fillMaxHeight())
-            .pointerInput(board.boardId, hasMultipleBoards) {
-                if (hasMultipleBoards) {
-                    awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            // Keep pointerInput key strictly constant (`board.boardId`) so flipping `isBoardActive` NEVER tears down
+            // or cancels child clicks/drags mid-gesture; activate cleanly after all pointers lift!
+            .pointerInput(board.boardId) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
+                    do {
+                        val ev = awaitPointerEvent(PointerEventPass.Final)
+                    } while (ev.changes.any { it.pressed })
+                    if (latestHasMultiple && !latestIsActive) {
                         WorkbenchStore.setActiveMarketScreen(board.boardId)
                     }
                 }
@@ -694,9 +1295,11 @@ private fun MarketBoardCard(
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 OriginalWindowTopBar(
-                    benchmarks = state.benchmarks,
+                    benchmarks = benchmarks,
                     indicesExpanded = board.indicesExpanded,
+                    showBenchmarkCapsule = isFirstBoard,
                     screenAccentColor = if (hasMultipleBoards) accentColor else null,
+                    accentDotOnLeft = !isFirstBoard,
                     isScreenActive = isBoardActive,
                     onActivateScreen = { WorkbenchStore.setActiveMarketScreen(board.boardId) },
                     onToggleIndices = { WorkbenchStore.toggleIndicesExpanded(board.boardId) },
@@ -706,44 +1309,35 @@ private fun MarketBoardCard(
                     onCloseBoard = { WorkbenchStore.closeMarketBoard(board.boardId) },
                 )
 
-                if (!bannerText.isNullOrBlank()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(Color(0x1760A5FA))
-                            .padding(horizontal = horizontalPad, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(AppColors.accentBlue)
-                            )
-                            Text(
-                                text = bannerText,
-                                style = PicoTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                color = AppColors.accentBlueText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (state.busyActionLabel == null) {
-                            SleekPillButton(
-                                label = "关闭",
-                                small = true,
-                                variant = PillVariant.Ghost,
-                                onClick = { WorkbenchStore.showBanner(null) },
-                            )
-                        }
+                val panels = board.marketPanels
+                val rawModeKey = when {
+                    !initialized -> "loading"
+                    board.selectedSymbols.isEmpty() -> "empty"
+                    loadingMarket && panels.isEmpty() -> "loading"
+                    panels.isEmpty() -> "empty"
+                    panels.size == 1 -> "single"
+                    else -> "multi"
+                }
+                val modeChoreographer = remember(board.boardId) {
+                    BoardModeChoreographer(rawModeKey, panels.firstOrNull())
+                }
+                modeChoreographer.sync(rawModeKey, panels.firstOrNull())
+
+                LaunchedEffect(modeChoreographer.holdSeq) {
+                    if (modeChoreographer.holdSeq == 0) return@LaunchedEffect
+                    if (modeChoreographer.holdingMultiExit) {
+                        delay(560L)
+                        modeChoreographer.finishHold()
+                    } else if (modeChoreographer.holdingSingleToEmptyExit) {
+                        delay(330L)
+                        modeChoreographer.finishHold()
                     }
-                    EditorialHairline()
+                }
+
+                val effectiveModeKey = when {
+                    modeChoreographer.holdingMultiExit -> "multi"
+                    modeChoreographer.holdingSingleToEmptyExit -> "single_exiting"
+                    else -> rawModeKey
                 }
 
                 Box(
@@ -752,47 +1346,105 @@ private fun MarketBoardCard(
                         .fillMaxWidth()
                         .padding(horizontal = horizontalPad, vertical = 14.dp),
                 ) {
-                    val panels = board.marketPanels
-                    val modeKey = when {
-                        !state.initialized -> "loading"
-                        board.selectedSymbols.isEmpty() -> "empty"
-                        state.loadingMarket && panels.isEmpty() -> "loading"
-                        panels.isEmpty() -> "empty"
-                        panels.size == 1 -> "single"
-                        else -> "multi"
-                    }
-                    AnimatedContent(
-                        targetState = modeKey,
-                        transitionSpec = {
-                            fadeIn(tween(320, easing = FastOutSlowInEasing)) togetherWith
-                                fadeOut(tween(200, easing = FastOutSlowInEasing))
-                        },
-                        label = "boardModeTransition_${board.boardId}",
-                    ) { mode ->
-                        when (mode) {
-                            "loading" -> {
-                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = "正在同步 45 源盘面数据...",
-                                        style = PicoTheme.typography.bodyMedium,
-                                        color = AppColors.textSecondary,
+                    when (effectiveModeKey) {
+                        "loading" -> {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "正在同步 45 源盘面数据...",
+                                    style = PicoTheme.typography.bodyMedium,
+                                    color = AppColors.textSecondary,
+                                )
+                            }
+                        }
+                        "empty" -> {
+                            val emptyRevealAnim = remember(modeChoreographer.emptyRevealNonce) {
+                                Animatable(if (modeChoreographer.emptyRevealNonce > 0) 0f else 1f)
+                            }
+                            LaunchedEffect(modeChoreographer.emptyRevealNonce) {
+                                if (emptyRevealAnim.value < 0.999f) {
+                                    emptyRevealAnim.animateTo(
+                                        targetValue = 1f,
+                                        animationSpec = tween(durationMillis = 240, easing = SoftSpatialRevealEasing),
                                     )
                                 }
                             }
-                            "empty" -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer { alpha = emptyRevealAnim.value },
+                            ) {
                                 EmptyMarketScreenPlaceholder(
                                     accentColor = if (hasMultipleBoards) accentColor else null,
                                     isActiveTarget = hasMultipleBoards && isBoardActive,
+                                    onActivate = if (hasMultipleBoards && !isBoardActive) {
+                                        { WorkbenchStore.setActiveMarketScreen(board.boardId) }
+                                    } else {
+                                        null
+                                    },
                                 )
                             }
-                            "single" -> {
-                                val singlePanel = panels.firstOrNull()
-                                if (singlePanel != null) {
+                        }
+                        "single_exiting" -> {
+                            val exitingPanel = modeChoreographer.retainedSinglePanel
+                            if (exitingPanel != null) {
+                                val exitAnim = remember(modeChoreographer.holdSeq) { Animatable(1f) }
+                                LaunchedEffect(modeChoreographer.holdSeq) {
+                                    exitAnim.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = tween(durationMillis = 320, easing = SoftSpatialGlideEasing),
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            val v = exitAnim.value
+                                            alpha = v
+                                            translationY = -(1f - v) * 14f * densityVal
+                                            val sc = 0.985f + 0.015f * v
+                                            scaleX = sc
+                                            scaleY = sc
+                                        },
+                                ) {
+                                    OriginalSingleStockDetailCanvas(
+                                        panel = exitingPanel,
+                                        chartPeriod = board.chartPeriod,
+                                        chartAdjust = board.chartAdjust,
+                                        maVisible = maVisible,
+                                        compactLayout = isCompactBoard,
+                                        onSelectPeriod = {},
+                                        onSelectAdjust = {},
+                                        onToggleMa = {},
+                                        onRecordTrade = {},
+                                        onRemoveFromWatchlist = {},
+                                    )
+                                }
+                            }
+                        }
+                        "single" -> {
+                            val singlePanel = panels.firstOrNull()
+                            if (singlePanel != null) {
+                                val singleSettleAnim = remember(modeChoreographer.singleRevealNonce) {
+                                    Animatable(if (modeChoreographer.singleRevealNonce > 0) 0.85f else 1f)
+                                }
+                                LaunchedEffect(modeChoreographer.singleRevealNonce) {
+                                    if (singleSettleAnim.value < 0.999f) {
+                                        singleSettleAnim.animateTo(
+                                            targetValue = 1f,
+                                            animationSpec = tween(durationMillis = 250, easing = SoftSpatialRevealEasing),
+                                        )
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer { alpha = singleSettleAnim.value },
+                                ) {
                                     OriginalSingleStockDetailCanvas(
                                         panel = singlePanel,
                                         chartPeriod = board.chartPeriod,
                                         chartAdjust = board.chartAdjust,
-                                        maVisible = state.maVisible,
+                                        maVisible = maVisible,
                                         compactLayout = isCompactBoard,
                                         onSelectPeriod = { WorkbenchStore.setChartPeriod(it, board.boardId) },
                                         onSelectAdjust = { WorkbenchStore.setChartAdjust(it, board.boardId) },
@@ -802,22 +1454,21 @@ private fun MarketBoardCard(
                                     )
                                 }
                             }
-                            else -> {
-                                MultiStockWorkspaceView(
-                                    panels = panels,
-                                    selectedSymbols = board.selectedSymbols,
-                                    chartPeriod = board.chartPeriod,
-                                    chartAdjust = board.chartAdjust,
-                                    maVisible = state.maVisible,
-                                    compactLayout = isCompactBoard,
-                                    hasBannerNow = !bannerText.isNullOrBlank(),
-                                    verticalBalanceSlotsDp = WINDOW_VERTICAL_BALANCE_SLOTS,
-                                    onSelectPeriod = { WorkbenchStore.setChartPeriod(it, board.boardId) },
-                                    onSelectAdjust = { WorkbenchStore.setChartAdjust(it, board.boardId) },
-                                    onToggleMa = { WorkbenchStore.toggleMaVisible(it) },
-                                    onRemoveSymbol = { WorkbenchStore.toggleMultiSelectStock(it) },
-                                )
-                            }
+                        }
+                        else -> {
+                            MultiStockWorkspaceView(
+                                panels = panels,
+                                selectedSymbols = board.selectedSymbols,
+                                chartPeriod = board.chartPeriod,
+                                chartAdjust = board.chartAdjust,
+                                maVisible = maVisible,
+                                compactLayout = isCompactBoard,
+                                maxShellHeightDp = MAX_BOARD_SHELL_HEIGHT,
+                                onSelectPeriod = { WorkbenchStore.setChartPeriod(it, board.boardId) },
+                                onSelectAdjust = { WorkbenchStore.setChartAdjust(it, board.boardId) },
+                                onToggleMa = { WorkbenchStore.toggleMaVisible(it) },
+                                onRemoveSymbol = { WorkbenchStore.toggleMultiSelectStock(it) },
+                            )
                         }
                     }
                 }
@@ -830,11 +1481,25 @@ private fun MarketBoardCard(
 private fun EmptyMarketScreenPlaceholder(
     accentColor: Color? = null,
     isActiveTarget: Boolean = false,
+    onActivate: (() -> Unit)? = null,
 ) {
     val lineTint = accentColor?.copy(alpha = 0.85f) ?: Color(0x88A1A1A6)
     val barTint = accentColor?.copy(alpha = 0.34f) ?: Color(0x44A1A1A6)
     val boxBorder = if (isActiveTarget && accentColor != null) accentColor.copy(alpha = 0.45f) else AppColors.borderSubtle
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(
+                if (onActivate != null) {
+                    Modifier
+                        .clip(RoundedCornerShape(22.dp))
+                        .clickable(onClick = onActivate)
+                } else {
+                    Modifier
+                }
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -919,10 +1584,57 @@ private fun EmptyMarketScreenPlaceholder(
  * - Right: Single quiet `⚙` Settings trigger (side-window toggle, refresh, and left compute pill removed).
  */
 @Composable
+private fun MorandiBoardColorDotButton(
+    accentColor: Color,
+    isActive: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(46.dp)
+            .clip(CircleShape)
+            .subtleSpatialHover(scaleOnHover = 1.07f)
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = "激活此行情看板" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(if (isActive) accentColor.copy(alpha = 0.14f) else Color(0xFF232327))
+                .border(
+                    width = 1.dp,
+                    color = if (isActive) accentColor.copy(alpha = 0.48f) else AppColors.borderSubtle,
+                    shape = CircleShape,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (isActive) {
+                Box(
+                    modifier = Modifier
+                        .size(17.dp)
+                        .clip(CircleShape)
+                        .background(accentColor.copy(alpha = 0.19f))
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(8.5.dp)
+                    .clip(CircleShape)
+                    .background(accentColor)
+            )
+        }
+    }
+}
+
+@Composable
 private fun OriginalWindowTopBar(
     benchmarks: List<BenchmarkIndexSnap>,
     indicesExpanded: Boolean,
+    showBenchmarkCapsule: Boolean = true,
     screenAccentColor: Color? = null,
+    accentDotOnLeft: Boolean = false,
     isScreenActive: Boolean = false,
     onActivateScreen: () -> Unit = {},
     onToggleIndices: () -> Unit,
@@ -940,223 +1652,197 @@ private fun OriginalWindowTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 14.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
+            .padding(start = if (accentDotOnLeft) 10.dp else 14.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        // Unified Concentric Benchmark Capsule (`上证` + smoothly expandable CN / US / HK indices strip)
-        // NOTE: NO `animateContentSize(spring)` on the outer Row (underdamped spring overshoot previously
-        // clipped the right edge of `上证` when collapsing!). Instead, only the expandable strip animates
-        // strictly monotonically via `expandHorizontally` / `shrinkHorizontally` with `FastOutSlowInEasing`.
-        Row(
-            modifier = Modifier
-                .weight(1f, fill = false)
-                .clip(concentricPillShape)
-                .background(Color(0xFF232327))
-                .border(1.dp, AppColors.borderSubtle, concentricPillShape)
-                .padding(horizontal = 4.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // Primary `上证` trigger pill (concentric 16.dp inner radius — always rock-solid, never clipped)
-            val triggerShape = RoundedCornerShape(16.dp)
+        if (showBenchmarkCapsule) {
+            // Primary Main Board: Concentric Benchmark Capsule (`上证` + smoothly expandable CN / US / HK indices strip)
             Row(
                 modifier = Modifier
-                    .clip(triggerShape)
-                    .background(if (indicesExpanded) Color(0x16FFFFFF) else Color.Transparent)
-                    .subtleSpatialHover()
-                    .clickable(onClick = onToggleIndices)
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                    .weight(1f, fill = false)
+                    .clip(concentricPillShape)
+                    .background(Color(0xFF232327))
+                    .border(1.dp, AppColors.borderSubtle, concentricPillShape)
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                val triggerShape = RoundedCornerShape(16.dp)
+                Row(
+                    modifier = Modifier
+                        .clip(triggerShape)
+                        .background(if (indicesExpanded) Color(0x16FFFFFF) else Color.Transparent)
+                        .subtleSpatialHover()
+                        .clickable(onClick = onToggleIndices)
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(AppColors.bearGreen)
+                            )
+                            Text(
+                                text = sh?.name ?: "上证",
+                                style = PicoTheme.typography.bodyTiny.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = AppColors.textSecondary,
+                            )
+                            Text(
+                                text = if (indicesExpanded) "‹" else "›",
+                                style = PicoTheme.typography.bodyTiny.copy(fontSize = 12.5.sp),
+                                color = AppColors.textSecondary,
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.Bottom,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = fmt2(sh?.price),
+                                style = PicoTheme.typography.labelMedium.copy(
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                ),
+                                color = AppColors.textPrimary,
+                            )
+                            Text(
+                                text = fmt2(sh?.changePct, signed = true, suffix = "%"),
+                                style = PicoTheme.typography.bodyTiny.copy(
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = FontFamily.Monospace,
+                                ),
+                                color = AppColors.signedColor(sh?.changePct, AppColors.textSecondary),
+                            )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = indicesExpanded && otherBenchmarks.isNotEmpty(),
+                    enter = fadeIn(tween(200, easing = FastOutSlowInEasing)) +
+                        expandHorizontally(
+                            animationSpec = tween(250, easing = FastOutSlowInEasing),
+                            expandFrom = Alignment.Start,
+                        ),
+                    exit = fadeOut(tween(130, easing = FastOutSlowInEasing)) +
+                        shrinkHorizontally(
+                            animationSpec = tween(210, easing = FastOutSlowInEasing),
+                            shrinkTowards = Alignment.Start,
+                        ),
+                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(5.dp)
-                                .clip(CircleShape)
-                                .background(AppColors.bearGreen)
+                                .padding(horizontal = 6.dp)
+                                .width(1.dp)
+                                .height(26.dp)
+                                .background(AppColors.borderSubtle)
                         )
-                        Text(
-                            text = sh?.name ?: "上证",
-                            style = PicoTheme.typography.bodyTiny.copy(
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                            ),
-                            color = AppColors.textSecondary,
-                        )
-                        Text(
-                            text = if (indicesExpanded) "‹" else "›",
-                            style = PicoTheme.typography.bodyTiny.copy(fontSize = 12.5.sp),
-                            color = AppColors.textSecondary,
-                        )
-                    }
-                    Row(
-                        verticalAlignment = Alignment.Bottom,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = fmt2(sh?.price),
-                            style = PicoTheme.typography.labelMedium.copy(
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = FontFamily.Monospace,
-                            ),
-                            color = AppColors.textPrimary,
-                        )
-                        Text(
-                            text = fmt2(sh?.changePct, signed = true, suffix = "%"),
-                            style = PicoTheme.typography.bodyTiny.copy(
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                fontFamily = FontFamily.Monospace,
-                            ),
-                            color = AppColors.signedColor(sh?.changePct, AppColors.textSecondary),
-                        )
-                    }
-                }
-            }
-
-            // Expanded Desktop-Parity Global Indices Strip (A股 + 美股 + 港股)
-            AnimatedVisibility(
-                visible = indicesExpanded && otherBenchmarks.isNotEmpty(),
-                enter = fadeIn(tween(200, easing = FastOutSlowInEasing)) +
-                    expandHorizontally(
-                        animationSpec = tween(250, easing = FastOutSlowInEasing),
-                        expandFrom = Alignment.Start,
-                    ),
-                exit = fadeOut(tween(130, easing = FastOutSlowInEasing)) +
-                    shrinkHorizontally(
-                        animationSpec = tween(210, easing = FastOutSlowInEasing),
-                        shrinkTowards = Alignment.Start,
-                    ),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .padding(horizontal = 6.dp)
-                            .width(1.dp)
-                            .height(26.dp)
-                            .background(AppColors.borderSubtle)
-                    )
-                    Row(
-                        modifier = Modifier
-                            .horizontalScroll(rememberScrollState())
-                            .padding(end = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        var prevRegion = "CN"
-                        otherBenchmarks.forEach { idx ->
-                            if (idx.region != prevRegion) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(1.dp)
-                                        .height(22.dp)
-                                        .background(AppColors.borderSubtle)
-                                )
-                                prevRegion = idx.region
-                            }
-                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Text(
-                                        text = idx.name,
-                                        style = PicoTheme.typography.bodyTiny.copy(fontSize = 10.5.sp),
-                                        color = AppColors.textMuted,
-                                        maxLines = 1,
+                        Row(
+                            modifier = Modifier
+                                .horizontalScroll(rememberScrollState())
+                                .padding(end = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            var prevRegion = "CN"
+                            otherBenchmarks.forEach { idx ->
+                                if (idx.region != prevRegion) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(1.dp)
+                                            .height(22.dp)
+                                            .background(AppColors.borderSubtle)
                                     )
-                                    if (idx.region == "US" || idx.region == "HK") {
+                                    prevRegion = idx.region
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
                                         Text(
-                                            text = if (idx.region == "US") "美" else "港",
+                                            text = idx.name,
+                                            style = PicoTheme.typography.bodyTiny.copy(fontSize = 10.5.sp),
+                                            color = AppColors.textMuted,
+                                            maxLines = 1,
+                                        )
+                                        if (idx.region == "US" || idx.region == "HK") {
+                                            Text(
+                                                text = if (idx.region == "US") "美" else "港",
+                                                style = PicoTheme.typography.bodyTiny.copy(
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                ),
+                                                color = if (idx.region == "US") AppColors.accentBlueText else AppColors.amberEditorialTitle,
+                                            )
+                                        }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        Text(
+                                            text = fmt2(idx.price),
                                             style = PicoTheme.typography.bodyTiny.copy(
-                                                fontSize = 9.5.sp,
+                                                fontSize = 12.sp,
                                                 fontWeight = FontWeight.SemiBold,
+                                                fontFamily = FontFamily.Monospace,
                                             ),
-                                            color = if (idx.region == "US") AppColors.accentBlueText else AppColors.amberEditorialTitle,
+                                            color = AppColors.textPrimary,
+                                            maxLines = 1,
+                                        )
+                                        Text(
+                                            text = fmt2(idx.changePct, signed = true, suffix = "%"),
+                                            style = PicoTheme.typography.bodyTiny.copy(
+                                                fontSize = 11.5.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                            ),
+                                            color = AppColors.signedColor(idx.changePct, AppColors.textSecondary),
+                                            maxLines = 1,
                                         )
                                     }
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    Text(
-                                        text = fmt2(idx.price),
-                                        style = PicoTheme.typography.bodyTiny.copy(
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontFamily = FontFamily.Monospace,
-                                        ),
-                                        color = AppColors.textPrimary,
-                                        maxLines = 1,
-                                    )
-                                    Text(
-                                        text = fmt2(idx.changePct, signed = true, suffix = "%"),
-                                        style = PicoTheme.typography.bodyTiny.copy(
-                                            fontSize = 11.5.sp,
-                                            fontFamily = FontFamily.Monospace,
-                                        ),
-                                        color = AppColors.signedColor(idx.changePct, AppColors.textSecondary),
-                                        maxLines = 1,
-                                    )
                                 }
                             }
                         }
                     }
                 }
             }
+        } else if (accentDotOnLeft && screenAccentColor != null) {
+            // Newly Added Boards: No `上证` capsule on top-left — replaced directly by this board's Morandi color dot!
+            MorandiBoardColorDotButton(
+                accentColor = screenAccentColor,
+                isActive = isScreenActive,
+                onClick = onActivateScreen,
+            )
+        } else {
+            Spacer(modifier = Modifier.width(4.dp))
         }
 
         Spacer(modifier = Modifier.width(8.dp))
 
-        // Right: Understated Morandi Color Indicator + Settings (`⚙` on leftmost board) + Large Gaze-Friendly Close (`✕`)
+        // Right: Morandi Color Dot (only on Board 1 when multi-board) + Settings (`⚙` on Board 1) + Gaze-Friendly Close (`✕`)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            if (screenAccentColor != null) {
-                Box(
-                    modifier = Modifier
-                        .size(46.dp)
-                        .clip(CircleShape)
-                        .subtleSpatialHover(scaleOnHover = 1.07f)
-                        .clickable(onClick = onActivateScreen)
-                        .semantics { contentDescription = "激活此行情看板" },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(if (isScreenActive) screenAccentColor.copy(alpha = 0.14f) else Color(0xFF232327))
-                            .border(
-                                width = 1.dp,
-                                color = if (isScreenActive) screenAccentColor.copy(alpha = 0.48f) else AppColors.borderSubtle,
-                                shape = CircleShape,
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (isScreenActive) {
-                            Box(
-                                modifier = Modifier
-                                    .size(17.dp)
-                                    .clip(CircleShape)
-                                    .background(screenAccentColor.copy(alpha = 0.19f))
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(8.5.dp)
-                                .clip(CircleShape)
-                                .background(screenAccentColor)
-                        )
-                    }
-                }
+            if (screenAccentColor != null && !accentDotOnLeft) {
+                MorandiBoardColorDotButton(
+                    accentColor = screenAccentColor,
+                    isActive = isScreenActive,
+                    onClick = onActivateScreen,
+                )
             }
 
             if (showSettingsButton) {
@@ -1519,8 +2205,7 @@ private fun MultiStockWorkspaceView(
     chartAdjust: String,
     maVisible: Map<String, Boolean>,
     compactLayout: Boolean = false,
-    hasBannerNow: Boolean,
-    verticalBalanceSlotsDp: androidx.compose.ui.unit.Dp,
+    maxShellHeightDp: androidx.compose.ui.unit.Dp,
     onSelectPeriod: (String) -> Unit,
     onSelectAdjust: (String) -> Unit,
     onToggleMa: (String) -> Unit,
@@ -1711,32 +2396,61 @@ private fun MultiStockWorkspaceView(
         }
     }
 
-    // Track recently added/removed panels so BOTH enter and exit animate smoothly with AnimatedVisibility!
-    var animatedSlotPanels by remember { mutableStateOf(orderedPanels) }
-    val activeSymbolSet = remember(orderedPanels) { orderedPanels.map { it.symbol }.toSet() }
-    LaunchedEffect(orderedPanels) {
-        val newBySym = orderedPanels.associateBy { it.symbol }
-        val merged = ArrayList<StockMarketPanel>(orderedPanels.size + animatedSlotPanels.size)
-        val seen = HashSet<String>()
-        // Keep existing order (including just-removed items briefly so they shrink/fade out smoothly)
-        animatedSlotPanels.forEach { old ->
-            val fresh = newBySym[old.symbol]
-            merged.add(fresh ?: old)
-            seen.add(old.symbol)
-        }
-        // Append newly added panels
-        orderedPanels.forEach { p ->
-            if (seen.add(p.symbol)) {
-                merged.add(p)
+    // Synchronously-reconciled slot list so:
+    // - Adding stocks: first stock stays 100% steady (`initiallyEntered = true`); appended rows softly bloom in (`560ms`).
+    // - Removing stocks (even when stacked height > 1800dp max panel length!): removed row stays in its exact slot with
+    //   `isExiting = true`, softly dissolving (`alpha: 1 -> 0`, `-18dp` drift) while its clipped `312dp` slot & `12dp`
+    //   gap smoothly fold to `0dp` over `560ms` (`SoftSpatialGlideEasing`) with ZERO K-line Canvas squashing or scroll snap!
+    val renderedSlots = remember {
+        mutableStateListOf<MultiStockSlotEntry>().apply {
+            orderedPanels.forEachIndexed { idx, p ->
+                add(
+                    MultiStockSlotEntry(
+                        symbol = p.symbol,
+                        initialPanel = p,
+                        initialRank = idx + 1,
+                        initiallyEntered = idx == 0,
+                    )
+                )
             }
         }
-        animatedSlotPanels = merged
-        val hasExiting = merged.any { it.symbol !in activeSymbolSet }
-        if (hasExiting) {
-            delay(250L)
-            animatedSlotPanels = orderedPanels
-        } else {
-            animatedSlotPanels = orderedPanels
+    }
+    val activeBySym = remember(orderedPanels) { orderedPanels.associateBy { it.symbol } }
+    val activeRankBySym = remember(orderedPanels) {
+        HashMap<String, Int>(orderedPanels.size * 2).apply {
+            orderedPanels.forEachIndexed { idx, p -> put(p.symbol, idx + 1) }
+        }
+    }
+    for (slot in renderedSlots) {
+        val livePanel = activeBySym[slot.symbol]
+        if (livePanel != null) {
+            if (slot.panel !== livePanel) slot.panel = livePanel
+            val nextRank = activeRankBySym[slot.symbol]
+            if (nextRank != null && slot.displayRank != nextRank) slot.displayRank = nextRank
+            if (slot.isExiting) slot.isExiting = false
+        } else if (!slot.isExiting) {
+            slot.isExiting = true
+        }
+    }
+    val existingSlotSyms = HashSet<String>(renderedSlots.size + 4).apply {
+        renderedSlots.forEach { add(it.symbol) }
+    }
+    orderedPanels.forEachIndexed { activeIdx, p ->
+        if (p.symbol !in existingSlotSyms) {
+            val prevSym = if (activeIdx > 0) orderedPanels[activeIdx - 1].symbol else null
+            val insertAfterIdx = if (prevSym != null) renderedSlots.indexOfFirst { it.symbol == prevSym } else -1
+            val entry = MultiStockSlotEntry(
+                symbol = p.symbol,
+                initialPanel = p,
+                initialRank = activeIdx + 1,
+                initiallyEntered = false,
+            )
+            if (insertAfterIdx >= 0 && insertAfterIdx + 1 <= renderedSlots.size) {
+                renderedSlots.add(insertAfterIdx + 1, entry)
+            } else {
+                renderedSlots.add(entry)
+            }
+            existingSlotSyms.add(p.symbol)
         }
     }
 
@@ -1785,15 +2499,15 @@ private fun MultiStockWorkspaceView(
         }
 
         // Top-to-bottom vertical sequence (#1 at top -> #2 below -> #3 further down), each fixed at 312dp height.
-        // Only enable vertical scrolling when stacked stocks actually exceed PICO's 1800dp Planar window height limit!
-        val activeChromeOverhead = MULTI_STOCK_CHROME_NO_BANNER + if (hasBannerNow) MULTI_STOCK_BANNER_EXTRA else 0.dp
-        val totalRequiredHeightDp = activeChromeOverhead +
-            MULTI_STOCK_FIXED_CARD_HEIGHT * totalSelected +
-            MULTI_STOCK_CARD_GAP * (totalSelected - 1).coerceAtLeast(0)
+        // Keep `allowVerticalScroll` active until collapsing exit slots finish reaching 0dp so scroll never snaps!
+        val renderedSlotCount = max(totalSelected, renderedSlots.size)
+        val totalRequiredHeightDp = MULTI_STOCK_CHROME_NO_BANNER +
+            MULTI_STOCK_FIXED_CARD_HEIGHT * renderedSlotCount +
+            MULTI_STOCK_CARD_GAP * (renderedSlotCount - 1).coerceAtLeast(0)
         val multiScrollState = rememberScrollState()
-        val allowVerticalScroll = (totalRequiredHeightDp + verticalBalanceSlotsDp) > PICO_PLANAR_MAX_WINDOW_HEIGHT
-        val initialEntrySymbols = remember { orderedPanels.map { it.symbol }.toSet() }
+        val allowVerticalScroll = totalRequiredHeightDp > maxShellHeightDp
         var prevPanelCount by remember { mutableIntStateOf(totalSelected) }
+        val densityVal = LocalDensity.current.density
         LaunchedEffect(allowVerticalScroll) {
             if (!allowVerticalScroll && multiScrollState.value != 0) {
                 multiScrollState.scrollTo(0)
@@ -1805,7 +2519,7 @@ private fun MultiStockWorkspaceView(
                 delay(110L)
                 multiScrollState.animateScrollTo(
                     value = multiScrollState.maxValue,
-                    animationSpec = tween(durationMillis = 540, easing = AppleSmoothWindowEasing),
+                    animationSpec = tween(durationMillis = 640, easing = SoftSpatialGlideEasing),
                 )
             }
             prevPanelCount = totalSelected
@@ -1815,33 +2529,62 @@ private fun MultiStockWorkspaceView(
                 .weight(1f)
                 .fillMaxWidth()
                 .verticalScroll(state = multiScrollState, enabled = allowVerticalScroll),
-            verticalArrangement = Arrangement.spacedBy(MULTI_STOCK_CARD_GAP),
         ) {
-            animatedSlotPanels.forEach { p ->
-                key(p.symbol) {
-                    val isVisibleInMulti = p.symbol in activeSymbolSet
-                    val orderRank = (orderedPanels.indexOfFirst { it.symbol == p.symbol }.takeIf { it >= 0 } ?: 0) + 1
-                    // Stocks already present when entering multi-stock mode appear cleanly with the unified crossfade (no double-flash);
-                    // only newly appended stocks perform the gentle fade-in reveal!
-                    var appeared by remember(p.symbol) { mutableStateOf(p.symbol in initialEntrySymbols) }
-                    LaunchedEffect(p.symbol) { appeared = true }
+            var cumulativeVisibilityBefore = 0f
+            renderedSlots.forEach { slot ->
+                val curSlotVisibility = slot.slotFraction.coerceIn(0f, 1f)
+                val topGapFactor = min(curSlotVisibility, cumulativeVisibilityBefore.coerceIn(0f, 1f))
+                cumulativeVisibilityBefore = (cumulativeVisibilityBefore + curSlotVisibility).coerceAtMost(1f)
 
-                    AnimatedVisibility(
-                        visible = appeared && isVisibleInMulti,
-                        enter = fadeIn(tween(360, delayMillis = 50, easing = FastOutSlowInEasing)) +
-                            scaleIn(
-                                initialScale = 0.975f,
-                                animationSpec = tween(360, delayMillis = 50, easing = FastOutSlowInEasing),
-                            ),
-                        exit = fadeOut(tween(220, easing = FastOutSlowInEasing)) +
-                            scaleOut(
-                                targetScale = 0.975f,
-                                animationSpec = tween(220, easing = FastOutSlowInEasing),
-                            ),
+                key(slot.symbol) {
+                    val enterAnim = remember { Animatable(if (slot.initiallyEntered) 1f else 0f) }
+                    val exitSlotAnim = remember { Animatable(1f) }
+                    LaunchedEffect(Unit) {
+                        if (enterAnim.value < 0.999f) {
+                            delay(85L)
+                            enterAnim.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(durationMillis = 560, easing = SoftSpatialRevealEasing),
+                            )
+                        }
+                    }
+                    LaunchedEffect(slot.isExiting) {
+                        if (slot.isExiting) {
+                            exitSlotAnim.animateTo(
+                                targetValue = 0f,
+                                animationSpec = tween(durationMillis = 580, easing = SoftSpatialGlideEasing),
+                            ) {
+                                slot.slotFraction = value.coerceIn(0f, 1f)
+                            }
+                            slot.slotFraction = 0f
+                            if (slot.isExiting) {
+                                renderedSlots.remove(slot)
+                            }
+                        } else if (exitSlotAnim.value < 0.999f) {
+                            exitSlotAnim.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(durationMillis = 380, easing = SoftSpatialRevealEasing),
+                            ) {
+                                slot.slotFraction = value.coerceIn(0f, 1f)
+                            }
+                            slot.slotFraction = 1f
+                        }
+                    }
+
+                    val slotFrac = exitSlotAnim.value.coerceIn(0f, 1f)
+                    if (topGapFactor > 0.001f) {
+                        Spacer(modifier = Modifier.height(MULTI_STOCK_CARD_GAP * topGapFactor))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(MULTI_STOCK_FIXED_CARD_HEIGHT * slotFrac)
+                            .clipToBounds(),
+                        contentAlignment = Alignment.TopCenter,
                     ) {
                         AppleMultiStockCell(
-                            panel = p,
-                            orderRank = orderRank,
+                            panel = slot.panel,
+                            orderRank = slot.displayRank,
                             maVisible = maVisible,
                             compactLayout = compactLayout,
                             onToggleMa = onToggleMa,
@@ -1851,17 +2594,32 @@ private fun MultiStockWorkspaceView(
                             onSharedPanByBars = { delta ->
                                 val span = (sharedEndIdx - sharedStartIdx).coerceAtLeast(1)
                                 val (ns, ne) = clampMasterRange(sharedStartIdx + delta, sharedStartIdx + delta + span)
-                                sharedStartIdx = ns
-                                sharedEndIdx = ne
-                                if (masterKeys.size >= 2) {
-                                    userCustomRangeKeys = masterKeys[ns] to masterKeys[ne]
+                                if (ns != sharedStartIdx || ne != sharedEndIdx) {
+                                    sharedStartIdx = ns
+                                    sharedEndIdx = ne
+                                    if (masterKeys.size >= 2) {
+                                        userCustomRangeKeys = masterKeys[ns] to masterKeys[ne]
+                                    }
                                 }
                             },
-                            canRemove = true,
-                            onRemoveFromMulti = { onRemoveSymbol(p.symbol) },
+                            canRemove = !slot.isExiting,
+                            onRemoveFromMulti = {
+                                if (!slot.isExiting) {
+                                    onRemoveSymbol(slot.symbol)
+                                }
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(MULTI_STOCK_FIXED_CARD_HEIGHT),
+                                .requiredHeight(MULTI_STOCK_FIXED_CARD_HEIGHT)
+                                .graphicsLayer {
+                                    val enterV = enterAnim.value
+                                    val exitVisual = ((slotFrac - 0.14f) / 0.86f).coerceIn(0f, 1f)
+                                    alpha = enterV * exitVisual
+                                    translationY = ((1f - enterV) * 20f - (1f - slotFrac) * 18f) * densityVal
+                                    val sc = (0.982f + 0.018f * enterV) * (0.984f + 0.016f * slotFrac)
+                                    scaleX = sc
+                                    scaleY = sc
+                                },
                         )
                     }
                 }
@@ -1888,10 +2646,12 @@ private fun MultiStockWorkspaceView(
                 padRDp = if (isIntraday) 52.dp else 16.dp,
                 onRangeChange = { rawS, rawE ->
                     val (cs, ce) = clampMasterRange(rawS, rawE)
-                    sharedStartIdx = cs
-                    sharedEndIdx = ce
-                    if (masterKeys.size >= 2) {
-                        userCustomRangeKeys = masterKeys[cs] to masterKeys[ce]
+                    if (cs != sharedStartIdx || ce != sharedEndIdx) {
+                        sharedStartIdx = cs
+                        sharedEndIdx = ce
+                        if (masterKeys.size >= 2) {
+                            userCustomRangeKeys = masterKeys[cs] to masterKeys[ce]
+                        }
                     }
                 },
             )

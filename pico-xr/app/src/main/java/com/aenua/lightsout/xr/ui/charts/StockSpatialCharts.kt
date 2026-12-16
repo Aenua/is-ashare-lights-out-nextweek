@@ -48,6 +48,18 @@ private data class ActiveIntradayView(
     val res: String, // "1m" or "5m"
 )
 
+private data class Uniform5mCacheKey(
+    val symbol: String,
+    val count5m: Int,
+    val last5mDt: String,
+    val count1m: Int,
+    val last1mDt: String,
+    val last1mPriceBits: Long,
+    val countLegacy: Int,
+)
+
+private val uniform5mSeriesCache = java.util.concurrent.ConcurrentHashMap<Uniform5mCacheKey, List<IntradayPoint>>()
+
 private fun fmtPrice2(v: Double?, decimals: Int = 2): String =
     if (v == null || v.isNaN()) "--" else String.format(Locale.US, "%.${decimals}f", v)
 
@@ -67,6 +79,27 @@ private fun chartPriceDecimals(symbol: String, maxPrice: Double, span: Double): 
  * uniform 5-minute resolution with true 5-minute summed volumes.
  */
 fun buildUniform5mIntradaySeries(panel: StockMarketPanel): List<IntradayPoint> {
+    val last1m = panel.intradayPoints1m.lastOrNull()
+    val cacheKey = Uniform5mCacheKey(
+        symbol = panel.symbol,
+        count5m = panel.intradayPoints5m.size,
+        last5mDt = panel.intradayPoints5m.lastOrNull()?.datetime.orEmpty(),
+        count1m = panel.intradayPoints1m.size,
+        last1mDt = last1m?.datetime.orEmpty(),
+        last1mPriceBits = java.lang.Double.doubleToRawLongBits(last1m?.price ?: 0.0),
+        countLegacy = panel.intradayPoints.size,
+    )
+    uniform5mSeriesCache[cacheKey]?.let { return it }
+
+    val computed = computeUniform5mIntradaySeriesUncached(panel)
+    if (uniform5mSeriesCache.size > 64) {
+        uniform5mSeriesCache.clear()
+    }
+    uniform5mSeriesCache[cacheKey] = computed
+    return computed
+}
+
+private fun computeUniform5mIntradaySeriesUncached(panel: StockMarketPanel): List<IntradayPoint> {
     val isHk = panel.market.equals("hk", ignoreCase = true) || (panel.symbol.length == 5 && panel.symbol.startsWith("0"))
     val src1m = panel.intradayPoints1m.ifEmpty {
         if (panel.intradayPoints5m.isEmpty()) panel.intradayPoints else emptyList()
@@ -314,7 +347,8 @@ fun InteractiveWebStockChartStage(
     var internalStartIdx by remember(seriesIdentity) { mutableIntStateOf(defaultWindowRange().first) }
     var internalEndIdx by remember(seriesIdentity) { mutableIntStateOf(defaultWindowRange().second) }
     var hoverIdx by remember(seriesIdentity) { mutableStateOf<Int?>(null) }
-    var hoverY by remember(seriesIdentity) { mutableStateOf<Float?>(null) }
+    // Read ONLY inside Canvas draw scope (and quantized to >=1.5px) so 90Hz gaze micro-tremor NEVER triggers Compose recomposition!
+    val hoverYState = remember(seriesIdentity) { mutableStateOf<Float?>(null) }
 
     // Synchronize to shared multi-stock timeline range when `externalKeyRange` is provided
     val resolvedExternalRange: Pair<Int, Int>? = remember(
@@ -811,6 +845,18 @@ fun InteractiveWebStockChartStage(
         val curMasterSize by rememberUpdatedState(masterKeys.size)
 
         val curOnExternalPan by rememberUpdatedState(onExternalPanByBars)
+        val dayDashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(6f, 6f)) }
+        val srDashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(8f, 8f)) }
+        val badgeRectScratch = remember { RectF() }
+
+        fun updateHoverYQuantized(newY: Float?) {
+            val prev = hoverYState.value
+            if (newY == null) {
+                if (prev != null) hoverYState.value = null
+            } else if (prev == null || abs(newY - prev) >= 1.5f) {
+                hoverYState.value = newY
+            }
+        }
 
         Canvas(
             modifier = Modifier
@@ -842,24 +888,17 @@ fun InteractiveWebStockChartStage(
                                     dragOrigEnd = curEnd
                                     lastAppliedShift = 0
                                     isPanning = false
-                                    // Immediately update crosshair on press
-                                    if (curUseMaster) {
-                                        val cnt = curMasterSize.coerceAtLeast(1)
-                                        if (cnt > 1) {
-                                            val slot = plotW / cnt
-                                            val rel = floor((pos.x - padL) / slot).toInt()
-                                            hoverIdx = rel.coerceIn(0, cnt - 1)
-                                            hoverY = pos.y
-                                        }
-                                    } else {
+                                    // Single-stock mode only: update crosshair on press (multi-stock suppresses hover state per spec)
+                                    if (!curUseMaster) {
                                         val sVis = if (isIntraday) curIntraView.s else curStart
                                         val eVis = if (isIntraday) curIntraView.e else curEnd
                                         val cnt = (eVis - sVis + 1).coerceAtLeast(1)
                                         if (cnt > 1) {
                                             val slot = plotW / cnt
                                             val rel = floor((pos.x - padL) / slot).toInt()
-                                            hoverIdx = (sVis + rel).coerceIn(sVis, eVis)
-                                            hoverY = pos.y
+                                            val nextIdx = (sVis + rel).coerceIn(sVis, eVis)
+                                            if (hoverIdx != nextIdx) hoverIdx = nextIdx
+                                            updateHoverYQuantized(pos.y)
                                         }
                                     }
                                 }
@@ -884,43 +923,33 @@ fun InteractiveWebStockChartStage(
                                                 if (stepDelta != 0) {
                                                     lastAppliedShift = barShift
                                                     extPan(stepDelta)
-                                                    hoverIdx = null
+                                                    if (hoverIdx != null) hoverIdx = null
+                                                    updateHoverYQuantized(null)
                                                 }
                                             } else {
                                                 val (ns, ne) = currentClamp(dragOrigStart + barShift, dragOrigStart + barShift + span)
                                                 if (ns != internalStartIdx || ne != internalEndIdx) {
                                                     internalStartIdx = ns
                                                     internalEndIdx = ne
-                                                    hoverIdx = null
+                                                    if (hoverIdx != null) hoverIdx = null
+                                                    updateHoverYQuantized(null)
                                                 }
                                             }
                                         }
-                                    } else {
-                                        // Pure XR laser ray hover -> move crosshair smoothly!
-                                        if (curUseMaster) {
-                                            val cnt = curMasterSize.coerceAtLeast(1)
-                                            if (pos.x in padL..(mainWidthPx - padR) && cnt > 1) {
-                                                val slot = plotW / cnt
-                                                val rel = floor((pos.x - padL) / slot).toInt()
-                                                hoverIdx = rel.coerceIn(0, cnt - 1)
-                                                hoverY = pos.y
-                                            } else {
-                                                hoverIdx = null
-                                                hoverY = null
-                                            }
+                                    } else if (!curUseMaster) {
+                                        // Single-stock XR laser ray hover -> move crosshair without sub-pixel recomposition thrashing
+                                        val sVis = if (isIntraday) curIntraView.s else curStart
+                                        val eVis = if (isIntraday) curIntraView.e else curEnd
+                                        val cnt = (eVis - sVis + 1).coerceAtLeast(1)
+                                        if (pos.x in padL..(mainWidthPx - padR) && cnt > 1) {
+                                            val slot = plotW / cnt
+                                            val rel = floor((pos.x - padL) / slot).toInt()
+                                            val nextIdx = (sVis + rel).coerceIn(sVis, eVis)
+                                            if (hoverIdx != nextIdx) hoverIdx = nextIdx
+                                            updateHoverYQuantized(pos.y)
                                         } else {
-                                            val sVis = if (isIntraday) curIntraView.s else curStart
-                                            val eVis = if (isIntraday) curIntraView.e else curEnd
-                                            val cnt = (eVis - sVis + 1).coerceAtLeast(1)
-                                            if (pos.x in padL..(mainWidthPx - padR) && cnt > 1) {
-                                                val slot = plotW / cnt
-                                                val rel = floor((pos.x - padL) / slot).toInt()
-                                                hoverIdx = (sVis + rel).coerceIn(sVis, eVis)
-                                                hoverY = pos.y
-                                            } else {
-                                                hoverIdx = null
-                                                hoverY = null
-                                            }
+                                            if (hoverIdx != null) hoverIdx = null
+                                            updateHoverYQuantized(null)
                                         }
                                     }
                                 }
@@ -930,8 +959,8 @@ fun InteractiveWebStockChartStage(
                                 }
                                 PointerEventType.Exit -> {
                                     if (!ch.pressed) {
-                                        hoverIdx = null
-                                        hoverY = null
+                                        if (hoverIdx != null) hoverIdx = null
+                                        updateHoverYQuantized(null)
                                     }
                                 }
                             }
@@ -942,6 +971,7 @@ fun InteractiveWebStockChartStage(
             val w = size.width
             val h = size.height
             if (w <= 80f || h <= 60f) return@Canvas
+            val hoverY = hoverYState.value
 
             val padT = 8f * density
             val padB = 20f * density
@@ -1000,7 +1030,7 @@ fun InteractiveWebStockChartStage(
                     if (daySpans.size > 1) {
                         val maxLbls = max(4, (plotW / (68f * density)).toInt())
                         val lblStep = max(1, ceil(daySpans.size.toDouble() / maxLbls).toInt())
-                        val dayDash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+                        val dayDash = dayDashEffect
                         daySpans.forEachIndexed { dIdx, sp ->
                             if (dIdx > 0) {
                                 val xDiv = xSlotCenter(sp.start) - slotW * 0.5f
@@ -1088,7 +1118,7 @@ fun InteractiveWebStockChartStage(
                             start = Offset(padL, yRef),
                             end = Offset(w - padR, yRef),
                             strokeWidth = 1.1f,
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f)),
+                            pathEffect = srDashEffect,
                         )
                     }
 
@@ -1221,7 +1251,7 @@ fun InteractiveWebStockChartStage(
                     if (hSlot != null && hSlot in 0 until visCount) {
                         val hx = xSlotCenter(hSlot)
                         val pt = masterIntraSlots[hSlot]
-                        val chDash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+                        val chDash = dayDashEffect
                         drawLine(Color(0x57FFFFFF), Offset(hx, priceTop), Offset(hx, volBot), strokeWidth = 1f * density, pathEffect = chDash)
                         if (pt != null) {
                             val hyPrice = yPriceOf(pt.price)
@@ -1230,7 +1260,7 @@ fun InteractiveWebStockChartStage(
                             drawCircle(color = Color.White, radius = 4.5f * density, center = Offset(hx, hyPrice))
                             drawCircle(color = AppColors.intradayBlue, radius = 3.2f * density, center = Offset(hx, hyPrice))
                             val hoverPrice = finalMaxP - ((hy - priceTop) / priceH) * pSpan
-                            val yRect = RectF(2f, hy - 9f * density, padL - 3f * density, hy + 9f * density)
+                            val yRect = badgeRectScratch.apply { set(2f, hy - 9f * density, padL - 3f * density, hy + 9f * density) }
                             native.drawRoundRect(yRect, 4f * density, 4f * density, badgeBgPaint)
                             badgeTextPaint.textAlign = Paint.Align.RIGHT
                             native.drawText(String.format(Locale.US, priceFmt, hoverPrice), padL - 6f * density, hy + 3.5f * density, badgeTextPaint)
@@ -1239,7 +1269,7 @@ fun InteractiveWebStockChartStage(
                         val xLbl = if (daySpans.size > 1) k.takeLast(11) else k.substringAfter(' ', k)
                         val tw = badgeTextPaint.measureText(xLbl) + 12f * density
                         val bx = (hx - tw * 0.5f).coerceIn(padL, (w - padR - tw).coerceAtLeast(padL))
-                        val xRect = RectF(bx, volBot + 2f * density, bx + tw, volBot + 19f * density)
+                        val xRect = badgeRectScratch.apply { set(bx, volBot + 2f * density, bx + tw, volBot + 19f * density) }
                         native.drawRoundRect(xRect, 4f * density, 4f * density, badgeBgPaint)
                         badgeTextPaint.textAlign = Paint.Align.CENTER
                         native.drawText(xLbl, bx + tw * 0.5f, volBot + 13.5f * density, badgeTextPaint)
@@ -1345,7 +1375,7 @@ fun InteractiveWebStockChartStage(
                         start = Offset(padL, yRef),
                         end = Offset(w - padR, yRef),
                         strokeWidth = 1.1f,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f)),
+                        pathEffect = srDashEffect,
                     )
                 }
 
@@ -1355,7 +1385,7 @@ fun InteractiveWebStockChartStage(
                 if (daySpans.size > 1) {
                     val maxLbls = max(4, (plotW / (68f * density)).toInt())
                     val lblStep = max(1, ceil(daySpans.size.toDouble() / maxLbls).toInt())
-                    val dayDash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+                    val dayDash = dayDashEffect
                     daySpans.forEachIndexed { dIdx, sp ->
                         if (dIdx > 0) {
                             val xDiv = xCenterOf(sp.start) - slotW * 0.5f
@@ -1461,7 +1491,7 @@ fun InteractiveWebStockChartStage(
                 }
 
                 // Judge R2 Support & Resistance lines on Intraday
-                val srDash = PathEffect.dashPathEffect(floatArrayOf(8f, 8f))
+                val srDash = srDashEffect
                 if (sup in finalMinP..finalMaxP) {
                     val sy = yPriceOf(sup)
                     drawLine(AppColors.bearGreen.copy(alpha = 0.8f), Offset(padL, sy), Offset(w - padR, sy), strokeWidth = 1.2f * density, pathEffect = srDash)
@@ -1477,7 +1507,7 @@ fun InteractiveWebStockChartStage(
                     val b = series[hIdx]
                     val hx = xCenterOf(hIdx)
                     val hyPrice = yPriceOf(b.price)
-                    val chDash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+                    val chDash = dayDashEffect
                     drawLine(Color(0x57FFFFFF), Offset(hx, priceTop), Offset(hx, volBot), strokeWidth = 1f * density, pathEffect = chDash)
                     val hy = hoverY?.takeIf { it in priceTop..priceBot } ?: hyPrice
                     drawLine(Color(0x57FFFFFF), Offset(padL, hy), Offset(w - padR, hy), strokeWidth = 1f * density, pathEffect = chDash)
@@ -1486,7 +1516,7 @@ fun InteractiveWebStockChartStage(
                     drawCircle(color = AppColors.intradayBlue, radius = 3.2f * density, center = Offset(hx, hyPrice))
 
                     val hoverPrice = finalMaxP - ((hy - priceTop) / priceH) * pSpan
-                    val yRect = RectF(2f, hy - 9f * density, padL - 3f * density, hy + 9f * density)
+                    val yRect = badgeRectScratch.apply { set(2f, hy - 9f * density, padL - 3f * density, hy + 9f * density) }
                     native.drawRoundRect(yRect, 4f * density, 4f * density, badgeBgPaint)
                     badgeTextPaint.textAlign = Paint.Align.RIGHT
                     native.drawText(String.format(Locale.US, singlePriceFmt, hoverPrice), padL - 6f * density, hy + 3.5f * density, badgeTextPaint)
@@ -1494,7 +1524,7 @@ fun InteractiveWebStockChartStage(
                     val xLbl = if (daySpans.size > 1) "${b.date.takeLast(5)} ${b.time}" else b.time.ifBlank { b.date }
                     val tw = badgeTextPaint.measureText(xLbl) + 12f * density
                     val bx = (hx - tw * 0.5f).coerceIn(padL, (w - padR - tw).coerceAtLeast(padL))
-                    val xRect = RectF(bx, volBot + 2f * density, bx + tw, volBot + 19f * density)
+                    val xRect = badgeRectScratch.apply { set(bx, volBot + 2f * density, bx + tw, volBot + 19f * density) }
                     native.drawRoundRect(xRect, 4f * density, 4f * density, badgeBgPaint)
                     badgeTextPaint.textAlign = Paint.Align.CENTER
                     native.drawText(xLbl, bx + tw * 0.5f, volBot + 13.5f * density, badgeTextPaint)
@@ -1554,12 +1584,12 @@ fun InteractiveWebStockChartStage(
                     val hSlot = hoverIdx
                     if (hSlot != null && hSlot in 0 until visCount) {
                         val hx = xSlotCenter(hSlot)
-                        val chDash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+                        val chDash = dayDashEffect
                         drawLine(Color(0x57FFFFFF), Offset(hx, priceTop), Offset(hx, volBot), strokeWidth = 1f * density, pathEffect = chDash)
                         val dStr = masterKeys[hSlot]
                         val tw = badgeTextPaint.measureText(dStr) + 12f * density
                         val bx = (hx - tw * 0.5f).coerceIn(padL, (w - padR - tw).coerceAtLeast(padL))
-                        val xRect = RectF(bx, volBot + 2f * density, bx + tw, volBot + 19f * density)
+                        val xRect = badgeRectScratch.apply { set(bx, volBot + 2f * density, bx + tw, volBot + 19f * density) }
                         native.drawRoundRect(xRect, 4f * density, 4f * density, badgeBgPaint)
                         badgeTextPaint.textAlign = Paint.Align.CENTER
                         native.drawText(dStr, bx + tw * 0.5f, volBot + 13.5f * density, badgeTextPaint)
@@ -1605,7 +1635,7 @@ fun InteractiveWebStockChartStage(
                 native.drawText(fmtVolAxisTick(finalMaxV), padL - 6f * density, volTop + 7f * density, axisPaint)
 
                 // Judge R2 Support & Resistance Dashed Lines
-                val srDash = PathEffect.dashPathEffect(floatArrayOf(8f, 8f))
+                val srDash = srDashEffect
                 if (sup != null && sup in finalMinP..finalMaxP) {
                     val sy = yPriceOf(sup)
                     drawLine(AppColors.bearGreen.copy(alpha = 0.78f), Offset(padL, sy), Offset(w - padR, sy), strokeWidth = 1.2f * density, pathEffect = srDash)
@@ -1673,13 +1703,13 @@ fun InteractiveWebStockChartStage(
                 val hSlot = hoverIdx
                 if (hSlot != null && hSlot in 0 until visCount) {
                     val hx = xSlotCenter(hSlot)
-                    val chDash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+                    val chDash = dayDashEffect
                     drawLine(Color(0x57FFFFFF), Offset(hx, priceTop), Offset(hx, volBot), strokeWidth = 1f * density, pathEffect = chDash)
                     val hy = hoverY
                     if (hy != null && hy in priceTop..priceBot) {
                         drawLine(Color(0x57FFFFFF), Offset(padL, hy), Offset(w - padR, hy), strokeWidth = 1f * density, pathEffect = chDash)
                         val hoverPrice = finalMaxP - ((hy - priceTop) / priceH) * pSpan
-                        val yRect = RectF(2f, hy - 9f * density, padL - 3f * density, hy + 9f * density)
+                        val yRect = badgeRectScratch.apply { set(2f, hy - 9f * density, padL - 3f * density, hy + 9f * density) }
                         native.drawRoundRect(yRect, 4f * density, 4f * density, badgeBgPaint)
                         badgeTextPaint.textAlign = Paint.Align.RIGHT
                         native.drawText(String.format(Locale.US, masterKlineFmt, hoverPrice), padL - 6f * density, hy + 3.5f * density, badgeTextPaint)
@@ -1687,7 +1717,7 @@ fun InteractiveWebStockChartStage(
                     val dStr = masterKeys[hSlot]
                     val tw = badgeTextPaint.measureText(dStr) + 12f * density
                     val bx = (hx - tw * 0.5f).coerceIn(padL, (w - padR - tw).coerceAtLeast(padL))
-                    val xRect = RectF(bx, volBot + 2f * density, bx + tw, volBot + 19f * density)
+                    val xRect = badgeRectScratch.apply { set(bx, volBot + 2f * density, bx + tw, volBot + 19f * density) }
                     native.drawRoundRect(xRect, 4f * density, 4f * density, badgeBgPaint)
                     badgeTextPaint.textAlign = Paint.Align.CENTER
                     native.drawText(dStr, bx + tw * 0.5f, volBot + 13.5f * density, badgeTextPaint)
@@ -1779,7 +1809,7 @@ fun InteractiveWebStockChartStage(
             native.drawText(fmtVolAxisTick(finalMaxV), padL - 6f * density, volTop + 7f * density, axisPaint)
 
             // Judge R2 Support & Resistance Dashed Lines
-            val srDash = PathEffect.dashPathEffect(floatArrayOf(8f, 8f))
+            val srDash = srDashEffect
             if (sup != null && sup in finalMinP..finalMaxP) {
                 val sy = yPriceOf(sup)
                 drawLine(AppColors.bearGreen.copy(alpha = 0.78f), Offset(padL, sy), Offset(w - padR, sy), strokeWidth = 1.2f * density, pathEffect = srDash)
@@ -1843,14 +1873,14 @@ fun InteractiveWebStockChartStage(
             val hIdx = hoverIdx
             if (hIdx != null && hIdx in s..e) {
                 val hx = xCenterOf(hIdx)
-                val chDash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+                val chDash = dayDashEffect
                 drawLine(Color(0x57FFFFFF), Offset(hx, priceTop), Offset(hx, volBot), strokeWidth = 1f * density, pathEffect = chDash)
 
                 val hy = hoverY
                 if (hy != null && hy in priceTop..priceBot) {
                     drawLine(Color(0x57FFFFFF), Offset(padL, hy), Offset(w - padR, hy), strokeWidth = 1f * density, pathEffect = chDash)
                     val hoverPrice = finalMaxP - ((hy - priceTop) / priceH) * pSpan
-                    val yRect = RectF(2f, hy - 9f * density, padL - 3f * density, hy + 9f * density)
+                    val yRect = badgeRectScratch.apply { set(2f, hy - 9f * density, padL - 3f * density, hy + 9f * density) }
                     native.drawRoundRect(yRect, 4f * density, 4f * density, badgeBgPaint)
                     badgeTextPaint.textAlign = Paint.Align.RIGHT
                     native.drawText(String.format(Locale.US, singleKlineFmt, hoverPrice), padL - 6f * density, hy + 3.5f * density, badgeTextPaint)
@@ -1859,7 +1889,7 @@ fun InteractiveWebStockChartStage(
                 val dStr = bars[hIdx].date
                 val tw = badgeTextPaint.measureText(dStr) + 12f * density
                 val bx = (hx - tw * 0.5f).coerceIn(padL, (w - padR - tw).coerceAtLeast(padL))
-                val xRect = RectF(bx, volBot + 2f * density, bx + tw, volBot + 19f * density)
+                val xRect = badgeRectScratch.apply { set(bx, volBot + 2f * density, bx + tw, volBot + 19f * density) }
                 native.drawRoundRect(xRect, 4f * density, 4f * density, badgeBgPaint)
                 badgeTextPaint.textAlign = Paint.Align.CENTER
                 native.drawText(dStr, bx + tw * 0.5f, volBot + 13.5f * density, badgeTextPaint)
@@ -2014,6 +2044,8 @@ fun StockTimelineRangeSlider(
                         }
                         activeDragZone = mode
                         val anchorX = down.position.x
+                        var lastEmittedS = origS
+                        var lastEmittedE = origE
 
                         try {
                             while (true) {
@@ -2046,7 +2078,11 @@ fun StockTimelineRangeSlider(
                                         ne = max(origS + minGapState, origE + deltaBars).coerceAtMost(n - 1)
                                     }
                                 }
-                                curOnRangeChange(ns, ne)
+                                if (ns != lastEmittedS || ne != lastEmittedE) {
+                                    lastEmittedS = ns
+                                    lastEmittedE = ne
+                                    curOnRangeChange(ns, ne)
+                                }
                             }
                         } finally {
                             activeDragZone = null

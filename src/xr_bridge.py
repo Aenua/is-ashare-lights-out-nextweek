@@ -456,10 +456,7 @@ def _list_watchlist_sync(db: Database, refresh_quotes: bool = True) -> dict[str,
     symbols = [row["symbol"] for row in stocks]
     quotes: dict[str, dict[str, Any]] = {}
     if refresh_quotes and _RUNTIME.enable_live_quotes and symbols:
-        quotes = fetch_tencent_quotes(symbols, timeout=6.0)
-        if not quotes:
-            time.sleep(0.25)
-            quotes = fetch_tencent_quotes(symbols, timeout=6.0)
+        quotes = fetch_tencent_quotes(symbols, timeout=3.5)
 
     items: list[dict[str, Any]] = []
     total_mv = 0.0
@@ -858,8 +855,9 @@ def _build_near_stage_cards(db: Database, symbol: str, prediction_id: int | None
         ).fetchone()
 
     stock_name = (w_row["name"] if w_row else "") or code
-    quote = (
-        fetch_tencent_quotes([norm.tx_code]).get(code)
+    cached_q = _xr_mem_get(f"quote:{code}")
+    quote = cached_q if isinstance(cached_q, dict) else (
+        fetch_tencent_quotes([norm.tx_code], timeout=2.5).get(code)
         if _RUNTIME.enable_live_quotes
         else None
     )

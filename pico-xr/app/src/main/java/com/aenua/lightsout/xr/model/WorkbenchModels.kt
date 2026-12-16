@@ -1,5 +1,6 @@
 package com.aenua.lightsout.xr.model
 
+import androidx.compose.runtime.Immutable
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -28,6 +29,7 @@ private fun JSONArray?.toStringList(): List<String> {
     return out
 }
 
+@Immutable
 data class QuoteSnap(
     val price: Double?,
     val change: Double?,
@@ -67,6 +69,7 @@ data class QuoteSnap(
     }
 }
 
+@Immutable
 data class T1PositionSnap(
     val shares: Double,
     val sellableShares: Double,
@@ -102,6 +105,7 @@ data class T1PositionSnap(
     }
 }
 
+@Immutable
 data class CorridorOverlay(
     val predictionId: Int,
     val weekLabel: String,
@@ -137,6 +141,7 @@ data class CorridorOverlay(
     }
 }
 
+@Immutable
 data class WatchlistItem(
     val symbol: String,
     val name: String,
@@ -165,6 +170,7 @@ data class WatchlistItem(
     }
 }
 
+@Immutable
 data class PortfolioSummary(
     val stockCount: Int = 0,
     val holdingCount: Int = 0,
@@ -188,6 +194,7 @@ data class PortfolioSummary(
     }
 }
 
+@Immutable
 data class KlineBar(
     val date: String,
     val open: Double,
@@ -212,6 +219,7 @@ data class KlineBar(
     }
 }
 
+@Immutable
 data class IntradayPoint(
     val date: String,
     val time: String,
@@ -243,11 +251,13 @@ data class IntradayPoint(
     }
 }
 
+@Immutable
 data class ChipBin(
     val price: Double,
     val weight: Double,
 )
 
+@Immutable
 data class ChipSummary(
     val available: Boolean,
     val profitRatioPct: Double?,
@@ -287,6 +297,7 @@ data class ChipSummary(
     }
 }
 
+@Immutable
 data class TechnicalSummary(
     val available: Boolean,
     val maAlignment: String,
@@ -322,6 +333,7 @@ data class TechnicalSummary(
     }
 }
 
+@Immutable
 data class StockMarketPanel(
     val symbol: String,
     val market: String,
@@ -344,6 +356,44 @@ data class StockMarketPanel(
     val position: T1PositionSnap,
     val corridor: CorridorOverlay?,
 ) {
+    // O(1) structural equality check: avoids scanning ~3,800 KlineBar/IntradayPoint elements on every Compose skip check!
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is StockMarketPanel) return false
+        return symbol == other.symbol &&
+            period == other.period &&
+            adjust == other.adjust &&
+            market == other.market &&
+            name == other.name &&
+            quote == other.quote &&
+            bars.size == other.bars.size &&
+            bars.lastOrNull() == other.bars.lastOrNull() &&
+            intradayPreClose == other.intradayPreClose &&
+            intradayPoints1m.size == other.intradayPoints1m.size &&
+            intradayPoints1m.lastOrNull() == other.intradayPoints1m.lastOrNull() &&
+            intradayPoints5m.size == other.intradayPoints5m.size &&
+            intradayPoints5m.lastOrNull() == other.intradayPoints5m.lastOrNull() &&
+            intradayPoints.size == other.intradayPoints.size &&
+            position == other.position &&
+            corridor == other.corridor &&
+            technicals == other.technicals &&
+            chips.available == other.chips.available &&
+            chips.bins.size == other.chips.bins.size
+    }
+
+    override fun hashCode(): Int {
+        var result = symbol.hashCode()
+        result = 31 * result + period.hashCode()
+        result = 31 * result + adjust.hashCode()
+        result = 31 * result + (quote?.hashCode() ?: 0)
+        result = 31 * result + bars.size
+        result = 31 * result + intradayPoints1m.size
+        result = 31 * result + intradayPoints5m.size
+        result = 31 * result + position.hashCode()
+        result = 31 * result + (corridor?.hashCode() ?: 0)
+        return result
+    }
+
     companion object {
         private fun parseIntraList(arr: JSONArray?): List<IntradayPoint> {
             if (arr == null) return emptyList()
@@ -392,6 +442,7 @@ data class StockMarketPanel(
     }
 }
 
+@Immutable
 data class NewsArticleItem(
     val title: String,
     val date: String,
@@ -416,6 +467,7 @@ data class NewsArticleItem(
     }
 }
 
+@Immutable
 data class NewsFeedState(
     val announcements: List<NewsArticleItem> = emptyList(),
     val stockNews: List<NewsArticleItem> = emptyList(),
@@ -442,6 +494,7 @@ data class NewsFeedState(
     }
 }
 
+@Immutable
 data class DebateRunLogEntry(
     val step: String,
     val label: String,
@@ -450,6 +503,7 @@ data class DebateRunLogEntry(
     val time: String,
 )
 
+@Immutable
 data class DebateRunSnap(
     val id: Int,
     val symbol: String,
@@ -502,6 +556,7 @@ data class DebateRunSnap(
     }
 }
 
+@Immutable
 data class VersionMeta(
     val id: Int,
     val weekLabel: String,
@@ -516,6 +571,7 @@ data class VersionMeta(
     val createdAt: String,
 )
 
+@Immutable
 data class NearStageCard(
     val key: String,
     val title: String,
@@ -532,11 +588,13 @@ data class NearStageCard(
     }
 }
 
+@Immutable
 data class WeekPredictionGroup(
     val weekLabel: String,
     val versions: List<VersionMeta>,
 )
 
+@Immutable
 data class NearStageState(
     val symbol: String,
     val stockName: String,
@@ -654,6 +712,7 @@ data class NearStageState(
     }
 }
 
+@Immutable
 data class WidgetCatalogItem(
     val sourceKey: String,
     val title: String,
@@ -676,11 +735,16 @@ data class WidgetCatalogItem(
     }
 }
 
+@Immutable
 data class WidgetMetric(val label: String, val value: String, val delta: String, val tone: String)
+@Immutable
 data class WidgetBar(val label: String, val value: Double, val display: String, val tone: String)
+@Immutable
 data class WidgetFeedItem(val time: String, val title: String, val summary: String)
+@Immutable
 data class WidgetTableRow(val col1: String, val col2: String, val col3: String, val tone: String)
 
+@Immutable
 data class WidgetCardData(
     val sourceKey: String,
     val title: String,
@@ -756,6 +820,7 @@ data class WidgetCardData(
     }
 }
 
+@Immutable
 data class SpatialWidgetInstance(
     val id: Int,
     val anchorUuid: String,
@@ -796,12 +861,14 @@ data class SpatialWidgetInstance(
     }
 }
 
+@Immutable
 data class StockSearchCandidate(
     val symbol: String,
     val name: String,
     val market: String,
 )
 
+@Immutable
 data class BenchmarkIndexSnap(
     val code: String,
     val name: String,
@@ -825,6 +892,7 @@ data class BenchmarkIndexSnap(
 const val DEFAULT_UNRECOMMENDED_MODELS_WARNING =
     "系统锚定顶级模型推理上限，为收敛 Harness Debt 允许模型高自主推演；部分模型信息整合弱，抗幻觉能力受限，请谨慎使用。"
 
+@Immutable
 data class LlmModelOption(
     val id: String,
     val label: String,
@@ -837,6 +905,7 @@ data class LlmModelOption(
     }
 }
 
+@Immutable
 data class LlmProviderSpec(
     val id: String,
     val name: String,
@@ -1085,6 +1154,7 @@ data class LlmProviderSpec(
     }
 }
 
+@Immutable
 data class CloudAccountState(
     val computeMode: String = "byok",
     val loggedIn: Boolean = false,

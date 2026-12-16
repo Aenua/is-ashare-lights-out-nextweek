@@ -55,11 +55,38 @@ import com.aenua.lightsout.xr.ui.components.*
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.min
 import kotlin.math.roundToInt
+
+@Immutable
+private data class LeftWatchlistUiSlice(
+    val watchlist: List<WatchlistItem>,
+    val portfolioSummary: com.aenua.lightsout.xr.model.PortfolioSummary,
+    val searchCandidates: List<StockSearchCandidate>,
+    val canAddScreen: Boolean,
+    val symbolColorSlots: Map<String, Int>,
+)
+
+private fun buildLeftWatchlistSlice(st: com.aenua.lightsout.xr.state.WorkbenchUiState): LeftWatchlistUiSlice {
+    val slotMap = HashMap<String, Int>(16)
+    for (b in st.marketBoards) {
+        for (sym in b.selectedSymbols) {
+            if (!slotMap.containsKey(sym)) slotMap[sym] = b.colorSlot
+        }
+    }
+    return LeftWatchlistUiSlice(
+        watchlist = st.watchlist,
+        portfolioSummary = st.portfolioSummary,
+        searchCandidates = st.searchCandidates,
+        canAddScreen = st.canAddMarketScreen(),
+        symbolColorSlots = slotMap,
+    )
+}
 
 private class RowGlideTracker(var prevExpectedTop: Float = Float.NaN)
 
@@ -84,7 +111,12 @@ private fun fmtWatchlistPrice(v: Double?): String {
  */
 @Composable
 fun LeftWatchlistScreen() {
-    val state by WorkbenchStore.state.collectAsState()
+    val sliceFlow = remember {
+        WorkbenchStore.state
+            .map { buildLeftWatchlistSlice(it) }
+            .distinctUntilChanged()
+    }
+    val state by sliceFlow.collectAsState(initial = buildLeftWatchlistSlice(WorkbenchStore.state.value))
     val focusManager = LocalFocusManager.current
     val densityVal = LocalDensity.current.density
     var searchQuery by remember { mutableStateOf("") }
@@ -240,7 +272,7 @@ fun LeftWatchlistScreen() {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 // Header: "自选" on the left + gaze-friendly 44dp "+" button on the top-right to spawn centered boards (up to 5)
-                val canAddScreen = state.canAddMarketScreen()
+                val canAddScreen = state.canAddScreen
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -426,7 +458,7 @@ fun LeftWatchlistScreen() {
                     existingSymbols = existingSymbols,
                     onPick = { cand ->
                         if (cand.symbol in existingSymbols) {
-                            if (state.colorSlotForSymbol(cand.symbol) == null) {
+                            if (state.symbolColorSlots[cand.symbol] == null) {
                                 WorkbenchStore.toggleMultiSelectStock(cand.symbol)
                             } else {
                                 WorkbenchStore.selectFocusStock(cand.symbol)
@@ -552,7 +584,7 @@ fun LeftWatchlistScreen() {
                                     }
                                 }
 
-                                val itemColorSlot = state.colorSlotForSymbol(item.symbol)
+                                val itemColorSlot = state.symbolColorSlots[item.symbol]
                                 WatchlistRowCard(
                                     item = item,
                                     selectedDotColor = itemColorSlot?.let { marketScreenAccentColor(it) },
@@ -712,7 +744,7 @@ fun LeftWatchlistScreen() {
                     label = "floatingDragScale",
                 )
                 val ghostOverlayY = (listTopInWindow - rootTopInWindow) + ghostTopInViewport
-                val draggedColorSlot = state.colorSlotForSymbol(draggedItem.symbol)
+                val draggedColorSlot = state.symbolColorSlots[draggedItem.symbol]
                 WatchlistRowCard(
                     item = draggedItem,
                     selectedDotColor = draggedColorSlot?.let { marketScreenAccentColor(it) },

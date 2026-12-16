@@ -21,11 +21,37 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.aenua.lightsout.xr.model.NewsArticleItem
+import com.aenua.lightsout.xr.model.NewsFeedState
+import com.aenua.lightsout.xr.model.WatchlistItem
 import com.aenua.lightsout.xr.state.WorkbenchStore
+import com.aenua.lightsout.xr.state.WorkbenchUiState
 import com.aenua.lightsout.xr.theme.AppColors
 import com.aenua.lightsout.xr.ui.components.*
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+
+@Immutable
+private data class RightNewsUiSlice(
+    val watchlist: List<WatchlistItem>,
+    val focusSymbol: String,
+    val allDisplayed: List<String>,
+    val loadingNews: Boolean,
+    val newsTabIndex: Int,
+    val newsFeed: NewsFeedState,
+    val previewArticle: NewsArticleItem?,
+)
+
+private fun buildRightNewsSlice(st: WorkbenchUiState): RightNewsUiSlice = RightNewsUiSlice(
+    watchlist = st.watchlist,
+    focusSymbol = st.focusSymbol,
+    allDisplayed = st.allDisplayedSymbols(),
+    loadingNews = st.loadingNews,
+    newsTabIndex = st.newsTabIndex,
+    newsFeed = st.newsFeed,
+    previewArticle = st.previewArticle,
+)
 
 /**
  * Right Planar WindowContainer (`RightNewsWindow`):
@@ -37,8 +63,15 @@ import com.pico.spatial.ui.design.Text
  */
 @Composable
 fun RightNewsScreen() {
-    val state by WorkbenchStore.state.collectAsState()
-    val focusItem = state.watchlist.firstOrNull { it.symbol == state.focusSymbol }
+    val sliceFlow = remember {
+        WorkbenchStore.state
+            .map { buildRightNewsSlice(it) }
+            .distinctUntilChanged()
+    }
+    val state by sliceFlow.collectAsState(initial = buildRightNewsSlice(WorkbenchStore.state.value))
+    val focusItem = remember(state.watchlist, state.focusSymbol) {
+        state.watchlist.firstOrNull { it.symbol == state.focusSymbol }
+    }
 
     AppleDarkWindowShell(backgroundColor = AppColors.bgRail) {
         Column(
@@ -48,9 +81,7 @@ fun RightNewsScreen() {
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             // Drawer Header (auto-switches to multi-stock news whenever multiple stocks are displayed across open screens)
-            val allDisplayed = remember(state.marketBoards) {
-                state.allDisplayedSymbols()
-            }
+            val allDisplayed = state.allDisplayed
             val isMultiMode = allDisplayed.size > 1
             val selectedNamesSubtitle = remember(allDisplayed, state.watchlist, state.focusSymbol) {
                 if (allDisplayed.size > 1) {
