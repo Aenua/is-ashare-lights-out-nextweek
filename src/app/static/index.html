@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>大A下周关灯吗？</title>
-  <link rel="stylesheet" href="static/styles.css?v=20261216m4" />
+  <link rel="stylesheet" href="static/styles.css?v=20261216m5" />
 </head>
 <body>
   <div class="window-root">
@@ -436,20 +436,23 @@
           <h3 id="settings-modal-title">模型和费用</h3>
         </div>
         <div class="modal-header-actions">
-          <button type="button" class="beta-brand-btn" id="btn-open-beta-token" title="注册加入内测获取算力 Token">
-            <svg class="beta-brand-mark" width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path d="M12 2.4L20.8 12L12 21.6L3.2 12L12 2.4Z" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round"/>
-              <path d="M12 7.4L16.2 12L12 16.6L7.8 12L12 7.4Z" fill="currentColor"/>
+          <button type="button" class="beta-brand-btn ed-header-pill-btn" id="btn-open-beta-token" title="注册加入内测获取算力 Token">
+            <svg class="beta-brand-mark" width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M12 2.4L20.8 12L12 21.6L3.2 12L12 2.4Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+              <path d="M12 7.6L16.0 12L12 16.4L8.0 12L12 7.6Z" fill="currentColor"/>
             </svg>
             <span class="beta-brand-text" id="beta-brand-btn-text">内测获Token</span>
           </button>
-          <div class="more-menu-wrap">
-            <button type="button" class="icon-close icon-more" id="btn-settings-more" title="更多设置" aria-label="更多设置">⋯</button>
-            <div class="more-dropdown" id="settings-more-menu">
-              <button type="button" class="more-dropdown-item" id="btn-open-fees">交易费率</button>
+          <div class="more-menu-wrap" id="settings-top-more-wrap">
+            <button type="button" class="icon-close icon-more ed-icon-ghost-btn" id="btn-settings-more" title="更多选项" aria-label="更多选项">⋯</button>
+            <div class="more-dropdown ed-more-popover" id="settings-more-menu">
+              <button type="button" class="more-dropdown-item ed-more-popover-item" id="btn-open-fees">
+                <span>交易费率</span>
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"></line><polyline points="13 6 19 12 13 18"></polyline></svg>
+              </button>
             </div>
           </div>
-          <button type="button" class="icon-close" data-close-modal="modal-settings" title="关闭">✕</button>
+          <button type="button" class="icon-close ed-icon-ghost-btn" data-close-modal="modal-settings" title="关闭">✕</button>
         </div>
       </div>
 
@@ -485,15 +488,15 @@
               <div class="ed-advisory-pills">
                 <span class="ed-advisory-pill">
                   <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M3 12h18"/></svg>
-                  <span>高自主推演受限</span>
+                  <span>高自主推演</span>
                 </span>
                 <span class="ed-advisory-pill">
                   <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12.5"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
-                  <span>实测低胜率</span>
+                  <span>抗幻觉受限</span>
                 </span>
               </div>
               <h4 class="ed-advisory-headline">不建议</h4>
-              <p class="ed-advisory-prose" id="harness-warning-text">系统锚定顶级模型推理上限，为收敛 Harness Debt 采用高自主推演架构；本页模型信息整合与抗幻觉能力受限，实测胜率极低，不建议使用。</p>
+              <p class="ed-advisory-prose" id="harness-warning-text">系统锚定顶级模型推理上限，为收敛 Harness Debt 允许模型高自主推演；部分模型信息整合弱，抗幻觉能力受限，请谨慎使用。</p>
               <div class="ed-advisory-dashed-rule" aria-hidden="true"></div>
             </article>
 
@@ -509,13 +512,13 @@
               </div>
 
               <label class="field ed-config-field">
-                <span id="cfg-reasoning-model-label">推理与评估主模型</span>
+                <span id="cfg-reasoning-model-label">推理与评估</span>
                 <select id="cfg-reasoning-model-select"></select>
                 <input type="text" id="cfg-reasoning-model-input" placeholder="输入模型 ID" style="display:none; margin-top:6px;" autocomplete="off" />
               </label>
 
               <label class="field ed-config-field">
-                <span id="cfg-fast-model-label">轻量清洗与检索</span>
+                <span id="cfg-fast-model-label">清洗与检索</span>
                 <select id="cfg-fast-model-select"></select>
                 <input type="text" id="cfg-fast-model-input" placeholder="输入模型 ID" style="display:none; margin-top:6px;" autocomplete="off" />
               </label>
@@ -558,34 +561,37 @@
     </div>
   </div>
 
-  <!-- Modal: Trading Fees (Opened from Settings Top-Right More Menu) -->
+  <!-- Modal: Trading Fees (Editorial Magazine Sheet) -->
   <div class="modal-backdrop" id="modal-fees">
-    <div class="modal">
-      <div class="modal-header">
+    <div class="modal modal-settings-compact ed-settings-modal">
+      <div class="modal-header ed-settings-masthead">
         <h3>交易费率</h3>
-        <button type="button" class="icon-close" data-close-modal="modal-fees" title="关闭">✕</button>
+        <button type="button" class="icon-close ed-icon-ghost-btn" data-close-modal="modal-fees" title="关闭">✕</button>
       </div>
-      <form id="fees-form" class="modal-body">
-        <div class="two-col">
-          <label class="field">
-            <span>券商佣金费率</span>
-            <input type="text" inputmode="decimal" name="default_commission_rate" autocomplete="off" />
-          </label>
-          <label class="field">
-            <span>最低佣金</span>
-            <input type="text" inputmode="decimal" name="min_commission" autocomplete="off" />
-          </label>
-          <label class="field">
-            <span>卖出印花税率</span>
-            <input type="text" inputmode="decimal" name="stamp_duty_rate" autocomplete="off" />
-          </label>
-          <label class="field">
-            <span>过户费率</span>
-            <input type="text" inputmode="decimal" name="transfer_fee_rate" autocomplete="off" />
-          </label>
+      <form id="fees-form" class="modal-scroll-form">
+        <div class="modal-scroll-body ed-settings-body">
+          <div class="ed-fees-directory">
+            <label class="ed-fee-row">
+              <span class="ed-fee-label">券商佣金费率</span>
+              <input type="text" inputmode="decimal" name="default_commission_rate" autocomplete="off" />
+            </label>
+            <label class="ed-fee-row">
+              <span class="ed-fee-label">最低佣金</span>
+              <input type="text" inputmode="decimal" name="min_commission" autocomplete="off" />
+            </label>
+            <label class="ed-fee-row">
+              <span class="ed-fee-label">卖出印花税率</span>
+              <input type="text" inputmode="decimal" name="stamp_duty_rate" autocomplete="off" />
+            </label>
+            <label class="ed-fee-row">
+              <span class="ed-fee-label">过户费率</span>
+              <input type="text" inputmode="decimal" name="transfer_fee_rate" autocomplete="off" />
+            </label>
+          </div>
         </div>
-        <div class="modal-footer">
-          <button type="submit" class="pill-btn primary">保存</button>
+        <div class="modal-sticky-footer ed-settings-footer">
+          <button type="button" class="pill-btn ghost sm" data-close-modal="modal-fees">取消</button>
+          <button type="submit" class="pill-btn primary sm">保存</button>
         </div>
       </form>
     </div>
@@ -855,53 +861,61 @@
     </div>
   </div>
 
-  <!-- Modal: Beta Token Registration & Account (Opens cleanly above Settings Modal) -->
+  <!-- Modal: Beta Token Registration & Account (Editorial Magazine Sheet) -->
   <div class="modal-backdrop modal-backdrop-top" id="modal-beta-token">
-    <div class="modal focus-modal beta-token-modal">
-      <div class="focus-modal-head">
+    <div class="modal modal-settings-compact ed-settings-modal beta-token-modal">
+      <div class="modal-header ed-settings-masthead">
         <div class="beta-modal-title-row">
-          <svg class="beta-brand-mark" width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <path d="M12 2.4L20.8 12L12 21.6L3.2 12L12 2.4Z" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round"/>
-            <path d="M12 7.4L16.2 12L12 16.6L7.8 12L12 7.4Z" fill="currentColor"/>
+          <svg class="beta-brand-mark" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M12 2.4L20.8 12L12 21.6L3.2 12L12 2.4Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            <path d="M12 7.6L16.0 12L12 16.4L8.0 12L12 7.6Z" fill="currentColor"/>
           </svg>
           <h3>内测获Token</h3>
         </div>
-        <button type="button" class="icon-close" data-close-modal="modal-beta-token" title="关闭">✕</button>
+        <button type="button" class="icon-close ed-icon-ghost-btn" data-close-modal="modal-beta-token" title="关闭">✕</button>
       </div>
-      <div class="focus-modal-body">
+      <div class="modal-scroll-body ed-settings-body">
         <!-- 未登录：注册加入内测 / 登录 -->
-        <div id="cloud-guest-box" class="form-stack">
-          <div class="muted small" style="line-height:1.6;">
-            注册加入内测，我们将通过邮件邀请您添加微信并发放算力 Token。
+        <div id="cloud-guest-box" class="form-stack ed-beta-stack">
+          <div class="ed-beta-card">
+            <div class="ed-beta-top-meta">
+              <span>◇ BETA ACCESS</span>
+              <span>GEMINI 4</span>
+            </div>
+            <p class="ed-beta-prose">注册登记内测邮箱，我们将通过邮件邀请您添加微信并发放算力额度。</p>
+            <div class="ed-beta-dashed-rule" aria-hidden="true"></div>
           </div>
-          <label class="field">
+          <label class="field ed-config-field">
             <span>邮箱</span>
             <input type="email" id="cloud-auth-email" placeholder="name@example.com" autocomplete="email" />
           </label>
-          <label class="field">
-            <span>密码（6 位以上）</span>
-            <input type="password" id="cloud-auth-pwd" placeholder="设置或输入密码" autocomplete="current-password" />
+          <label class="field ed-config-field">
+            <span>密码</span>
+            <input type="password" id="cloud-auth-pwd" placeholder="输入至少 6 位密码" autocomplete="current-password" />
           </label>
           <div class="cloud-auth-msg" id="cloud-auth-msg"></div>
-          <div class="focus-modal-footer" style="justify-content: space-between; margin-top: 4px;">
+          <div class="ed-beta-actions-row">
             <button type="button" class="pill-btn ghost sm" id="btn-cloud-login">已有账号登录</button>
             <button type="button" class="pill-btn primary sm" id="btn-cloud-register">注册加入内测</button>
           </div>
         </div>
 
         <!-- 已登录：额度状态与启用开关 -->
-        <div id="cloud-user-box" class="form-stack" style="display:none;">
-          <div class="cloud-wallet-row">
-            <div>
-              <div class="cloud-email-line" id="cloud-user-email-txt">--</div>
-              <div class="muted small" id="cloud-user-status-hint">已登记内测，请留意邮件邀请添加微信获取额度</div>
+        <div id="cloud-user-box" class="form-stack ed-beta-stack" style="display:none;">
+          <div class="ed-beta-card">
+            <div class="ed-beta-top-meta">
+              <span>◇ CLOUD CREDITS</span>
+              <span class="ed-beta-status-pill" id="cloud-user-mode-pill">待启用</span>
             </div>
-            <div class="cloud-balance-block">
+            <div class="ed-beta-balance-line">
               <strong class="cloud-bal-num" id="cloud-user-balance-txt">0</strong>
               <span class="cloud-bal-unit">点</span>
             </div>
+            <div class="ed-beta-dashed-rule" aria-hidden="true"></div>
+            <div class="cloud-email-line" id="cloud-user-email-txt">--</div>
+            <div class="ed-beta-hint" id="cloud-user-status-hint">已登记内测，请留意邮件邀请添加微信获取额度</div>
           </div>
-          <div class="focus-modal-footer" style="justify-content: space-between; margin-top: 4px;">
+          <div class="ed-beta-actions-row">
             <div style="display:flex; gap:6px;">
               <button type="button" class="pill-btn ghost sm" id="btn-cloud-refresh">刷新</button>
               <button type="button" class="pill-btn ghost sm" id="btn-cloud-logout">退出</button>
@@ -914,6 +928,6 @@
   </div>
 
   <div class="toast" id="toast"></div>
-  <script src="static/app.js?v=20261216m4"></script>
+  <script src="static/app.js?v=20261216m5"></script>
 </body>
 </html>

@@ -823,7 +823,7 @@ data class BenchmarkIndexSnap(
 }
 
 const val DEFAULT_UNRECOMMENDED_MODELS_WARNING =
-    "不建议：系统锚定顶级模型推理上限，为收敛 Harness Debt 采用高自主推演架构；本页模型信息整合与抗幻觉能力受限，实测胜率极低，不建议使用。"
+    "系统锚定顶级模型推理上限，为收敛 Harness Debt 允许模型高自主推演；部分模型信息整合弱，抗幻觉能力受限，请谨慎使用。"
 
 data class LlmModelOption(
     val id: String,
@@ -912,13 +912,11 @@ data class LlmProviderSpec(
                     LlmModelOption("gemini-4-carbon", "Gemini 4 Carbon"),
                     LlmModelOption("gemini-4-neon", "Gemini 4 Neon"),
                     LlmModelOption("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
-                    LlmModelOption("gemini-3.8-flash", "Gemini 3.8 Flash"),
                 ),
                 fastModels = listOf(
                     LlmModelOption("gemini-4-neon", "Gemini 4 Neon"),
                     LlmModelOption("gemini-4-carbon", "Gemini 4 Carbon"),
                     LlmModelOption("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
-                    LlmModelOption("gemini-3.8-flash", "Gemini 3.8 Flash"),
                 ),
             ),
             LlmProviderSpec(
@@ -990,10 +988,8 @@ data class LlmProviderSpec(
                 searchProviderId = "deepseek_search",
                 reasoningModels = listOf(
                     LlmModelOption("deepseek-v4-pro", "DeepSeek V4 Pro"),
-                    LlmModelOption("deepseek-flash", "DeepSeek V4.1 Flash"),
                 ),
                 fastModels = listOf(
-                    LlmModelOption("deepseek-flash", "DeepSeek V4.1 Flash"),
                     LlmModelOption("deepseek-v4-pro", "DeepSeek V4 Pro"),
                 ),
             ),
@@ -1014,18 +1010,14 @@ data class LlmProviderSpec(
                 searchProviderId = "qwen_search",
                 reasoningModels = listOf(
                     LlmModelOption("qwen4-max", "Qwen 4 Max"),
-                    LlmModelOption("qwen3.8-max", "Qwen 3.8 Max"),
-                    LlmModelOption("qwen3.7-plus", "Qwen 3.7 Plus"),
                 ),
                 fastModels = listOf(
-                    LlmModelOption("qwen3.7-plus", "Qwen 3.7 Plus"),
-                    LlmModelOption("qwen3.8-max", "Qwen 3.8 Max"),
                     LlmModelOption("qwen4-max", "Qwen 4 Max"),
                 ),
             ),
             LlmProviderSpec(
                 id = "volcengine",
-                name = "火山引擎",
+                name = "豆包",
                 vendor = "火山方舟",
                 tier = "more",
                 tagline = "Volcengine Ark",
@@ -1036,16 +1028,12 @@ data class LlmProviderSpec(
                 proxyField = "volcengine_proxy",
                 enableSearchField = "volcengine_enable_search",
                 defaultBaseUrl = "https://ark.cn-beijing.volces.com/api/v3",
-                keyPlaceholder = "输入火山方舟 API Key",
+                keyPlaceholder = "输入豆包 API Key",
                 searchProviderId = "volcengine_search",
                 reasoningModels = listOf(
                     LlmModelOption("doubao-seed-2-1-pro-260915", "Doubao Seed 2.1 Pro"),
-                    LlmModelOption("doubao-seed-evolving", "Doubao Seed Evolving"),
-                    LlmModelOption("doubao-seed-2-1-turbo-260628", "Doubao Seed 2.1 Turbo"),
                 ),
                 fastModels = listOf(
-                    LlmModelOption("doubao-seed-2-1-turbo-260628", "Doubao Seed 2.1 Turbo"),
-                    LlmModelOption("doubao-seed-evolving", "Doubao Seed Evolving"),
                     LlmModelOption("doubao-seed-2-1-pro-260915", "Doubao Seed 2.1 Pro"),
                 ),
             ),
@@ -1066,13 +1054,9 @@ data class LlmProviderSpec(
                 searchProviderId = "kimi_search",
                 reasoningModels = listOf(
                     LlmModelOption("kimi-k3.1-pro", "Kimi K3.1 Pro"),
-                    LlmModelOption("kimi-k3.1-pro-highspeed", "Kimi K3.1 Pro Highspeed"),
-                    LlmModelOption("kimi-k3", "Kimi K3"),
                 ),
                 fastModels = listOf(
-                    LlmModelOption("kimi-k3.1-pro-highspeed", "Kimi K3.1 Pro Highspeed"),
                     LlmModelOption("kimi-k3.1-pro", "Kimi K3.1 Pro"),
-                    LlmModelOption("kimi-k3", "Kimi K3"),
                 ),
             ),
             LlmProviderSpec(
@@ -1092,10 +1076,8 @@ data class LlmProviderSpec(
                 searchProviderId = "glm_search",
                 reasoningModels = listOf(
                     LlmModelOption("glm-5.4", "GLM-5.4"),
-                    LlmModelOption("glm-5.3", "GLM-5.3"),
                 ),
                 fastModels = listOf(
-                    LlmModelOption("glm-5.3", "GLM-5.3"),
                     LlmModelOption("glm-5.4", "GLM-5.4"),
                 ),
             ),

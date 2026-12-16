@@ -2037,7 +2037,7 @@ private fun CloudAndByokSettingsOverlay(
     state: WorkbenchUiState,
     onClose: () -> Unit,
 ) {
-    var tab by remember { mutableIntStateOf(if (state.cloudAccount.computeMode == "cloud" && state.cloudAccount.loggedIn) 0 else 1) }
+    var tab by remember { mutableIntStateOf(1) }
     var pairCode by remember { mutableStateOf("") }
     val cloudUrl by remember { mutableStateOf(state.cloudAccount.baseUrl) }
     val clipboard = LocalClipboardManager.current
@@ -2080,7 +2080,7 @@ private fun CloudAndByokSettingsOverlay(
     }
 
     val headerTitle = when {
-        tab == 0 -> "模型和费用"
+        tab == 0 -> "内测获Token"
         byokView == "more" -> "更多模型"
         byokView == "config" -> editingSpec.name
         else -> "模型和费用"
@@ -2115,7 +2115,14 @@ private fun CloudAndByokSettingsOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (tab == 1 && byokView != "primary") {
+                    if (tab == 0) {
+                        SleekPillButton(
+                            label = "‹ 返回",
+                            small = true,
+                            variant = PillVariant.Ghost,
+                            onClick = { tab = 1 },
+                        )
+                    } else if (byokView != "primary") {
                         SleekPillButton(
                             label = "‹ 返回",
                             small = true,
@@ -2137,16 +2144,37 @@ private fun CloudAndByokSettingsOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    CapsuleSegGroup(
-                        options = listOf("◆ 云算力", "BYOK"),
-                        selectedIndex = tab,
-                        onSelect = { nextTab ->
-                            tab = nextTab
-                            if (nextTab == 1) {
-                                WorkbenchStore.clearSettingsVerifyError()
-                            }
-                        },
-                    )
+                    // Show `内测获Token` ONLY on top-level `模型和费用` (`tab == 1 && byokView == "primary"`)
+                    if (tab == 1 && byokView == "primary") {
+                        val isCloudActive = state.cloudAccount.computeMode == "cloud" && state.cloudAccount.loggedIn
+                        val betaShape = RoundedCornerShape(999.dp)
+                        Row(
+                            modifier = Modifier
+                                .clip(betaShape)
+                                .background(if (isCloudActive) Color(0x12FFFFFF) else Color.Transparent)
+                                .border(
+                                    1.dp,
+                                    if (isCloudActive) Color(0x4DFFFFFF) else Color(0x22FFFFFF),
+                                    betaShape,
+                                )
+                                .subtleSpatialHover()
+                                .clickable { tab = 0 }
+                                .padding(horizontal = 10.dp, vertical = 4.5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Text(
+                                text = "◇",
+                                style = PicoTheme.typography.bodyTiny.copy(fontSize = 11.sp),
+                                color = if (isCloudActive) Color.White else Color(0xFFD4D4DE),
+                            )
+                            Text(
+                                text = "内测获Token",
+                                style = PicoTheme.typography.bodyTiny.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+                                color = if (isCloudActive) Color(0xFFF5F5F7) else Color(0xFFB8B8C4),
+                            )
+                        }
+                    }
                     IconSquareBtn(glyph = "✕", size = 30.dp, onClick = onClose)
                 }
             }
@@ -2330,26 +2358,28 @@ private fun CloudAndByokSettingsOverlay(
                                     Spacer(Modifier.width(4.dp))
                                 }
 
+                                val moreShape = RoundedCornerShape(999.dp)
                                 Row(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
+                                        .clip(moreShape)
+                                        .border(1.dp, Color(0x22FFFFFF), moreShape)
                                         .subtleSpatialHover()
                                         .clickable {
                                             WorkbenchStore.clearSettingsVerifyError()
                                             byokView = "more"
                                         }
-                                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                                        .padding(horizontal = 11.dp, vertical = 4.5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
                                     Text(
                                         text = "更多",
-                                        style = PicoTheme.typography.bodySmall.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
-                                        color = AppColors.textSecondary,
+                                        style = PicoTheme.typography.bodySmall.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                                        color = Color(0xFFB4B4C0),
                                     )
                                     Text(
                                         text = "→",
-                                        style = PicoTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                                        style = PicoTheme.typography.bodySmall.copy(fontSize = 12.sp),
                                         color = AppColors.textMuted,
                                     )
                                 }
@@ -2434,10 +2464,10 @@ private fun CloudAndByokSettingsOverlay(
                                     )
                                 }
 
-                                // 2. Row 1: 推理与评估主模型
+                                // 2. Row 1: 推理与评估
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(
-                                        text = "推理与评估主模型",
+                                        text = "推理与评估",
                                         style = PicoTheme.typography.bodyTiny,
                                         color = AppColors.textSecondary,
                                     )
@@ -2464,10 +2494,10 @@ private fun CloudAndByokSettingsOverlay(
                                     )
                                 }
 
-                                // 3. Row 2: 轻量清洗与检索
+                                // 3. Row 2: 清洗与检索
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(
-                                        text = "轻量清洗与检索",
+                                        text = "清洗与检索",
                                         style = PicoTheme.typography.bodyTiny,
                                         color = AppColors.textSecondary,
                                     )
@@ -2660,7 +2690,7 @@ private fun XrHarnessDebtWarningBanner(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            listOf("高自主推演受限", "实测低胜率").forEach { tag ->
+            listOf("高自主推演", "抗幻觉受限").forEach { tag ->
                 Box(
                     modifier = Modifier
                         .clip(pillShape)
@@ -2808,16 +2838,31 @@ private fun XrProviderBrandIcon(
                 drawPath(tri, color = tint, style = Stroke(width = sw * 0.9f, join = StrokeJoin.Round))
             }
             "volcengine" -> {
-                // Twin volcano prism peaks
-                val p = Path().apply {
-                    moveTo(w * 0.12f, h * 0.80f)
-                    lineTo(w * 0.40f, h * 0.21f)
-                    lineTo(w * 0.60f, h * 0.61f)
-                    lineTo(w * 0.73f, h * 0.35f)
-                    lineTo(w * 0.89f, h * 0.80f)
-                    close()
-                }
-                drawPath(p, color = tint, style = Stroke(width = sw, join = StrokeJoin.Round))
+                // Doubao minimalist rounded face + eyes + smile + sprout
+                drawCircle(
+                    color = tint,
+                    radius = w * 0.35f,
+                    center = Offset(cx, h * 0.52f),
+                    style = Stroke(width = sw),
+                )
+                drawCircle(color = tint, radius = w * 0.045f, center = Offset(w * 0.39f, h * 0.47f))
+                drawCircle(color = tint, radius = w * 0.045f, center = Offset(w * 0.61f, h * 0.47f))
+                drawArc(
+                    color = tint,
+                    startAngle = 25f,
+                    sweepAngle = 130f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.38f, h * 0.46f),
+                    size = Size(w * 0.24f, h * 0.20f),
+                    style = Stroke(width = sw * 0.9f, cap = StrokeCap.Round),
+                )
+                drawLine(
+                    color = tint,
+                    start = Offset(cx, h * 0.17f),
+                    end = Offset(w * 0.63f, h * 0.10f),
+                    strokeWidth = sw * 0.9f,
+                    cap = StrokeCap.Round,
+                )
             }
             "kimi" -> {
                 // Crescent arc + orbit dot

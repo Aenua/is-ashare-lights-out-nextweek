@@ -1307,7 +1307,7 @@ class VolcengineProviderClient(_BaseOpenAIChatMixin):
     """Volcano Ark (火山引擎方舟 / 豆包) client with native `/responses` `web_search` & Bot/Chat API support."""
 
     provider_id = "volcengine"
-    provider_label = "火山引擎"
+    provider_label = "豆包"
     default_trust_env = False
 
     def __init__(
@@ -2431,7 +2431,7 @@ def _instantiate_provider_llm(
         if role == "reasoning":
             model = (settings.get("deepseek_reasoning_model") or settings.get("deepseek_model") or "deepseek-v4-pro").strip()
         else:
-            model = (settings.get("deepseek_fast_model") or settings.get("deepseek_model") or "deepseek-flash").strip()
+            model = (settings.get("deepseek_fast_model") or settings.get("deepseek_model") or "deepseek-v4-pro").strip()
         return DeepSeekProviderClient(
             api_key=key,
             base_url=settings.get("deepseek_base_url", "https://api.deepseek.com/v1"),
@@ -2445,7 +2445,7 @@ def _instantiate_provider_llm(
         model = (
             (settings.get("qwen_model") or "qwen4-max").strip()
             if role == "reasoning"
-            else (settings.get("qwen_fast_model") or settings.get("qwen_model") or "qwen3.7-plus").strip()
+            else (settings.get("qwen_fast_model") or settings.get("qwen_model") or "qwen4-max").strip()
         )
         return QwenProviderClient(
             api_key=key,
@@ -2460,7 +2460,7 @@ def _instantiate_provider_llm(
         model = (
             (settings.get("volcengine_model") or "doubao-seed-2-1-pro-260915").strip()
             if role == "reasoning"
-            else (settings.get("volcengine_fast_model") or settings.get("volcengine_model") or "doubao-seed-2-1-turbo-260628").strip()
+            else (settings.get("volcengine_fast_model") or settings.get("volcengine_model") or "doubao-seed-2-1-pro-260915").strip()
         )
         return VolcengineProviderClient(
             api_key=key,
@@ -2475,7 +2475,7 @@ def _instantiate_provider_llm(
         model = (
             (settings.get("kimi_model") or "kimi-k3.1-pro").strip()
             if role == "reasoning"
-            else (settings.get("kimi_fast_model") or settings.get("kimi_model") or "kimi-k3.1-pro-highspeed").strip()
+            else (settings.get("kimi_fast_model") or settings.get("kimi_model") or "kimi-k3.1-pro").strip()
         )
         return KimiProviderClient(
             api_key=key,
@@ -2490,7 +2490,7 @@ def _instantiate_provider_llm(
         model = (
             (settings.get("glm_model") or "glm-5.4").strip()
             if role == "reasoning"
-            else (settings.get("glm_fast_model") or settings.get("glm_model") or "glm-5.3").strip()
+            else (settings.get("glm_fast_model") or settings.get("glm_model") or "glm-5.4").strip()
         )
         return GLMProviderClient(
             api_key=key,

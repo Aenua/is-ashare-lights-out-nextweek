@@ -97,8 +97,8 @@ def test_eight_provider_catalog_and_warning_contract() -> None:
     from src.config import PROVIDER_CATALOG, UNRECOMMENDED_MODELS_WARNING
 
     expected_warning = (
-        "不建议：系统锚定顶级模型推理上限，为收敛 Harness Debt 采用高自主推演架构；"
-        "本页模型信息整合与抗幻觉能力受限，实测胜率极低，不建议使用。"
+        "系统锚定顶级模型推理上限，为收敛 Harness Debt 允许模型高自主推演；"
+        "部分模型信息整合弱，抗幻觉能力受限，请谨慎使用。"
     )
     assert UNRECOMMENDED_MODELS_WARNING == expected_warning
 
@@ -106,6 +106,17 @@ def test_eight_provider_catalog_and_warning_contract() -> None:
     more = [p["id"] for p in PROVIDER_CATALOG if p["tier"] == "more"]
     assert primary == ["gemini", "chatgpt", "claude"]
     assert more == ["deepseek", "qwen", "volcengine", "kimi", "glm"]
+
+    by_id = {p["id"]: p for p in PROVIDER_CATALOG}
+    assert by_id["volcengine"]["name"] == "豆包"
+    assert [m["id"] for m in by_id["gemini"]["reasoning_models"]] == [
+        "gemini-4-carbon",
+        "gemini-4-neon",
+        "gemini-4-hydrogen",
+    ]
+    for more_id in more:
+        assert len(by_id[more_id]["reasoning_models"]) == 1
+        assert len(by_id[more_id]["fast_models"]) == 1
 
     banned_legacy_or_tiny = {
         "gpt-4o",

@@ -16,8 +16,8 @@ DB_PATH = Path(os.getenv("APP_DB_PATH") or (DATA_DIR / "app.db"))
 STATIC_DIR = PROJECT_ROOT / "src" / "app" / "static"
 
 UNRECOMMENDED_MODELS_WARNING = (
-    "不建议：系统锚定顶级模型推理上限，为收敛 Harness Debt 采用高自主推演架构；"
-    "本页模型信息整合与抗幻觉能力受限，实测胜率极低，不建议使用。"
+    "系统锚定顶级模型推理上限，为收敛 Harness Debt 允许模型高自主推演；"
+    "部分模型信息整合弱，抗幻觉能力受限，请谨慎使用。"
 )
 
 PROVIDER_CATALOG: list[dict[str, Any]] = [
@@ -41,13 +41,11 @@ PROVIDER_CATALOG: list[dict[str, Any]] = [
             {"id": "gemini-4-carbon", "label": "Gemini 4 Carbon"},
             {"id": "gemini-4-neon", "label": "Gemini 4 Neon"},
             {"id": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen"},
-            {"id": "gemini-3.8-flash", "label": "Gemini 3.8 Flash"},
         ],
         "fast_models": [
             {"id": "gemini-4-neon", "label": "Gemini 4 Neon"},
             {"id": "gemini-4-carbon", "label": "Gemini 4 Carbon"},
             {"id": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen"},
-            {"id": "gemini-3.8-flash", "label": "Gemini 3.8 Flash"},
         ],
     },
     {
@@ -122,10 +120,8 @@ PROVIDER_CATALOG: list[dict[str, Any]] = [
         "search_label": "DeepSeek 原生联网检索",
         "reasoning_models": [
             {"id": "deepseek-v4-pro", "label": "DeepSeek V4 Pro"},
-            {"id": "deepseek-flash", "label": "DeepSeek V4.1 Flash"},
         ],
         "fast_models": [
-            {"id": "deepseek-flash", "label": "DeepSeek V4.1 Flash"},
             {"id": "deepseek-v4-pro", "label": "DeepSeek V4 Pro"},
         ],
     },
@@ -147,18 +143,14 @@ PROVIDER_CATALOG: list[dict[str, Any]] = [
         "search_label": "通义千问原生联网检索",
         "reasoning_models": [
             {"id": "qwen4-max", "label": "Qwen 4 Max"},
-            {"id": "qwen3.8-max", "label": "Qwen 3.8 Max"},
-            {"id": "qwen3.7-plus", "label": "Qwen 3.7 Plus"},
         ],
         "fast_models": [
-            {"id": "qwen3.7-plus", "label": "Qwen 3.7 Plus"},
-            {"id": "qwen3.8-max", "label": "Qwen 3.8 Max"},
             {"id": "qwen4-max", "label": "Qwen 4 Max"},
         ],
     },
     {
         "id": "volcengine",
-        "name": "火山引擎",
+        "name": "豆包",
         "vendor": "火山方舟",
         "tier": "more",
         "tagline": "Volcengine Ark",
@@ -169,17 +161,13 @@ PROVIDER_CATALOG: list[dict[str, Any]] = [
         "proxy_field": "volcengine_proxy",
         "enable_search_field": "volcengine_enable_search",
         "default_base_url": "https://ark.cn-beijing.volces.com/api/v3",
-        "key_placeholder": "输入火山方舟 API Key",
+        "key_placeholder": "输入豆包 API Key",
         "search_provider_id": "volcengine_search",
-        "search_label": "火山方舟原生联网检索",
+        "search_label": "豆包原生联网检索",
         "reasoning_models": [
             {"id": "doubao-seed-2-1-pro-260915", "label": "Doubao Seed 2.1 Pro"},
-            {"id": "doubao-seed-evolving", "label": "Doubao Seed Evolving"},
-            {"id": "doubao-seed-2-1-turbo-260628", "label": "Doubao Seed 2.1 Turbo"},
         ],
         "fast_models": [
-            {"id": "doubao-seed-2-1-turbo-260628", "label": "Doubao Seed 2.1 Turbo"},
-            {"id": "doubao-seed-evolving", "label": "Doubao Seed Evolving"},
             {"id": "doubao-seed-2-1-pro-260915", "label": "Doubao Seed 2.1 Pro"},
         ],
     },
@@ -201,13 +189,9 @@ PROVIDER_CATALOG: list[dict[str, Any]] = [
         "search_label": "Kimi 原生全网检索",
         "reasoning_models": [
             {"id": "kimi-k3.1-pro", "label": "Kimi K3.1 Pro"},
-            {"id": "kimi-k3.1-pro-highspeed", "label": "Kimi K3.1 Pro Highspeed"},
-            {"id": "kimi-k3", "label": "Kimi K3"},
         ],
         "fast_models": [
-            {"id": "kimi-k3.1-pro-highspeed", "label": "Kimi K3.1 Pro Highspeed"},
             {"id": "kimi-k3.1-pro", "label": "Kimi K3.1 Pro"},
-            {"id": "kimi-k3", "label": "Kimi K3"},
         ],
     },
     {
@@ -228,10 +212,8 @@ PROVIDER_CATALOG: list[dict[str, Any]] = [
         "search_label": "智谱 GLM 原生联网检索",
         "reasoning_models": [
             {"id": "glm-5.4", "label": "GLM-5.4"},
-            {"id": "glm-5.3", "label": "GLM-5.3"},
         ],
         "fast_models": [
-            {"id": "glm-5.3", "label": "GLM-5.3"},
             {"id": "glm-5.4", "label": "GLM-5.4"},
         ],
     },
@@ -286,36 +268,36 @@ DEFAULT_SETTINGS: dict[str, str] = {
     # 4. DeepSeek
     "deepseek_api_key": os.getenv("DEEPSEEK_API_KEY", ""),
     "deepseek_reasoning_model": os.getenv("DEEPSEEK_REASONING_MODEL", "deepseek-v4-pro"),
-    "deepseek_fast_model": os.getenv("DEEPSEEK_FAST_MODEL", "deepseek-flash"),
+    "deepseek_fast_model": os.getenv("DEEPSEEK_FAST_MODEL", "deepseek-v4-pro"),
     "deepseek_base_url": os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"),
-    "deepseek_model": os.getenv("DEEPSEEK_MODEL", "deepseek-flash"),
+    "deepseek_model": os.getenv("DEEPSEEK_MODEL", "deepseek-v4-pro"),
     "deepseek_proxy": os.getenv("DEEPSEEK_PROXY", ""),
     "deepseek_enable_search": os.getenv("DEEPSEEK_ENABLE_SEARCH", "true"),
     # 5. 千问 (Qwen / DashScope)
     "qwen_api_key": os.getenv("QWEN_API_KEY", os.getenv("DASHSCOPE_API_KEY", "")),
     "qwen_model": os.getenv("QWEN_MODEL", "qwen4-max"),
-    "qwen_fast_model": os.getenv("QWEN_FAST_MODEL", "qwen3.7-plus"),
+    "qwen_fast_model": os.getenv("QWEN_FAST_MODEL", "qwen4-max"),
     "qwen_base_url": os.getenv("QWEN_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
     "qwen_proxy": os.getenv("QWEN_PROXY", ""),
     "qwen_enable_search": os.getenv("QWEN_ENABLE_SEARCH", "true"),
-    # 6. 火山引擎 (Volcengine Ark)
+    # 6. 豆包 (Volcengine Ark)
     "volcengine_api_key": os.getenv("VOLCENGINE_API_KEY", os.getenv("ARK_API_KEY", "")),
     "volcengine_model": os.getenv("VOLCENGINE_MODEL", "doubao-seed-2-1-pro-260915"),
-    "volcengine_fast_model": os.getenv("VOLCENGINE_FAST_MODEL", "doubao-seed-2-1-turbo-260628"),
+    "volcengine_fast_model": os.getenv("VOLCENGINE_FAST_MODEL", "doubao-seed-2-1-pro-260915"),
     "volcengine_base_url": os.getenv("VOLCENGINE_BASE_URL", "https://ark.cn-beijing.volces.com/api/v3"),
     "volcengine_proxy": os.getenv("VOLCENGINE_PROXY", ""),
     "volcengine_enable_search": os.getenv("VOLCENGINE_ENABLE_SEARCH", "true"),
     # 7. Kimi (Moonshot AI)
     "kimi_api_key": os.getenv("KIMI_API_KEY", os.getenv("MOONSHOT_API_KEY", "")),
     "kimi_model": os.getenv("KIMI_MODEL", "kimi-k3.1-pro"),
-    "kimi_fast_model": os.getenv("KIMI_FAST_MODEL", "kimi-k3.1-pro-highspeed"),
+    "kimi_fast_model": os.getenv("KIMI_FAST_MODEL", "kimi-k3.1-pro"),
     "kimi_base_url": os.getenv("KIMI_BASE_URL", "https://api.moonshot.cn/v1"),
     "kimi_proxy": os.getenv("KIMI_PROXY", ""),
     "kimi_enable_search": os.getenv("KIMI_ENABLE_SEARCH", "true"),
     # 8. GLM (Zhipu BigModel)
     "glm_api_key": os.getenv("GLM_API_KEY", os.getenv("ZHIPU_API_KEY", "")),
     "glm_model": os.getenv("GLM_MODEL", "glm-5.4"),
-    "glm_fast_model": os.getenv("GLM_FAST_MODEL", "glm-5.3"),
+    "glm_fast_model": os.getenv("GLM_FAST_MODEL", "glm-5.4"),
     "glm_base_url": os.getenv("GLM_BASE_URL", "https://open.bigmodel.cn/api/paas/v4"),
     "glm_proxy": os.getenv("GLM_PROXY", ""),
     "glm_enable_search": os.getenv("GLM_ENABLE_SEARCH", "true"),

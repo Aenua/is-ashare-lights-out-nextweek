@@ -8021,7 +8021,7 @@ document.querySelector("#modal-settings .modal-scroll-body")?.addEventListener("
 enhanceSettingsSelects();
 
 const FALLBACK_UNRECOMMENDED_WARNING =
-  "不建议：系统锚定顶级模型推理上限，为收敛 Harness Debt 采用高自主推演架构；本页模型信息整合与抗幻觉能力受限，实测胜率极低，不建议使用。";
+  "系统锚定顶级模型推理上限，为收敛 Harness Debt 允许模型高自主推演；部分模型信息整合弱，抗幻觉能力受限，请谨慎使用。";
 
 const PROVIDER_BRAND_ICONS = {
   gemini: `<svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><path d="M12 2C12 7.523 16.477 12 22 12C16.477 12 12 16.477 12 22C12 16.477 7.523 12 2 12C7.523 12 12 7.523 12 2Z"/></svg>`,
@@ -8029,7 +8029,7 @@ const PROVIDER_BRAND_ICONS = {
   claude: `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.05" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="2.5" x2="12" y2="9.1"/><line x1="12" y1="14.9" x2="12" y2="21.5"/><line x1="2.5" y1="12" x2="9.1" y2="12"/><line x1="14.9" y1="12" x2="21.5" y2="12"/><line x1="5.0" y1="5.0" x2="9.8" y2="9.8"/><line x1="14.2" y1="14.2" x2="19.0" y2="19.0"/><line x1="19.0" y1="5.0" x2="14.2" y2="9.8"/><line x1="9.8" y1="14.2" x2="5.0" y2="19.0"/><line x1="8.2" y1="3.3" x2="10.8" y2="9.4"/><line x1="13.2" y1="14.6" x2="15.8" y2="20.7"/><line x1="20.7" y1="8.2" x2="14.6" y2="10.8"/><line x1="9.4" y1="13.2" x2="3.3" y2="15.8"/><circle cx="12" cy="12" r="2.0" fill="currentColor" stroke="none"/></svg>`,
   deepseek: `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13.5C3 9.2 6.8 6.5 11.6 6.5C15.4 6.5 18.1 8.4 19.3 11.2L22 9.5L20.8 13.4C21.1 15.8 18.6 18 14.5 18H9.2C5.6 18 3 16.1 3 13.5Z"/><circle cx="8.2" cy="11.5" r="1" fill="currentColor" stroke="none"/></svg>`,
   qwen: `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round" aria-hidden="true"><polygon points="12,2.6 20.1,7.3 20.1,16.7 12,21.4 3.9,16.7 3.9,7.3"/><polygon points="12,6.6 16.7,14.7 7.3,14.7"/></svg>`,
-  volcengine: `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.8 19.2L9.6 5.2L14.2 14.4L17.4 8.4L21.2 19.2H2.8Z"/></svg>`,
+  volcengine: `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12.2" r="8.4"/><path d="M8.8 11.4c.4-.6 1.2-.6 1.6 0M13.6 11.4c.4-.6 1.2-.6 1.6 0"/><path d="M9.4 15c1.5 1.3 3.7 1.3 5.2 0"/><path d="M12 3.8c1.1-1.3 2.5-1.4 3.4-.8"/></svg>`,
   kimi: `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.2 14.6A8.5 8.5 0 0 1 9.4 3.8a8.5 8.5 0 1 0 10.8 10.8Z"/><circle cx="17.5" cy="6.5" r="1.3" fill="currentColor" stroke="none"/></svg>`,
   glm: `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.8" y="3.8" width="16.4" height="16.4" rx="4"/><path d="M8.6 8.8H15.4L8.6 15.2H15.4"/></svg>`,
 };
@@ -8057,13 +8057,11 @@ const FALLBACK_PROVIDER_CATALOG = [
       { id: "gemini-4-carbon", label: "Gemini 4 Carbon" },
       { id: "gemini-4-neon", label: "Gemini 4 Neon" },
       { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" },
-      { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash" },
     ],
     fast_models: [
       { id: "gemini-4-neon", label: "Gemini 4 Neon" },
       { id: "gemini-4-carbon", label: "Gemini 4 Carbon" },
       { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" },
-      { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash" },
     ],
   },
   {
@@ -8132,10 +8130,8 @@ const FALLBACK_PROVIDER_CATALOG = [
     search_provider_id: "deepseek_search",
     reasoning_models: [
       { id: "deepseek-v4-pro", label: "DeepSeek V4 Pro" },
-      { id: "deepseek-flash", label: "DeepSeek V4.1 Flash" },
     ],
     fast_models: [
-      { id: "deepseek-flash", label: "DeepSeek V4.1 Flash" },
       { id: "deepseek-v4-pro", label: "DeepSeek V4 Pro" },
     ],
   },
@@ -8155,18 +8151,14 @@ const FALLBACK_PROVIDER_CATALOG = [
     search_provider_id: "qwen_search",
     reasoning_models: [
       { id: "qwen4-max", label: "Qwen 4 Max" },
-      { id: "qwen3.8-max", label: "Qwen 3.8 Max" },
-      { id: "qwen3.7-plus", label: "Qwen 3.7 Plus" },
     ],
     fast_models: [
-      { id: "qwen3.7-plus", label: "Qwen 3.7 Plus" },
-      { id: "qwen3.8-max", label: "Qwen 3.8 Max" },
       { id: "qwen4-max", label: "Qwen 4 Max" },
     ],
   },
   {
     id: "volcengine",
-    name: "火山引擎",
+    name: "豆包",
     vendor: "火山方舟",
     tier: "more",
     api_key_field: "volcengine_api_key",
@@ -8176,16 +8168,12 @@ const FALLBACK_PROVIDER_CATALOG = [
     proxy_field: "volcengine_proxy",
     enable_search_field: "volcengine_enable_search",
     default_base_url: "https://ark.cn-beijing.volces.com/api/v3",
-    key_placeholder: "输入火山方舟 API Key",
+    key_placeholder: "输入豆包 API Key",
     search_provider_id: "volcengine_search",
     reasoning_models: [
       { id: "doubao-seed-2-1-pro-260915", label: "Doubao Seed 2.1 Pro" },
-      { id: "doubao-seed-evolving", label: "Doubao Seed Evolving" },
-      { id: "doubao-seed-2-1-turbo-260628", label: "Doubao Seed 2.1 Turbo" },
     ],
     fast_models: [
-      { id: "doubao-seed-2-1-turbo-260628", label: "Doubao Seed 2.1 Turbo" },
-      { id: "doubao-seed-evolving", label: "Doubao Seed Evolving" },
       { id: "doubao-seed-2-1-pro-260915", label: "Doubao Seed 2.1 Pro" },
     ],
   },
@@ -8205,13 +8193,9 @@ const FALLBACK_PROVIDER_CATALOG = [
     search_provider_id: "kimi_search",
     reasoning_models: [
       { id: "kimi-k3.1-pro", label: "Kimi K3.1 Pro" },
-      { id: "kimi-k3.1-pro-highspeed", label: "Kimi K3.1 Pro Highspeed" },
-      { id: "kimi-k3", label: "Kimi K3" },
     ],
     fast_models: [
-      { id: "kimi-k3.1-pro-highspeed", label: "Kimi K3.1 Pro Highspeed" },
       { id: "kimi-k3.1-pro", label: "Kimi K3.1 Pro" },
-      { id: "kimi-k3", label: "Kimi K3" },
     ],
   },
   {
@@ -8230,10 +8214,8 @@ const FALLBACK_PROVIDER_CATALOG = [
     search_provider_id: "glm_search",
     reasoning_models: [
       { id: "glm-5.4", label: "GLM-5.4" },
-      { id: "glm-5.3", label: "GLM-5.3" },
     ],
     fast_models: [
-      { id: "glm-5.3", label: "GLM-5.3" },
       { id: "glm-5.4", label: "GLM-5.4" },
     ],
   },
@@ -8381,11 +8363,20 @@ function setSettingsModalView(viewName) {
   const navBackTxt = document.getElementById("settings-nav-back-text");
   const headerIconEl = document.getElementById("settings-header-provider-icon");
   const titleEl = document.getElementById("settings-modal-title");
+  const betaBtn = document.getElementById("btn-open-beta-token");
+  const topMoreWrap = document.getElementById("settings-top-more-wrap");
+  const moreMenu = document.getElementById("settings-more-menu");
 
   if (vPrimary) vPrimary.style.display = viewName === "primary" ? "flex" : "none";
   if (vMore) vMore.style.display = viewName === "more" ? "flex" : "none";
   if (vConfig) vConfig.style.display = viewName === "config" ? "flex" : "none";
   if (footer) footer.style.display = viewName === "config" ? "flex" : "none";
+
+  // Show `内测获Token` and top-right `⋯` menu ONLY on top-level `模型和费用` (`primary`) view
+  const isTopPrimary = viewName === "primary";
+  if (betaBtn) betaBtn.style.display = isTopPrimary ? "inline-flex" : "none";
+  if (topMoreWrap) topMoreWrap.style.display = isTopPrimary ? "block" : "none";
+  if (!isTopPrimary && moreMenu) moreMenu.classList.remove("open");
 
   if (viewName === "primary") {
     if (navBackBtn) navBackBtn.style.display = "none";
@@ -8428,8 +8419,8 @@ function openProviderConfigView(providerId, originView = "primary") {
   const rLabel = document.getElementById("cfg-reasoning-model-label");
   const fLabel = document.getElementById("cfg-fast-model-label");
   const isVolc = spec.id === "volcengine";
-  if (rLabel) rLabel.textContent = "推理与评估主模型";
-  if (fLabel) fLabel.textContent = "轻量清洗与检索";
+  if (rLabel) rLabel.textContent = "推理与评估";
+  if (fLabel) fLabel.textContent = "清洗与检索";
 
   const curRModel = state.settings?.[spec.reasoning_model_field] || spec.reasoning_models?.[0]?.id || "";
   const curFModel = state.settings?.[spec.fast_model_field] || spec.fast_models?.[0]?.id || "";
@@ -8438,14 +8429,14 @@ function openProviderConfigView(providerId, originView = "primary") {
     "cfg-reasoning-model-input",
     spec.reasoning_models,
     curRModel,
-    isVolc ? "输入 doubao 模型名或 ep-xxxx 接入点 ID" : `输入 ${spec.name} 主推理模型 ID`
+    isVolc ? "输入豆包模型名或 ep-xxxx 接入点 ID" : `输入 ${spec.name} 模型 ID`
   );
   populateDynamicModelSelect(
     "cfg-fast-model-select",
     "cfg-fast-model-input",
     spec.fast_models,
     curFModel,
-    isVolc ? "输入 doubao 轻量模型名或 ep-xxxx 接入点 ID" : `输入 ${spec.name} 轻量检索模型 ID`
+    isVolc ? "输入豆包模型名或 ep-xxxx 接入点 ID" : `输入 ${spec.name} 模型 ID`
   );
 
   const foldWrap = document.getElementById("cfg-baseurl-fold");
@@ -8528,9 +8519,14 @@ function renderCloudAccountState(info) {
     const emEl = document.getElementById("cloud-user-email-txt");
     const balEl = document.getElementById("cloud-user-balance-txt");
     const hintEl = document.getElementById("cloud-user-status-hint");
+    const modePillEl = document.getElementById("cloud-user-mode-pill");
     const isCloudMode = (state.settings?.compute_mode || "byok").toLowerCase() === "cloud";
     if (emEl) emEl.textContent = info?.user?.email || "--";
     if (balEl) balEl.textContent = bal.toLocaleString();
+    if (modePillEl) {
+      modePillEl.textContent = isCloudMode ? "已启用" : "待启用";
+      modePillEl.classList.toggle("is-active", isCloudMode);
+    }
     if (hintEl) {
       if (bal <= 0) {
         hintEl.textContent = "已登记内测，请留意邮件邀请添加微信获取额度";
@@ -8681,8 +8677,8 @@ function showConnErrorModal(results) {
   const container = document.getElementById("conn-error-body");
   if (!container) return;
   const specs = [
-    ["推理与评估主模型", results?.gemini],
-    ["轻量清洗与检索", results?.deepseek],
+    ["推理与评估", results?.gemini],
+    ["清洗与检索", results?.deepseek],
     ["原生联网搜索", results?.bocha],
   ];
   container.innerHTML = specs
