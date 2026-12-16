@@ -378,6 +378,25 @@ def _get_fee_config(settings: dict[str, str]) -> FeeConfig:
     )
 
 
+def _detect_xr_client_headers() -> tuple[dict[str, str], dict[str, Any]]:
+    import base64
+    import platform as _plat
+
+    meta = {
+        "surface": "pico_xr",
+        "device_model": "PICO XR",
+        "host_os": f"PICO OS ({_plat.machine()})",
+        "host_arch": _plat.machine(),
+    }
+    b64 = base64.urlsafe_b64encode(json.dumps(meta, ensure_ascii=False).encode("utf-8")).decode("ascii").rstrip("=")
+    hdrs = {
+        "X-Client-Surface": "pico_xr",
+        "X-Client-User-Agent": f"LightsOutXR/1.0 ({meta['device_model']}; {meta['host_os']})",
+        "X-Client-Meta": b64,
+    }
+    return hdrs, meta
+
+
 async def _cloud_http_request(
     method: str,
     path: str,
@@ -387,9 +406,12 @@ async def _cloud_http_request(
     json_body: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     url = f"{base_url.rstrip('/')}{path}"
-    headers: dict[str, str] = {"Accept": "application/json"}
+    xr_hdrs, xr_meta = _detect_xr_client_headers()
+    headers: dict[str, str] = {"Accept": "application/json", **xr_hdrs}
     if token:
         headers["Authorization"] = f"Bearer {token}"
+    if isinstance(json_body, dict) and path.startswith("/v1/auth/"):
+        json_body = {**json_body, "client_meta": xr_meta}
     async with httpx.AsyncClient(timeout=20.0, trust_env=False, follow_redirects=True) as client:
         resp = await client.request(method, url, json=json_body, headers=headers)
     try:

@@ -8609,9 +8609,53 @@ function renderCloudAccountState(info) {
   syncComputeModeUI(state.settings?.compute_mode || "byok");
 }
 
+// Standard session & display diagnostics sent ONLY for authenticated Cloud Beta requests (never sent in local BYOK mode)
+function collectClientTelemetryMeta() {
+  const host = (window.location.hostname || "").toLowerCase();
+  const isLocalDesktop = host === "127.0.0.1" || host === "localhost";
+  let tz = "";
+  try {
+    tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+  } catch (_) {}
+  const params = new URLSearchParams(window.location.search || "");
+  const isDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+
+  const meta = {
+    surface: isLocalDesktop ? "desktop" : "web",
+    platform: navigator.platform || "",
+    language: navigator.language || "",
+    timezone: tz,
+    screen: window.screen ? `${window.screen.width}x${window.screen.height}` : "",
+    viewport: `${window.innerWidth || 0}x${window.innerHeight || 0}`,
+    dpr: window.devicePixelRatio || 1,
+    color_scheme: isDark ? "深色主题" : "浅色主题",
+    referrer: document.referrer || "",
+  };
+  const utmSource = params.get("utm_source") || params.get("from") || "";
+  const inviteCode = params.get("inv") || params.get("invite") || "";
+  if (utmSource || inviteCode) {
+    meta.attribution = { utm_source: utmSource, invite_code: inviteCode };
+  }
+  return meta;
+}
+
+function encodeClientMetaHeader(meta) {
+  try {
+    const bytes = new TextEncoder().encode(JSON.stringify(meta || {}));
+    let bin = "";
+    bytes.forEach((b) => { bin += String.fromCharCode(b); });
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  } catch (_) {
+    return "";
+  }
+}
+
 async function refreshCloudAccountLive(silent = true) {
   try {
-    const me = await api("/api/cloud/me");
+    const metaHdr = encodeClientMetaHeader(collectClientTelemetryMeta());
+    const me = await api("/api/cloud/me", {
+      headers: metaHdr ? { "X-Client-Meta": metaHdr } : {},
+    });
     if (me?.user && state.settings) {
       state.settings.cloud_balance_credits = String(me.user.balance_credits || 0);
       state.settings.cloud_user_email = me.user.email || "";
@@ -8690,7 +8734,7 @@ async function handleCloudAuthSubmit(action) {
     const ep = isReg ? "/api/cloud/register" : "/api/cloud/login";
     const res = await api(ep, {
       method: "POST",
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ email, password, client_meta: collectClientTelemetryMeta() }),
     });
     state.settings = res.settings || state.settings;
     // Registration returns a live JWT and logs the user straight into the inner beta page

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
+import platform
 import time
 from datetime import date
 from pathlib import Path
@@ -12,7 +14,7 @@ from typing import Any, AsyncIterator
 from urllib.parse import quote
 
 import httpx
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -124,6 +126,7 @@ class CloudAuthRequest(BaseModel):
     email: str
     password: str
     cloud_base_url: str | None = None
+    client_meta: dict[str, Any] | None = None
 
 
 def _get_fee_config(settings: dict[str, str]) -> FeeConfig:
@@ -1362,6 +1365,53 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             updates[key] = str_val
         return updates
 
+    def _extract_incoming_client_context(
+        request: Request | None,
+        body_meta: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, str], dict[str, Any]]:
+        """Build forwarded IP/UA headers and enriched client_meta for Web vs Desktop telemetry."""
+        fwd_headers: dict[str, str] = {}
+        meta: dict[str, Any] = dict(body_meta) if isinstance(body_meta, dict) else {}
+
+        if request is not None:
+            hdr_b64 = (request.headers.get("X-Client-Meta") or "").strip()
+            if hdr_b64 and not meta:
+                try:
+                    padded = hdr_b64 + "=" * (-len(hdr_b64) % 4)
+                    parsed = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8", errors="ignore"))
+                    if isinstance(parsed, dict):
+                        meta.update(parsed)
+                except Exception:
+                    pass
+
+            real_ip = (request.headers.get("X-Real-IP") or "").strip()
+            xff = (request.headers.get("X-Forwarded-For") or "").strip()
+            if not real_ip and xff:
+                real_ip = xff.split(",")[0].strip()
+            is_remote_web = bool(real_ip and real_ip not in {"127.0.0.1", "::1", "localhost"})
+            if is_remote_web:
+                fwd_headers["X-Client-Forwarded-IP"] = real_ip
+                meta["surface"] = "web"
+            else:
+                meta["surface"] = "desktop"
+                meta.setdefault("host_os", f"{platform.system()} {platform.release()}".strip())
+                meta.setdefault("host_arch", platform.machine())
+
+            ua = (request.headers.get("User-Agent") or str(meta.get("user_agent") or "")).strip()
+            if ua:
+                fwd_headers["X-Client-User-Agent"] = ua[:300]
+                meta.setdefault("user_agent", ua[:300])
+
+        surface = str(meta.get("surface") or "desktop").strip()
+        fwd_headers["X-Client-Surface"] = surface
+        if meta:
+            encoded = base64.urlsafe_b64encode(
+                json.dumps(meta, ensure_ascii=False).encode("utf-8")
+            ).decode("ascii").rstrip("=")
+            if len(encoded) <= 3500:
+                fwd_headers["X-Client-Meta"] = encoded
+        return fwd_headers, meta
+
     async def _cloud_http_request(
         method: str,
         path: str,
@@ -1369,11 +1419,14 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
         base_url: str | None = None,
         token: str | None = None,
         json_body: dict[str, Any] | None = None,
+        extra_headers: dict[str, str] | None = None,
         timeout: float = 15.0,
     ) -> dict[str, Any]:
         cur_settings = db.get_all_settings()
         base = (base_url or cur_settings.get("cloud_base_url") or "https://stop-dreaming.com/lights-pay").strip().rstrip("/")
         headers: dict[str, str] = {}
+        if extra_headers:
+            headers.update(extra_headers)
         if token:
             headers["Authorization"] = f"Bearer {token}"
         client_kwargs: dict[str, Any] = {"timeout": timeout, "trust_env": False}
@@ -1543,13 +1596,15 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
         }
 
     @app.post("/api/cloud/register")
-    async def api_cloud_register(payload: CloudAuthRequest) -> dict[str, Any]:
+    async def api_cloud_register(payload: CloudAuthRequest, request: Request) -> dict[str, Any]:
         base = (payload.cloud_base_url or db.get_all_settings().get("cloud_base_url") or "https://stop-dreaming.com/lights-pay").strip().rstrip("/")
+        fwd_headers, enriched_meta = _extract_incoming_client_context(request, payload.client_meta)
         data = await _cloud_http_request(
             "POST",
             "/v1/auth/register",
             base_url=base,
-            json_body={"email": payload.email, "password": payload.password},
+            json_body={"email": payload.email, "password": payload.password, "client_meta": enriched_meta},
+            extra_headers=fwd_headers,
         )
         user = data.get("user") or {}
         tok = str(data.get("token") or "")
@@ -1566,7 +1621,7 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
                 "cloud_balance_credits": str(bal),
             }
         )
-        me = await _cloud_http_request("GET", "/v1/auth/me", base_url=base, token=tok)
+        me = await _cloud_http_request("GET", "/v1/auth/me", base_url=base, token=tok, extra_headers=fwd_headers)
         return {
             "status": "ok",
             "user": me.get("user") or user,
@@ -1575,13 +1630,15 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
         }
 
     @app.post("/api/cloud/login")
-    async def api_cloud_login(payload: CloudAuthRequest) -> dict[str, Any]:
+    async def api_cloud_login(payload: CloudAuthRequest, request: Request) -> dict[str, Any]:
         base = (payload.cloud_base_url or db.get_all_settings().get("cloud_base_url") or "https://stop-dreaming.com/lights-pay").strip().rstrip("/")
+        fwd_headers, enriched_meta = _extract_incoming_client_context(request, payload.client_meta)
         data = await _cloud_http_request(
             "POST",
             "/v1/auth/login",
             base_url=base,
-            json_body={"email": payload.email, "password": payload.password},
+            json_body={"email": payload.email, "password": payload.password, "client_meta": enriched_meta},
+            extra_headers=fwd_headers,
         )
         user = data.get("user") or {}
         tok = str(data.get("token") or "")
@@ -1598,7 +1655,7 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
                 "cloud_balance_credits": str(bal),
             }
         )
-        me = await _cloud_http_request("GET", "/v1/auth/me", base_url=base, token=tok)
+        me = await _cloud_http_request("GET", "/v1/auth/me", base_url=base, token=tok, extra_headers=fwd_headers)
         return {
             "status": "ok",
             "user": me.get("user") or user,
@@ -1607,14 +1664,15 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
         }
 
     @app.get("/api/cloud/me")
-    async def api_cloud_me() -> dict[str, Any]:
+    async def api_cloud_me(request: Request) -> dict[str, Any]:
         cur = db.get_all_settings()
         tok = (cur.get("cloud_auth_token") or "").strip()
         base = (cur.get("cloud_base_url") or "https://stop-dreaming.com/lights-pay").strip().rstrip("/")
         if not tok:
             return {"logged_in": False, "store_url": base}
+        fwd_headers, _ = _extract_incoming_client_context(request)
         try:
-            me = await _cloud_http_request("GET", "/v1/auth/me", base_url=base, token=tok)
+            me = await _cloud_http_request("GET", "/v1/auth/me", base_url=base, token=tok, extra_headers=fwd_headers)
             user = me.get("user") or {}
             db.update_settings(
                 {
