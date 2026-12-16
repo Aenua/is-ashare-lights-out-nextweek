@@ -21,10 +21,11 @@
 - `app/src/main/java/com/aenua/lightsout/xr/ui/stage/` — `ImmersiveDebateStageScreen.kt` (`40 cm` frameless cards + overhead verdict spotlight), `MixedResearchStageScreen.kt` (normal VST 45-source multi-stock widgets), and `NearGroundDebatePanels.kt` (1:1 desktop playing-card animations & `#prediction-report-view` editorial dossier).
 - `app/src/main/java/com/aenua/lightsout/xr/ui/widgets/SpatialSourceWidgets.kt` & `anchor/SpatialAnchorCoordinator.kt` — Multi-stock 45-source spatial widget picker, 6 universal templates, 3D spatial drag, and `WorldTrackingManager` hardware anchor persistence.
 
-## 3. Mandatory SpatialUI-Only Rule (Hard Constraint)
+## 3. Mandatory SpatialUI-Only & Multi-Window Compositor Rules (Hard Constraints)
 
 - **All 2D UI must use PICO SpatialUI (`com.pico.spatial.ui.design.*`)** and every container root (`DefaultWindowContainer`, `WindowContainer`, `Stage`) must be wrapped in `PicoTheme { ... }`.
 - **Material / Material3 is strictly forbidden**: Never add or import `androidx.compose.material`, `androidx.compose.material3`, `MaterialTheme`, or `Scaffold`.
+- **Zero-Jitter & Zero-VST-Bleed Multi-Window Choreography** (see `SKILL.md` in this directory and `../.agents/skills/pico-spatial-window-choreography/SKILL.md`): Never dynamically resize an `Augment`'s width (`PXR-HWUI: Resize`), never crossfade overlapping `Augment`s with `0 < windowAlpha < 1` (`SPR-SpriteSurface` `DepthWrite = ON` depth-buffer VST hole), and keep `focusable = true` strictly limited to text-input panels (`0` `SPR-Page: rebuild page` `BufferQueue` teardowns).
 - **Preserve Core A-Share Invariants** (see root `../SKILL.md`): Never fork financial or `T+1` calculations into Kotlin; always keep `RED = UP / GREEN = DOWN` semantics and blind-test isolation.
 
 ## 4. Build, Test & Run
