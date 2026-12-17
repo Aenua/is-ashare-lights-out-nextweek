@@ -20,8 +20,16 @@ import java.util.UUID
 object SpatialAnchorCoordinator {
     private const val TAG = "LightsOutSpatialAnchor"
 
+    private var lastLoadAtMs: Long = 0L
+    private var cachedLoadedAnchors: Map<String, WorldAnchor> = emptyMap()
+
     @OptIn(RequiredFullSpace::class)
-    suspend fun loadAllSavedAnchors(): Map<String, WorldAnchor> {
+    suspend fun loadAllSavedAnchors(forceReload: Boolean = false): Map<String, WorldAnchor> {
+        val now = System.currentTimeMillis()
+        if (!forceReload && cachedLoadedAnchors.isNotEmpty() && now - lastLoadAtMs < 1_200L) {
+            return cachedLoadedAnchors
+        }
+        lastLoadAtMs = now
         return try {
             when (val res = WorldTrackingManager.loadAnchor()) {
                 is WorldTrackingResult.Success -> {
@@ -29,17 +37,21 @@ object SpatialAnchorCoordinator {
                     res.data?.forEach { anchor ->
                         map[anchor.anchorUUID.toString()] = anchor
                     }
+                    cachedLoadedAnchors = map
                     Log.i(TAG, "Loaded ${map.size} hardware WorldAnchors.")
                     map
                 }
                 is WorldTrackingResult.Error -> {
+                    if (res.errorCode == -8 && cachedLoadedAnchors.isNotEmpty()) {
+                        return cachedLoadedAnchors
+                    }
                     Log.w(TAG, "WorldAnchor load fallback (emulator/unmapped space): ${res.errorCode} ${res.errorMessage}")
-                    emptyMap()
+                    cachedLoadedAnchors
                 }
             }
         } catch (t: Throwable) {
             Log.w(TAG, "WorldTrackingManager unavailable in current runtime, using SQLite 3D pose fallback: ${t.message}")
-            emptyMap()
+            cachedLoadedAnchors
         }
     }
 

@@ -4,11 +4,14 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
@@ -21,6 +24,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -31,7 +35,9 @@ import com.aenua.lightsout.xr.theme.AppColors
 import com.aenua.lightsout.xr.ui.components.*
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
+import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.hypot
 
 /**
  * Spatial Anchored Widget Card (`390 x 295 dp`) rendering any of the 45 primary data sources
@@ -43,20 +49,29 @@ fun SpatialAnchoredWidgetPanel(
     onNudgePosition: (dx: Float, dy: Float, dz: Float) -> Unit,
     onPinAnchor: () -> Unit,
     onDelete: () -> Unit,
+    isGhostPreview: Boolean = false,
+    snapBadgeText: String = "",
+    onToggleTablePose: (() -> Unit)? = null,
 ) {
     val card = widget.card
     var showMoveBar by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(18.dp)
     val isHwAnchored = widget.anchorUuid.isNotBlank()
+    val isTablePose = widget.rotPitch <= -25f
+    val isTableFlat = widget.rotPitch <= -70f
 
     Column(
         modifier = Modifier
             .size(width = 390.dp, height = 295.dp)
             .clip(shape)
-            .background(Color(0xF21C1C1E))
+            .background(if (isGhostPreview) Color(0xE61E293B) else Color(0xF51C1C1E))
             .border(
-                width = 1.dp,
-                color = if (isHwAnchored) AppColors.accentBlueBorder else AppColors.borderStrong,
+                width = if (isGhostPreview) 2.dp else 1.dp,
+                color = when {
+                    isGhostPreview -> Color(0xFF60A5FA)
+                    isHwAnchored -> AppColors.accentBlueBorder
+                    else -> AppColors.borderStrong
+                },
                 shape = shape,
             )
             .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -87,35 +102,55 @@ fun SpatialAnchoredWidgetPanel(
                     "PINNED" -> "锁定"
                     else -> "跟随焦点"
                 }
-                val anchorMark = if (isHwAnchored) " · 锚定" else ""
+                val poseMark = when {
+                    snapBadgeText.isNotBlank() -> " · $snapBadgeText"
+                    isTableFlat -> " · 桌面平贴"
+                    isTablePose -> " · 桌面55°立牌"
+                    isHwAnchored -> " · 空间锚定"
+                    else -> ""
+                }
                 Text(
-                    text = "$modePrefix · ${card?.targetLabel ?: widget.pinnedSymbol.ifBlank { "同步中" }}$anchorMark",
+                    text = "$modePrefix · ${card?.targetLabel ?: widget.pinnedSymbol.ifBlank { "同步中" }}$poseMark",
                     style = PicoTheme.typography.bodyTiny.copy(
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
                     ),
-                    color = if (isHwAnchored) AppColors.accentBlueText else AppColors.textMuted,
+                    color = if (isHwAnchored || isGhostPreview) AppColors.accentBlueText else AppColors.textMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                SmallNudgeChip(
-                    label = if (isHwAnchored) "✓ 已固定" else "📌 固定",
-                    highlight = !isHwAnchored,
-                    onClick = onPinAnchor,
-                )
-                IconSquareBtn(
-                    glyph = if (showMoveBar) "▾" else "✥",
-                    size = 26.dp,
-                    active = showMoveBar,
-                    onClick = { showMoveBar = !showMoveBar },
-                )
-                IconSquareBtn(
-                    glyph = "✕",
-                    size = 26.dp,
-                    onClick = onDelete,
+            if (!isGhostPreview) {
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (isTablePose && onToggleTablePose != null) {
+                        SmallNudgeChip(
+                            label = if (isTableFlat) "立起55°" else "平贴桌面",
+                            highlight = false,
+                            onClick = onToggleTablePose,
+                        )
+                    }
+                    SmallNudgeChip(
+                        label = if (isHwAnchored) "✓ 已锚定" else "📌 锚定",
+                        highlight = !isHwAnchored,
+                        onClick = onPinAnchor,
+                    )
+                    IconSquareBtn(
+                        glyph = if (showMoveBar) "▾" else "✥",
+                        size = 26.dp,
+                        active = showMoveBar,
+                        onClick = { showMoveBar = !showMoveBar },
+                    )
+                    IconSquareBtn(
+                        glyph = "✕",
+                        size = 26.dp,
+                        onClick = onDelete,
+                    )
+                }
+            } else {
+                EvidenceIdBadge(
+                    text = snapBadgeText.ifBlank { "松手吸附锚定" },
+                    highlightBlue = true,
                 )
             }
         }
@@ -741,3 +776,586 @@ fun StageWidgetPickerPanel(
         }
     }
 }
+
+/**
+ * Unified Full-Space Mid-Ground Hub Panel (`1180 x 630 dp`) inside `STAGE_IMMERSIVE_DEBATE`:
+ * - Left Rail (`292.dp`): Full Watchlist stock switcher (`自选面板`).
+ * - Right Matrix (`weight(1f)`): Selected stock's 45 primary data sources (`45项基础信息`), supporting
+ *   LONG-PRESS TEAR-OFF (`250ms` hold -> detaches a live 3D widget into the room that magnetically snaps
+ *   onto scanned `WALL`s & `TABLE`s via `SpatialSurfaceSnapManager`!) as well as 1-tap quick spawn.
+ */
+@Composable
+fun FullSpaceDebateHubPanel(
+    watchlist: List<WatchlistItem>,
+    focusSymbol: String,
+    catalog: List<WidgetCatalogItem>,
+    placedWidgets: List<SpatialWidgetInstance>,
+    wallPlaneCount: Int,
+    tablePlaneCount: Int,
+    meshRegionCount: Int,
+    activeTearOffSourceKey: String?,
+    activeTearOffSnapLabel: String,
+    lightsOutDimmingActive: Boolean,
+    onClearLightsOutDimming: () -> Unit,
+    onSelectStock: (String) -> Unit,
+    onBeginTearOffDrag: (item: WidgetCatalogItem, bindMode: String, pinnedSymbol: String) -> Unit,
+    onQuickSpawnWidget: (item: WidgetCatalogItem, bindMode: String, pinnedSymbol: String) -> Unit,
+    onReturnToWatchlist: () -> Unit,
+) {
+    val allGroups = remember(catalog) {
+        val raw = catalog.map { it.group }.filter { it.isNotBlank() }.distinct()
+        listOf("全部 (${catalog.size.coerceAtLeast(45)})") + raw
+    }
+    var selectedGroupTab by remember { mutableIntStateOf(0) }
+    var bindFollowFocus by remember { mutableStateOf(false) }
+
+    val focusStock = watchlist.firstOrNull { it.symbol == focusSymbol }
+    val focusStockName = focusStock?.name ?: focusSymbol
+
+    val placedKeysForFocus = remember(placedWidgets, focusSymbol) {
+        placedWidgets
+            .filter { w ->
+                w.bindMode == "GLOBAL" ||
+                    w.bindMode == "FOLLOW_FOCUS" ||
+                    w.pinnedSymbol == focusSymbol
+            }
+            .map { it.sourceKey }
+            .toSet()
+    }
+    val liveCardPreviewByKey = remember(placedWidgets, focusSymbol) {
+        placedWidgets
+            .filter { w ->
+                w.card != null && (w.bindMode == "GLOBAL" || w.bindMode == "FOLLOW_FOCUS" || w.pinnedSymbol == focusSymbol)
+            }
+            .associate { it.sourceKey to it.card!! }
+    }
+
+    val outerShape = RoundedCornerShape(28.dp)
+    Column(
+        modifier = Modifier
+            .size(width = 1180.dp, height = 630.dp)
+            .clip(outerShape)
+            .background(Color(0xF5191A1E))
+            .border(1.dp, AppColors.borderMedium, outerShape)
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // 1. Top Full-Space Navigation & Spatial Sensing Telemetry Bar
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SleekPillButton(
+                    label = "← 返回看盘多联屏",
+                    small = false,
+                    capsule = true,
+                    variant = PillVariant.Dark,
+                    onClick = onReturnToWatchlist,
+                )
+                Text(
+                    text = "空间推演工作台",
+                    style = PicoTheme.typography.titleMedium.copy(
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = AppColors.textPrimary,
+                )
+                val senseSummary = buildString {
+                    append("环境感知 · ")
+                    append("${wallPlaneCount}墙 / ${tablePlaneCount}桌")
+                    if (meshRegionCount > 0) append(" / ${meshRegionCount}网格")
+                    append(" · 已锚定 ${placedWidgets.size} 项")
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0x1F3B82F6))
+                        .border(1.dp, AppColors.accentBlueBorder, RoundedCornerShape(999.dp))
+                        .padding(horizontal = 11.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = senseSummary,
+                        style = PicoTheme.typography.bodyTiny.copy(
+                            fontSize = 11.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = AppColors.accentBlueText,
+                    )
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (activeTearOffSourceKey != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color(0x332563EB))
+                            .border(1.2.dp, Color(0xFF60A5FA), RoundedCornerShape(999.dp))
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = "↗ 拖拽中：${activeTearOffSnapLabel.ifBlank { "指向墙面或桌面松手吸附" }}",
+                            style = PicoTheme.typography.bodySmall.copy(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = Color.White,
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "提示：长按右侧任一基础信息拖入房间，自动磁吸墙面 / 桌面",
+                        style = PicoTheme.typography.bodyTiny.copy(fontSize = 12.sp),
+                        color = AppColors.textSecondary,
+                    )
+                }
+                if (lightsOutDimmingActive) {
+                    SleekPillButton(
+                        label = "🌑 恢复环境亮度",
+                        small = true,
+                        capsule = true,
+                        variant = PillVariant.AmberSoft,
+                        onClick = onClearLightsOutDimming,
+                    )
+                }
+            }
+        }
+
+        EditorialHairline()
+
+        // 2. Main Split Body: Left Watchlist Rail + Right 45-Item Spatial Tear-Off Matrix
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            // LEFT RAIL: Watchlist Switcher (`自选面板`)
+            Column(
+                modifier = Modifier
+                    .width(288.dp)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(0xFF202126))
+                    .border(1.dp, AppColors.borderSubtle, RoundedCornerShape(18.dp))
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "自选标的 (${watchlist.size})",
+                        style = PicoTheme.typography.titleSmall.copy(
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = AppColors.textPrimary,
+                    )
+                    Text(
+                        text = "点选切换",
+                        style = PicoTheme.typography.bodyTiny.copy(fontSize = 11.sp),
+                        color = AppColors.textMuted,
+                    )
+                }
+
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(watchlist, key = { it.symbol }) { wl ->
+                        val isSelected = wl.symbol == focusSymbol
+                        val pct = wl.quote?.changePct
+                        val priceStr = wl.quote?.price?.let { String.format(Locale.US, "%.2f", it) } ?: "--"
+                        val pctStr = pct?.let {
+                            val sign = if (it > 0) "+" else ""
+                            String.format(Locale.US, "%s%.2f%%", sign, it)
+                        } ?: "--"
+                        val pctBg = when {
+                            pct == null -> Color(0x22FFFFFF)
+                            pct > 0.001 -> Color(0xFF9B2C2C)
+                            pct < -0.001 -> Color(0xFF1F7A4C)
+                            else -> Color(0xFF3A3A3E)
+                        }
+                        val rowShape = RoundedCornerShape(12.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(rowShape)
+                                .background(if (isSelected) Color(0x303B82F6) else Color(0xFF292A30))
+                                .border(
+                                    width = if (isSelected) 1.3.dp else 1.dp,
+                                    color = if (isSelected) Color(0xFF60A5FA) else Color(0x14FFFFFF),
+                                    shape = rowShape,
+                                )
+                                .clickable { onSelectStock(wl.symbol) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    if (isSelected) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFF60A5FA))
+                                        )
+                                    }
+                                    Text(
+                                        text = wl.name,
+                                        style = PicoTheme.typography.titleSmall.copy(
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        ),
+                                        color = AppColors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = wl.symbol,
+                                        style = PicoTheme.typography.bodyTiny.copy(
+                                            fontSize = 11.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                        ),
+                                        color = AppColors.textMuted,
+                                    )
+                                    wl.latestPrediction?.lightsRating?.takeIf { it.isNotBlank() }?.let { rt ->
+                                        Text(
+                                            text = rt,
+                                            style = PicoTheme.typography.bodyTiny.copy(
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            ),
+                                            color = AppColors.toneEditorialHeadline(AppColors.ratingTone(rt)),
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+
+                            Column(
+                                horizontalAlignment = Alignment.End,
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Text(
+                                    text = priceStr,
+                                    style = PicoTheme.typography.bodySmall.copy(
+                                        fontSize = 13.5.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                    color = AppColors.textPrimary,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(pctBg)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = pctStr,
+                                        style = PicoTheme.typography.bodyTiny.copy(
+                                            fontSize = 10.5.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                        color = Color.White,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // RIGHT MATRIX: Selected Stock's 45 Primary Information Sources (`45项基础信息 · 长按拖出`)
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(0xFF202126))
+                    .border(1.dp, AppColors.borderSubtle, RoundedCornerShape(18.dp))
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "$focusStockName · $focusSymbol",
+                            style = PicoTheme.typography.titleMedium.copy(
+                                fontSize = 16.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = AppColors.textPrimary,
+                        )
+                        EvidenceIdBadge(
+                            text = "45 项一手基础信息",
+                            highlightBlue = true,
+                        )
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "拖出绑定：",
+                            style = PicoTheme.typography.bodyTiny.copy(fontSize = 11.5.sp),
+                            color = AppColors.textMuted,
+                        )
+                        SleekPillButton(
+                            label = "锁定 $focusStockName",
+                            small = true,
+                            capsule = true,
+                            variant = if (!bindFollowFocus) PillVariant.Primary else PillVariant.Dark,
+                            onClick = { bindFollowFocus = false },
+                        )
+                        SleekPillButton(
+                            label = "跟随左侧自选",
+                            small = true,
+                            capsule = true,
+                            variant = if (bindFollowFocus) PillVariant.BlueSoft else PillVariant.Dark,
+                            onClick = { bindFollowFocus = true },
+                        )
+                    }
+                }
+
+                // Category Group Filter Tabs
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    allGroups.forEachIndexed { idx, grpLabel ->
+                        SleekPillButton(
+                            label = grpLabel,
+                            small = true,
+                            capsule = true,
+                            variant = if (selectedGroupTab == idx) PillVariant.BlueSoft else PillVariant.Dark,
+                            onClick = { selectedGroupTab = idx },
+                        )
+                    }
+                }
+
+                val filteredItems = remember(catalog, selectedGroupTab, allGroups) {
+                    if (selectedGroupTab == 0) {
+                        catalog
+                    } else {
+                        val targetGrp = allGroups.getOrNull(selectedGroupTab).orEmpty()
+                        catalog.filter { it.group == targetGrp }
+                    }
+                }
+                val itemRows = remember(filteredItems) { filteredItems.chunked(2) }
+
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(itemRows, key = { row -> row.joinToString("_") { it.sourceKey } }) { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            rowItems.forEach { item ->
+                                val isTearingThis = activeTearOffSourceKey == item.sourceKey
+                                val isAlreadyPlaced = item.sourceKey in placedKeysForFocus
+                                val livePreview = liveCardPreviewByKey[item.sourceKey]
+                                val effectiveMode = when {
+                                    item.scope == "MARKET" -> "GLOBAL"
+                                    bindFollowFocus -> "FOLLOW_FOCUS"
+                                    else -> "PINNED"
+                                }
+                                val effectivePinSym = if (effectiveMode == "PINNED") focusSymbol else ""
+
+                                TearOffSourceGridCard(
+                                    item = item,
+                                    focusStockName = focusStockName,
+                                    bindFollowFocus = bindFollowFocus,
+                                    isTearingOut = isTearingThis,
+                                    isAlreadyPlaced = isAlreadyPlaced,
+                                    liveHeadline = livePreview?.headline.orEmpty(),
+                                    modifier = Modifier.weight(1f),
+                                    onLongPressTearOff = {
+                                        onBeginTearOffDrag(item, effectiveMode, effectivePinSym)
+                                    },
+                                    onQuickSpawn = {
+                                        onQuickSpawnWidget(item, effectiveMode, effectivePinSym)
+                                    },
+                                )
+                            }
+                            if (rowItems.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TearOffSourceGridCard(
+    item: WidgetCatalogItem,
+    focusStockName: String,
+    bindFollowFocus: Boolean,
+    isTearingOut: Boolean,
+    isAlreadyPlaced: Boolean,
+    liveHeadline: String,
+    modifier: Modifier = Modifier,
+    onLongPressTearOff: () -> Unit,
+    onQuickSpawn: () -> Unit,
+) {
+    val latestTearOff by rememberUpdatedState(onLongPressTearOff)
+    var isHoldingDown by remember { mutableStateOf(false) }
+    val cardShape = RoundedCornerShape(13.dp)
+
+    Row(
+        modifier = modifier
+            .clip(cardShape)
+            .background(
+                when {
+                    isTearingOut -> Color(0x382563EB)
+                    isHoldingDown -> Color(0x283B82F6)
+                    else -> Color(0xFF2B2C33)
+                }
+            )
+            .border(
+                width = if (isTearingOut || isHoldingDown) 1.5.dp else 1.dp,
+                color = when {
+                    isTearingOut -> Color(0xFF60A5FA)
+                    isAlreadyPlaced -> AppColors.accentBlueBorder
+                    else -> Color(0x16FFFFFF)
+                },
+                shape = cardShape,
+            )
+            .pointerInput(item.sourceKey) {
+                val slopPx = 18.dp.toPx()
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val startPos = down.position
+                    isHoldingDown = true
+                    var cancelledOrMoved = false
+                    val timedOut = withTimeoutOrNull(250L) {
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: ev.changes.firstOrNull()
+                            if (ch == null || !ch.pressed) {
+                                cancelledOrMoved = true
+                                break
+                            }
+                            if (hypot(ch.position.x - startPos.x, ch.position.y - startPos.y) > slopPx) {
+                                cancelledOrMoved = true
+                                break
+                            }
+                        }
+                    } == null
+                    isHoldingDown = false
+                    if (timedOut && !cancelledOrMoved) {
+                        latestTearOff()
+                    }
+                }
+            }
+            .padding(horizontal = 13.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = item.title,
+                    style = PicoTheme.typography.titleSmall.copy(
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = AppColors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                EvidenceIdBadge(
+                    text = when {
+                        isAlreadyPlaced -> "已锚定"
+                        item.scope == "MARKET" -> "全市场"
+                        bindFollowFocus -> "跟随自选"
+                        else -> focusStockName
+                    },
+                    highlightBlue = isAlreadyPlaced || item.scope == "MARKET",
+                )
+            }
+            Text(
+                text = when {
+                    isTearingOut -> "↗ 已拔出组件 · 指向墙面或桌面松手磁吸"
+                    liveHeadline.isNotBlank() -> liveHeadline
+                    else -> "${item.group} · ${item.desc}"
+                },
+                style = PicoTheme.typography.bodyTiny.copy(fontSize = 11.2.sp),
+                color = if (isTearingOut) AppColors.accentBlueText else AppColors.textSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        Column(
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            SleekPillButton(
+                label = if (isTearingOut) "拖拽中" else "＋ 投放",
+                small = true,
+                variant = if (isTearingOut) PillVariant.Primary else PillVariant.Dark,
+                onClick = onQuickSpawn,
+            )
+            Text(
+                text = "长按拖出",
+                style = PicoTheme.typography.bodyTiny.copy(fontSize = 9.8.sp),
+                color = AppColors.textMuted,
+            )
+        }
+    }
+}
+

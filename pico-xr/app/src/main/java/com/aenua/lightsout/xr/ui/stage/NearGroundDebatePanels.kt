@@ -28,11 +28,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -383,6 +386,10 @@ internal fun DesktopLaunchPlayingCard(
     standaloneDarkCard: Boolean = false,
     stockBadgeText: String = "",
     enableRootClick: Boolean = true,
+    externalFloatingPlusActive: Boolean = false,
+    plusPressProgress: Float = 0f,
+    plusHovered: Boolean = false,
+    onPlusSocketRootCenter: ((Offset) -> Unit)? = null,
     modifier: Modifier = Modifier.width(216.dp).fillMaxHeight(),
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -485,78 +492,146 @@ internal fun DesktopLaunchPlayingCard(
             Spacer(modifier = Modifier.height(2.dp))
         }
 
-        // Center `.pred-plus-icon` with `haloPulse` & `spinSlow` / 90° hover rotate
+        // Center `.pred-plus-icon` (or recessed 3D socket + contact shadow + press-depth arc when floating `+` Augment is active)
+        val clampedPress = plusPressProgress.coerceIn(0f, 1f)
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Box(
-                modifier = Modifier.size(80.dp),
+                modifier = Modifier
+                    .size(80.dp)
+                    .then(
+                        if (onPlusSocketRootCenter != null) {
+                            Modifier.onGloballyPositioned { coords ->
+                                if (coords.isAttached) {
+                                    val sz = coords.size
+                                    onPlusSocketRootCenter(
+                                        coords.localToRoot(Offset(sz.width * 0.5f, sz.height * 0.5f))
+                                    )
+                                }
+                            }
+                        } else {
+                            Modifier
+                        }
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val center = Offset(size.width * 0.5f, size.height * 0.5f)
-                    val baseR = 31.dp.toPx()
-                    if (isRunning) {
-                        val pulseR = baseR + (13.dp.toPx() * haloPhase)
-                        val pulseAlpha = (0.42f * (1f - haloPhase)).coerceIn(0f, 0.42f)
+                if (externalFloatingPlusActive && !isRunning) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val center = Offset(size.width * 0.5f, size.height * 0.5f)
+                        val wellR = 32.dp.toPx()
+                        val shadowR = wellR * (1.16f - 0.16f * clampedPress)
+                        val shadowOffY = (1f - clampedPress) * 5.5.dp.toPx()
                         drawCircle(
-                            color = Color(0xFF60A5FA).copy(alpha = pulseAlpha),
-                            radius = pulseR,
-                            center = center,
-                            style = Stroke(width = 2.5.dp.toPx()),
+                            color = Color.Black.copy(alpha = 0.26f + 0.28f * clampedPress),
+                            radius = shadowR,
+                            center = Offset(center.x, center.y + shadowOffY),
                         )
-                    } else if (isHovered || isPressed) {
                         drawCircle(
-                            color = Color(0x3860A5FA),
-                            radius = baseR + 5.dp.toPx(),
+                            color = Color(0xFF141821),
+                            radius = wellR,
                             center = center,
+                        )
+                        drawCircle(
+                            color = if (plusHovered || clampedPress > 0.05f) {
+                                Color(0x6693C5FD)
+                            } else {
+                                Color(0x28FFFFFF)
+                            },
+                            radius = wellR,
+                            center = center,
+                            style = Stroke(width = 1.4.dp.toPx()),
+                        )
+                        drawCircle(
+                            color = Color(0x2260A5FA),
+                            radius = wellR * 0.68f,
+                            center = center,
+                            style = Stroke(width = 1.dp.toPx()),
+                        )
+                        if (clampedPress > 0.02f) {
+                            val arcR = wellR + 3.5.dp.toPx()
+                            drawArc(
+                                color = Color(0xFF60A5FA),
+                                startAngle = -90f,
+                                sweepAngle = 360f * clampedPress,
+                                useCenter = false,
+                                topLeft = Offset(center.x - arcR, center.y - arcR),
+                                size = Size(arcR * 2f, arcR * 2f),
+                                style = Stroke(width = 2.8.dp.toPx(), cap = StrokeCap.Round),
+                            )
+                        }
+                    }
+                } else {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val center = Offset(size.width * 0.5f, size.height * 0.5f)
+                        val baseR = 31.dp.toPx()
+                        if (isRunning) {
+                            val pulseR = baseR + (13.dp.toPx() * haloPhase)
+                            val pulseAlpha = (0.42f * (1f - haloPhase)).coerceIn(0f, 0.42f)
+                            drawCircle(
+                                color = Color(0xFF60A5FA).copy(alpha = pulseAlpha),
+                                radius = pulseR,
+                                center = center,
+                                style = Stroke(width = 2.5.dp.toPx()),
+                            )
+                        } else if (isHovered || isPressed) {
+                            drawCircle(
+                                color = Color(0x3860A5FA),
+                                radius = baseR + 5.dp.toPx(),
+                                center = center,
+                            )
+                        }
+                        drawCircle(
+                            color = when {
+                                isRunning -> Color(0x2960A5FA)
+                                isHovered || isPressed -> Color(0x2993C5FD)
+                                else -> Color(0x12FFFFFF)
+                            },
+                            radius = baseR,
+                            center = center,
+                        )
+                        drawCircle(
+                            color = when {
+                                isRunning -> Color(0x7393C5FD)
+                                isHovered || isPressed -> Color(0x6193C5FD)
+                                else -> Color(0x22FFFFFF)
+                            },
+                            radius = baseR,
+                            center = center,
+                            style = Stroke(width = 1.1.dp.toPx()),
                         )
                     }
-                    drawCircle(
-                        color = when {
-                            isRunning -> Color(0x2960A5FA)
-                            isHovered || isPressed -> Color(0x2993C5FD)
-                            else -> Color(0x12FFFFFF)
-                        },
-                        radius = baseR,
-                        center = center,
-                    )
-                    drawCircle(
-                        color = when {
-                            isRunning -> Color(0x7393C5FD)
-                            isHovered || isPressed -> Color(0x6193C5FD)
-                            else -> Color(0x22FFFFFF)
-                        },
-                        radius = baseR,
-                        center = center,
-                        style = Stroke(width = 1.1.dp.toPx()),
-                    )
-                }
 
-                // Vector `+` glyph rotating smoothly
-                val effectiveRot = if (isRunning) spinDeg else hoverPlusRotate
-                Canvas(
-                    modifier = Modifier
-                        .size(26.dp)
-                        .graphicsLayer { rotationZ = effectiveRot }
-                ) {
-                    val c = Offset(size.width * 0.5f, size.height * 0.5f)
-                    val arm = size.minDimension * 0.36f
-                    val col = if (isRunning || isHovered || isPressed) Color.White else Color(0xD9F5F5F7)
-                    val sw = 2.0.dp.toPx()
-                    drawLine(col, Offset(c.x - arm, c.y), Offset(c.x + arm, c.y), strokeWidth = sw, cap = StrokeCap.Round)
-                    drawLine(col, Offset(c.x, c.y - arm), Offset(c.x, c.y + arm), strokeWidth = sw, cap = StrokeCap.Round)
+                    val effectiveRot = if (isRunning) spinDeg else hoverPlusRotate
+                    Canvas(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .graphicsLayer { rotationZ = effectiveRot }
+                    ) {
+                        val c = Offset(size.width * 0.5f, size.height * 0.5f)
+                        val arm = size.minDimension * 0.36f
+                        val col = if (isRunning || isHovered || isPressed) Color.White else Color(0xD9F5F5F7)
+                        val sw = 2.0.dp.toPx()
+                        drawLine(col, Offset(c.x - arm, c.y), Offset(c.x + arm, c.y), strokeWidth = sw, cap = StrokeCap.Round)
+                        drawLine(col, Offset(c.x, c.y - arm), Offset(c.x, c.y + arm), strokeWidth = sw, cap = StrokeCap.Round)
+                    }
                 }
             }
 
+            val promptText = when {
+                isRunning -> "双轮推演中..."
+                externalFloatingPlusActive && clampedPress > 0.08f -> "继续按入 ${(clampedPress * 100).toInt()}%"
+                externalFloatingPlusActive -> "按压悬浮「＋」启动"
+                else -> "触碰开始推演"
+            }
             Text(
-                text = if (isRunning) "双轮推演中..." else "触碰开始推演",
+                text = promptText,
                 style = PicoTheme.typography.labelMedium.copy(
-                    fontSize = 14.5.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                 ),
-                color = if (isRunning) AppColors.accentBlueText else AppColors.textPrimary,
+                color = if (isRunning || clampedPress > 0.08f) AppColors.accentBlueText else AppColors.textPrimary,
             )
         }
 
@@ -585,6 +660,119 @@ internal fun DesktopLaunchPlayingCard(
                 color = if (focusTag.isNotBlank()) AppColors.accentBlueText else AppColors.textSecondary,
                 maxLines = 1,
             )
+        }
+    }
+}
+
+/**
+ * True Stereoscopic 3D Floating `+` Push-Button Disc (hosted in its own circular foreground `Augment`
+ * hovering ~3.5 cm in front of `DesktopLaunchPlayingCard` along the tilted card normal):
+ * - Depresses 1:1 with the user's index fingertip along `-Z` (`pressProgress: 0f -> 1f`),
+ *   rotating 90° and brightening as it approaches the card's socket before triggering deduction at bottom-out.
+ * - Also supports pointer/controller press-hold fallback (`360 ms` smooth push-down) when bare hands aren't used.
+ */
+@Composable
+fun FloatingStereoscopicPlusDisc(
+    pressProgress: Float,
+    isHandNear: Boolean,
+    visible: Boolean,
+    visualScale: Float = 1f,
+    onControllerTriggerFallback: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPointerPressed by interactionSource.collectIsPressedAsState()
+    val isPointerHovered by interactionSource.collectIsHoveredAsState()
+
+    val holdAnim = remember { Animatable(0f) }
+    val latestTrigger by rememberUpdatedState(onControllerTriggerFallback)
+    LaunchedEffect(isPointerPressed, visible) {
+        if (isPointerPressed && visible) {
+            holdAnim.animateTo(1f, animationSpec = tween(360, easing = LinearEasing))
+            if (holdAnim.value >= 0.98f) {
+                latestTrigger()
+                holdAnim.snapTo(0f)
+            }
+        } else if (holdAnim.value > 0f) {
+            holdAnim.animateTo(0f, animationSpec = tween(180, easing = DesktopOutQuint))
+        }
+    }
+
+    val effectiveProgress = max(pressProgress.coerceIn(0f, 1f), holdAnim.value)
+    val highlighted = isHandNear || isPointerHovered || effectiveProgress > 0.04f
+    val clampedScale = visualScale.coerceIn(0.45f, 1.0f)
+
+    Box(
+        modifier = Modifier
+            .size(46.dp)
+            .graphicsLayer {
+                alpha = if (visible) 1f else 0f
+                val s = clampedScale * (1f - 0.05f * effectiveProgress)
+                scaleX = s
+                scaleY = s
+            }
+            .clip(CircleShape)
+            .background(
+                Brush.radialGradient(
+                    colors = if (highlighted) {
+                        listOf(Color(0xFF3B5998), Color(0xFF233252), Color(0xFF1A2236))
+                    } else {
+                        listOf(Color(0xFF2D3A54), Color(0xFF1E2536), Color(0xFF171B26))
+                    }
+                )
+            )
+            .border(
+                width = if (highlighted) 1.8.dp else 1.3.dp,
+                color = if (effectiveProgress > 0.1f) {
+                    Color(0xFF93C5FD)
+                } else if (highlighted) {
+                    Color(0xB393C5FD)
+                } else {
+                    Color(0x6693C5FD)
+                },
+                shape = CircleShape,
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = visible,
+                onClick = {},
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val c = Offset(size.width * 0.5f, size.height * 0.5f)
+            val rOuter = size.minDimension * 0.5f - 2.2.dp.toPx()
+            if (effectiveProgress > 0.02f) {
+                drawArc(
+                    color = Color(0xFFBFDBFE),
+                    startAngle = -90f,
+                    sweepAngle = 360f * effectiveProgress,
+                    useCenter = false,
+                    topLeft = Offset(c.x - rOuter, c.y - rOuter),
+                    size = Size(rOuter * 2f, rOuter * 2f),
+                    style = Stroke(width = 2.3.dp.toPx(), cap = StrokeCap.Round),
+                )
+            }
+            drawCircle(
+                color = Color(0x26FFFFFF),
+                radius = size.minDimension * 0.37f,
+                center = c,
+                style = Stroke(width = 1.dp.toPx()),
+            )
+        }
+
+        Canvas(
+            modifier = Modifier
+                .size(20.dp)
+                .graphicsLayer {
+                    rotationZ = 90f * effectiveProgress
+                },
+        ) {
+            val c = Offset(size.width * 0.5f, size.height * 0.5f)
+            val arm = size.minDimension * 0.38f
+            val sw = 2.1.dp.toPx()
+            drawLine(Color.White, Offset(c.x - arm, c.y), Offset(c.x + arm, c.y), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(Color.White, Offset(c.x, c.y - arm), Offset(c.x, c.y + arm), strokeWidth = sw, cap = StrokeCap.Round)
         }
     }
 }

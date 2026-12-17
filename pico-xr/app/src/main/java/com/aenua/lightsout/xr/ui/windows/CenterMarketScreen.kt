@@ -94,7 +94,6 @@ import com.aenua.lightsout.xr.ui.charts.InteractiveWebStockChartStage
 import com.aenua.lightsout.xr.ui.charts.StockTimelineRangeSlider
 import com.aenua.lightsout.xr.ui.charts.buildUniform5mIntradaySeries
 import com.aenua.lightsout.xr.ui.components.*
-import com.aenua.lightsout.xr.ui.stage.SpatialDebateCarouselScreen
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.design.TextField
@@ -133,6 +132,7 @@ private val MULTI_STOCK_CHROME_NO_BANNER = 202.dp
 private val AppleSmoothWindowEasing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
 // Gentle S-curve glide & soft bloom easing so spatial window movement and vertical expansion unfold unhurriedly
 private val SoftSpatialGlideEasing = CubicBezierEasing(0.28f, 0.06f, 0.18f, 1.0f)
+private val LocalCockpitVisibilityState = compositionLocalOf<State<Float>> { mutableFloatStateOf(1f) }
 private val SoftSpatialRevealEasing = CubicBezierEasing(0.20f, 0.65f, 0.28f, 1.0f)
 
 private val LEFT_WATCHLIST_ARC_WIDTH = 330.dp
@@ -1452,7 +1452,26 @@ fun CenterMarketScreen() {
     val glideState: State<Float> = glideController.rawClock
     val mountedSlots = glideController.mountedBoardSlots
     val firstBoardLiveHeightVal = remember { mutableFloatStateOf(shell.firstBoardTargetHeightDp.value) }
+    // Smoothly fade out & hibernate all 2D cockpit Augment windows upon entering Full-Space `推演` Stage,
+    // and smoothly restore them in-place with 0ms cold recreation when returning to `自选`.
+    val cockpitVisibilityState = animateFloatAsState(
+        targetValue = if (shell.activeTopTab == SpatialTopTab.DEBATE) 0f else 1f,
+        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+        label = "cockpitVisibilityFade",
+    )
+    DisposableEffect(activity, shell.activeTopTab == SpatialTopTab.DEBATE) {
+        val hostWin = activity?.window
+        if (shell.activeTopTab == SpatialTopTab.DEBATE) {
+            hostWin?.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+        } else {
+            hostWin?.clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+        }
+        onDispose {
+            hostWin?.clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+        }
+    }
 
+    CompositionLocalProvider(LocalCockpitVisibilityState provides cockpitVisibilityState) {
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center,
@@ -1532,7 +1551,7 @@ fun CenterMarketScreen() {
         }
 
         // 4. Foreground Centered Settings & Quick-Trade Modal Overlay (`focusable = true` for API key / price input)
-        if (shell.hasModalOpen) {
+        if (shell.hasModalOpen && shell.activeTopTab != SpatialTopTab.DEBATE) {
             Augment(
                 anchor = worldCenterAnchor,
                 alignment = AugmentContentAlignment.Center,
@@ -1545,29 +1564,7 @@ fun CenterMarketScreen() {
                 IsolatedCockpitModalHost()
             }
         }
-
-        // 6. Immovable Near-Field Foreground 3D Debate Cards (`推演` Augment at arm's reach ~0.42m forward)
-        if (shell.activeTopTab == SpatialTopTab.DEBATE) {
-            val nearForwardDp = remember(lengthConverter) {
-                val raw = runCatching { lengthConverter.lengthToDp(0.42f, LengthUnit.Meters) }
-                    .getOrDefault(500.dp)
-                val dpPerMeter = runCatching { lengthConverter.lengthToDp(1.0f, LengthUnit.Meters).value }
-                    .getOrDefault(-1f)
-                val clamped = raw.coerceIn(400.dp, 580.dp)
-                Log.i("LightsOutAugment", "Debate Augment z raw=${raw.value}dp clamped=${clamped.value}dp dpPerMeter=$dpPerMeter")
-                clamped
-            }
-            Augment(
-                anchor = worldCenterAnchor,
-                alignment = AugmentContentAlignment.Center,
-                offset = DpOffset3D(x = 0.dp, y = 20.dp, z = nearForwardDp),
-                rotation3D = null,
-                cornerRadius = 16.dp,
-                enableMaterialBackground = false,
-            ) {
-                IsolatedNearDebateCarouselHost(navigator = navigator)
-            }
-        }
+    }
     }
 }
 
@@ -2060,7 +2057,13 @@ private fun GlidingSpatialAugmentPanel(
     }
     val curRotation = rotationForYaw(curPose.yawDeg)
     val effectiveZDp = (curPose.zDp + zBoostDp).dp
+    val cockpitVisState = LocalCockpitVisibilityState.current
+    val cockpitVis = cockpitVisState.value.coerceIn(0f, 1f)
+    val isCockpitHibernated = cockpitVis < 0.02f
+    val isCockpitFading = cockpitVis in 0.001f..0.999f
     val isNonInteractive = isDormant ||
+        isCockpitHibernated ||
+        isCockpitFading ||
         mode == PanelTransitionMode.EXITING ||
         mode == PanelTransitionMode.HOLD_WIDE_BACKING_OUT ||
         mode == PanelTransitionMode.PREPARE_WIDE_BACKING_IN ||
@@ -2100,7 +2103,30 @@ private fun GlidingSpatialAugmentPanel(
         }
         // Keep graphicsLayer PERMANENTLY attached across STEADY_GLIDE, transitions, and DORMANT_HIDDEN,
         // using constant singleton blocks whenever alpha/scale are invariant so PXR-HWUI does ZERO 2D redraws!
-        val layerBlock: GraphicsLayerScope.() -> Unit = when (mode) {
+        val layerBlock: GraphicsLayerScope.() -> Unit = if (cockpitVis <= 0.001f) {
+            StaticHiddenGraphicsLayerBlock
+        } else if (isCockpitFading) {
+            remember(mode, initialAlpha, glideProgressState, cockpitVisState) {
+                val fadeBlock: GraphicsLayerScope.() -> Unit = {
+                    val v = cockpitVisState.value.coerceIn(0f, 1f)
+                    val baseA = when (mode) {
+                        PanelTransitionMode.DORMANT_HIDDEN -> 0f
+                        PanelTransitionMode.ENTERING,
+                        PanelTransitionMode.EXITING -> computeSlotAlphaAt(
+                            glideProgressState.value.coerceIn(0f, 1f),
+                            mode,
+                            initialAlpha,
+                        )
+                        else -> 1f
+                    }
+                    alpha = baseA * v
+                    val s = 0.965f + 0.035f * v
+                    scaleX = s
+                    scaleY = s
+                }
+                fadeBlock
+            }
+        } else when (mode) {
             PanelTransitionMode.STEADY_GLIDE,
             PanelTransitionMode.SPLIT_WING_FROM_WIDE,
             PanelTransitionMode.MERGE_WING_TO_WIDE -> StaticOpaqueGraphicsLayerBlock
@@ -2540,56 +2566,6 @@ private fun IsolatedCockpitModalHost() {
             )
         }
     }
-}
-
-@Composable
-private fun IsolatedNearDebateCarouselHost(navigator: SpatialNavigator) {
-    val state by WorkbenchStore.state.collectAsState()
-    val focusStockName = state.nearStage?.takeIf { it.symbol == state.focusSymbol }?.stockName
-        ?: state.watchlist.firstOrNull { it.symbol == state.focusSymbol }?.name
-        ?: state.focusSymbol
-    SpatialDebateCarouselScreen(
-        focusSymbol = state.focusSymbol,
-        focusStockName = focusStockName,
-        nearStage = state.nearStage?.takeIf { it.symbol == state.focusSymbol },
-        activeRun = state.activeDebateRun?.takeIf { it.symbol == state.focusSymbol },
-        busyActionLabel = state.busyActionLabel,
-        selectedReportPredId = if (state.expandedCardKey != null && state.nearPopupMode == "REPORT") {
-            state.nearStage?.selectedPredictionId
-        } else null,
-        anchoredWidgetCount = state.spatialWidgets.size,
-        lightsOutDimmingActive = state.lightsOutDimmingActive,
-        onClearLightsOutDimming = { WorkbenchStore.clearLightsOutDimming() },
-        onStartDebate = { customFocus ->
-            WorkbenchStore.startWeeklyDebate(customFocus = customFocus)
-        },
-        onOpenPredictionReport = { predId ->
-            WorkbenchStore.openNearReportPopup(predictionId = predId, sectionKey = "VERDICT")
-            navigator.openWindowContainer(CONTAINER_DEBATE_REPORT, tag = TAG_DEBATE_REPORT)
-        },
-        onOpenLiveRunPopup = { runId ->
-            WorkbenchStore.openNearLiveRunPopup(runId = runId)
-            navigator.openWindowContainer(CONTAINER_DEBATE_REPORT, tag = TAG_DEBATE_REPORT)
-        },
-        onDismissFailedRun = { runId ->
-            WorkbenchStore.dismissDebateRun(runId)
-        },
-        onTriggerMidweekCheck = { predId ->
-            WorkbenchStore.selectPredictionVersion(predId)
-            WorkbenchStore.runMidweekPatrol()
-        },
-        onTriggerWeekendReview = { predId ->
-            WorkbenchStore.selectPredictionVersion(predId)
-            WorkbenchStore.runWeekendReview()
-        },
-        onOpenWidgetPicker = {
-            WorkbenchStore.setWidgetCatalogWindowOpen(true)
-            navigator.openWindowContainer(CONTAINER_WIDGET_CATALOG, tag = TAG_WIDGET_CATALOG)
-        },
-        onCloseWorkbench = {
-            WorkbenchStore.switchToWatchlistTab(navigator)
-        },
-    )
 }
 
 @Stable

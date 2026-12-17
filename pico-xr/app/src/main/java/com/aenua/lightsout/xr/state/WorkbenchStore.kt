@@ -736,6 +736,22 @@ object WorkbenchStore {
      * Left Window row / search candidate focus: switch active focus stock (drives News, Near-Ground 5 Cards,
      * and FOLLOW_FOCUS spatial widgets). If not currently displayed on any screen, adds it to `activeMarketScreenId`.
      */
+    /**
+     * Switches focus stock inside Full-Space `推演` Stage without mutating the hibernated Watchlist multi-board selection.
+     */
+    fun selectDebateFocusStock(symbol: String) {
+        if (symbol.isBlank() || symbol == _state.value.focusSymbol) return
+        _state.update {
+            it.copy(
+                focusSymbol = symbol,
+                expandedCardKey = null,
+                lightsOutDimmingActive = false,
+            )
+        }
+        refreshNearStageCards()
+        refreshWidgetsData(forceFresh = false)
+    }
+
     fun selectFocusStock(symbol: String) {
         prewarmPanelsJob?.cancel()
         val cur = _state.value
@@ -1256,7 +1272,299 @@ object WorkbenchStore {
         }
     }
 
+    private const val ENABLE_DEBATE_MOCK_PREVIEW = true
+
+    private fun buildMockPreviewCardsForVersion(
+        symbol: String,
+        stockName: String,
+        ver: VersionMeta,
+    ): List<NearStageCard> {
+        val tone = AppColors.ratingTone(ver.lightsRating)
+        val direction = when (tone) {
+            "bull" -> "震荡上行 · 看涨"
+            "bear" -> "重心下移 · 防守"
+            else -> "区间博弈 · 分歧"
+        }
+        val lowPct = ver.expectedLowPct ?: -2.5
+        val highPct = ver.expectedHighPct ?: 4.5
+        val sup = ver.supportPrice ?: 21.60
+        val res = ver.resistancePrice ?: 23.85
+        val conf = ver.confidence ?: 74
+        val verdictJson = JSONObject().apply {
+            put("lights_rating", ver.lightsRating)
+            put("week_label", ver.weekLabel)
+            put("expected_direction", direction)
+            put("expected_range_pct", JSONArray().put(lowPct).put(highPct))
+            put("support_price", sup)
+            put("resistance_price", res)
+            put("confidence", conf)
+            put(
+                "judge_r1",
+                JSONObject().apply {
+                    put("summary", "首轮盲测：多空围绕 $stockName($symbol) 量价结构、板块资金回流与筹码集中度展开独立举证。")
+                },
+            )
+            put(
+                "judge_r2",
+                JSONObject().apply {
+                    put(
+                        "verdict_summary",
+                        "【临时预览卷宗 · ${ver.weekLabel} V${ver.version}】综合双轮交叉质证，$stockName($symbol) 本周评级为「${ver.lightsRating}」，预计波动区间 ${String.format("%.1f%% ~ +%.1f%%", lowPct, highPct)}，下方关键支撑 $sup，上方压力 $res（置信度 $conf%）。",
+                    )
+                    put(
+                        "key_drivers",
+                        JSONArray()
+                            .put(JSONObject().put("point", "量能与筹码结构").put("detail", "近期换手率温和放大，下方筹码峰在 $sup 附近形成较强承接。"))
+                            .put(JSONObject().put("point", "催化与风险边界").put("detail", "若放量突破 $res 则打开上行空间；若跌破 $sup 需严格执行仓位纪律。")),
+                    )
+                },
+            )
+        }
+        val bullJson = JSONObject().apply {
+            put(
+                "bull_r1",
+                JSONObject().apply {
+                    put("thesis", "主力资金净流入改善，XR 光学与声学核心产线稼动率维持高位。")
+                    put(
+                        "arguments",
+                        JSONArray()
+                            .put(JSONObject().put("claim", "估值与位置具备性价比").put("evidence", "回踩均线支撑不破，缩量洗盘特征明显。")),
+                    )
+                },
+            )
+            put(
+                "bull_r2",
+                JSONObject().apply {
+                    put("rebuttal", "针对空方担忧的短期波动，订单能见度与现金流足以提供安全垫。")
+                },
+            )
+        }
+        val bearJson = JSONObject().apply {
+            put(
+                "bear_r1",
+                JSONObject().apply {
+                    put("thesis", "上方套牢盘在 $res 一带仍有抛压，板块轮动速度偏快。")
+                    put(
+                        "arguments",
+                        JSONArray()
+                            .put(JSONObject().put("claim", "追高赔率受限").put("evidence", "需等待放量确认后再行右侧加仓。")),
+                    )
+                },
+            )
+            put(
+                "bear_r2",
+                JSONObject().apply {
+                    put("rebuttal", "在未有效站稳 $res 前，宜保持防守反击节奏。")
+                },
+            )
+        }
+        return listOf(
+            NearStageCard(
+                key = "VERDICT",
+                title = "终审裁决",
+                badge = "V${ver.version}",
+                tone = tone,
+                headline = "${ver.lightsRating} · $direction",
+                subline = "${ver.weekLabel} · 置信度 $conf%",
+                detailRaw = verdictJson.toString(),
+            ),
+            NearStageCard(
+                key = "BULL",
+                title = "多方立论",
+                badge = "R1+R2",
+                tone = "bull",
+                headline = "多头核心催化与反驳",
+                subline = "目标压力位 $res",
+                detailRaw = bullJson.toString(),
+            ),
+            NearStageCard(
+                key = "BEAR",
+                title = "空方审视",
+                badge = "R1+R2",
+                tone = "bear",
+                headline = "空头风险边界与质证",
+                subline = "防守支撑位 $sup",
+                detailRaw = bearJson.toString(),
+            ),
+        )
+    }
+
+    private fun injectMockPreviewIfEmpty(
+        rawStage: NearStageState,
+        requestedPredictionId: Int?,
+        basePriceHint: Double?,
+    ): NearStageState {
+        if (!ENABLE_DEBATE_MOCK_PREVIEW || rawStage.versions.size >= 3) return rawStage
+        val p = (basePriceHint?.takeIf { it > 0.5 } ?: 22.50)
+        fun r2(v: Double): Double = kotlin.math.round(v * 100.0) / 100.0
+
+        val w50 = listOf(
+            VersionMeta(
+                id = -9503,
+                weekLabel = "2026-W50",
+                version = 3,
+                lightsRating = "开灯看多",
+                expectedLowPct = -1.6,
+                expectedHighPct = 6.4,
+                supportPrice = r2(p * 0.98),
+                resistancePrice = r2(p * 1.065),
+                confidence = 81,
+                reviewed = true,
+                createdAt = "2026-12-17 15:20",
+            ),
+            VersionMeta(
+                id = -9502,
+                weekLabel = "2026-W50",
+                version = 2,
+                lightsRating = "留灯观望",
+                expectedLowPct = -2.8,
+                expectedHighPct = 3.5,
+                supportPrice = r2(p * 0.97),
+                resistancePrice = r2(p * 1.038),
+                confidence = 68,
+                reviewed = false,
+                createdAt = "2026-12-15 12:30",
+            ),
+            VersionMeta(
+                id = -9501,
+                weekLabel = "2026-W50",
+                version = 1,
+                lightsRating = "关灯预警",
+                expectedLowPct = -5.4,
+                expectedHighPct = 1.2,
+                supportPrice = r2(p * 0.945),
+                resistancePrice = r2(p * 1.015),
+                confidence = 75,
+                reviewed = false,
+                createdAt = "2026-12-13 20:15",
+            ),
+        )
+        val w49 = listOf(
+            VersionMeta(
+                id = -9492,
+                weekLabel = "2026-W49",
+                version = 2,
+                lightsRating = "开灯冲锋",
+                expectedLowPct = -1.2,
+                expectedHighPct = 7.8,
+                supportPrice = r2(p * 0.965),
+                resistancePrice = r2(p * 1.08),
+                confidence = 84,
+                reviewed = true,
+                createdAt = "2026-12-09 15:40",
+            ),
+            VersionMeta(
+                id = -9491,
+                weekLabel = "2026-W49",
+                version = 1,
+                lightsRating = "留灯分歧",
+                expectedLowPct = -3.1,
+                expectedHighPct = 3.2,
+                supportPrice = r2(p * 0.95),
+                resistancePrice = r2(p * 1.03),
+                confidence = 65,
+                reviewed = false,
+                createdAt = "2026-12-06 21:00",
+            ),
+        )
+        val w48 = listOf(
+            VersionMeta(
+                id = -9481,
+                weekLabel = "2026-W48",
+                version = 1,
+                lightsRating = "留灯观望",
+                expectedLowPct = -2.4,
+                expectedHighPct = 3.9,
+                supportPrice = r2(p * 0.955),
+                resistancePrice = r2(p * 1.04),
+                confidence = 70,
+                reviewed = true,
+                createdAt = "2026-11-29 19:10",
+            ),
+        )
+        val w47 = listOf(
+            VersionMeta(
+                id = -9471,
+                weekLabel = "2026-W47",
+                version = 1,
+                lightsRating = "关灯吃面",
+                expectedLowPct = -6.8,
+                expectedHighPct = 0.8,
+                supportPrice = r2(p * 0.92),
+                resistancePrice = r2(p * 1.01),
+                confidence = 79,
+                reviewed = true,
+                createdAt = "2026-11-22 20:45",
+            ),
+        )
+        val w46 = listOf(
+            VersionMeta(
+                id = -9461,
+                weekLabel = "2026-W46",
+                version = 1,
+                lightsRating = "开灯看多",
+                expectedLowPct = -1.5,
+                expectedHighPct = 5.6,
+                supportPrice = r2(p * 0.94),
+                resistancePrice = r2(p * 1.055),
+                confidence = 77,
+                reviewed = true,
+                createdAt = "2026-11-15 18:30",
+            ),
+        )
+        val mockGroups = listOf(
+            WeekPredictionGroup("2026-W50", w50),
+            WeekPredictionGroup("2026-W49", w49),
+            WeekPredictionGroup("2026-W48", w48),
+            WeekPredictionGroup("2026-W47", w47),
+            WeekPredictionGroup("2026-W46", w46),
+        )
+        val realWeeks = rawStage.versions.map { it.weekLabel }.toSet()
+        val existingGroups = if (rawStage.weekGroups.isNotEmpty()) {
+            rawStage.weekGroups
+        } else {
+            rawStage.versions.groupBy { it.weekLabel.ifBlank { "本周推演" } }
+                .map { (wk, list) -> WeekPredictionGroup(wk, list) }
+        }
+        val groups = existingGroups + mockGroups.filterNot { it.weekLabel in realWeeks }
+        val allVers = groups.flatMap { it.versions }
+        val chosen = allVers.firstOrNull { it.id == requestedPredictionId }
+            ?: rawStage.versions.firstOrNull { it.id == rawStage.selectedPredictionId }
+            ?: allVers.first()
+        val cardsForChosen = if (chosen.id > 0 && rawStage.cards.isNotEmpty() && chosen.id == rawStage.selectedPredictionId) {
+            rawStage.cards
+        } else {
+            buildMockPreviewCardsForVersion(rawStage.symbol, rawStage.stockName, chosen)
+        }
+        return rawStage.copy(
+            hasPrediction = true,
+            selectedPredictionId = chosen.id,
+            weekLabel = chosen.weekLabel,
+            version = chosen.version,
+            lightsRating = chosen.lightsRating,
+            versions = allVers,
+            weekGroups = groups,
+            cards = cardsForChosen,
+        )
+    }
+
     fun selectPredictionVersion(predictionId: Int) {
+        if (ENABLE_DEBATE_MOCK_PREVIEW && predictionId < 0) {
+            _state.update { cur ->
+                val ns = cur.nearStage ?: return@update cur
+                val target = ns.versions.firstOrNull { it.id == predictionId } ?: return@update cur
+                cur.copy(
+                    nearStage = ns.copy(
+                        selectedPredictionId = target.id,
+                        weekLabel = target.weekLabel,
+                        version = target.version,
+                        lightsRating = target.lightsRating,
+                        cards = buildMockPreviewCardsForVersion(ns.symbol, ns.stockName, target),
+                    )
+                )
+            }
+            return
+        }
         refreshNearStageCards(predictionId = predictionId)
     }
 
@@ -1264,16 +1572,23 @@ object WorkbenchStore {
         predictionId: Int? = null,
         onLoaded: ((NearStageState) -> Unit)? = null,
     ) {
+        if (ENABLE_DEBATE_MOCK_PREVIEW && predictionId != null && predictionId < 0) {
+            selectPredictionVersion(predictionId)
+            _state.value.nearStage?.let { onLoaded?.invoke(it) }
+            return
+        }
         val sym = _state.value.focusSymbol
         if (sym.isBlank()) return
         scope.launch {
             _state.update { it.copy(loadingStage = true) }
             val payload = JSONObject().apply {
                 put("symbol", sym)
-                if (predictionId != null) put("prediction_id", predictionId)
+                if (predictionId != null && predictionId > 0) put("prediction_id", predictionId)
             }
             PythonBridge.call(appContext, "get_near_stage_cards", payload).onSuccess { data ->
-                val stage = withContext(Dispatchers.Default) { NearStageState.fromJson(data) }
+                val parsedStage = withContext(Dispatchers.Default) { NearStageState.fromJson(data) }
+                val refPrice = _state.value.watchlist.firstOrNull { it.symbol == sym }?.quote?.price
+                val stage = injectMockPreviewIfEmpty(parsedStage, predictionId, refPrice)
                 _state.update {
                     val prevStartMs = it.activeDebateRun?.startedAtEpochMs?.takeIf { ms -> ms > 0L } ?: System.currentTimeMillis()
                     val hydratedRun = stage.activeRun?.copy(startedAtEpochMs = prevStartMs)
@@ -1630,7 +1945,10 @@ object WorkbenchStore {
         posX: Float? = null,
         posY: Float? = null,
         posZ: Float? = null,
+        rotPitch: Float? = null,
         rotYaw: Float? = null,
+        rotRoll: Float? = null,
+        scale: Float? = null,
         anchorUuid: String = "",
         onCreated: ((SpatialWidgetInstance) -> Unit)? = null,
     ) {
@@ -1643,7 +1961,10 @@ object WorkbenchStore {
                 if (posX != null) put("pos_x", posX.toDouble())
                 if (posY != null) put("pos_y", posY.toDouble())
                 if (posZ != null) put("pos_z", posZ.toDouble())
+                if (rotPitch != null) put("rot_pitch", rotPitch.toDouble())
                 if (rotYaw != null) put("rot_yaw", rotYaw.toDouble())
+                if (rotRoll != null) put("rot_roll", rotRoll.toDouble())
+                if (scale != null) put("scale", scale.toDouble())
             }
             PythonBridge.call(appContext, "create_spatial_widget", payload).onSuccess { data ->
                 val created = data.optJSONObject("widget")?.let { SpatialWidgetInstance.fromJson(it) }
@@ -1665,12 +1986,26 @@ object WorkbenchStore {
         posY: Float,
         posZ: Float,
         rotYaw: Float = 0f,
+        rotPitch: Float? = null,
+        rotRoll: Float? = null,
     ) {
         // Optimistic in-memory update for smooth spatial dragging, followed by SQLite persistence
         _state.update { cur ->
             cur.copy(
                 spatialWidgets = cur.spatialWidgets.map { w ->
-                    if (w.id == widgetId) w.copy(anchorUuid = anchorUuid, posX = posX, posY = posY, posZ = posZ, rotYaw = rotYaw) else w
+                    if (w.id == widgetId) {
+                        w.copy(
+                            anchorUuid = anchorUuid,
+                            posX = posX,
+                            posY = posY,
+                            posZ = posZ,
+                            rotPitch = rotPitch ?: w.rotPitch,
+                            rotYaw = rotYaw,
+                            rotRoll = rotRoll ?: w.rotRoll,
+                        )
+                    } else {
+                        w
+                    }
                 }
             )
         }
@@ -1682,6 +2017,8 @@ object WorkbenchStore {
                 put("pos_y", posY.toDouble())
                 put("pos_z", posZ.toDouble())
                 put("rot_yaw", rotYaw.toDouble())
+                if (rotPitch != null) put("rot_pitch", rotPitch.toDouble())
+                if (rotRoll != null) put("rot_roll", rotRoll.toDouble())
             }
             PythonBridge.call(appContext, "update_spatial_widget_pose", payload)
         }
