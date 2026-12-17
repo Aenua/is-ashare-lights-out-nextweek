@@ -95,7 +95,165 @@ class MockGemini(GeminiClient):
         if "个人仓位风控顾问" not in combined and "复盘教练" not in combined and "深度修正裁决" not in combined:
             self.blind_prompts.append((system_prompt, user_prompt))
 
-        if "多方研究员" in combined and "第1轮" in combined:
+        if "首席全景立论架构师" in combined or "节点2：首席全景立论架构师" in combined:
+            payload = {
+                "primary_direction": "UP",
+                "prior_confidence": 74,
+                "core_hypothesis": "估值低位叠加资金连续回流，下周有望企稳震荡上行",
+                "thesis_narrative": "一手行情显示贵州茅台现价企稳于 1513 元附近 [Q1]，技术面 KDJ 指标保持多头向上发散 [T3]，虽然单日主力资金偶有波动 [C6]，但底部高股息配置盘承接扎实，下周具备向上试探 1565 元阻力区的动能。",
+                "raw_data_sanity_check": "已核对前复权价格口径与近5日主力/小单分项流向，无除权断层失真。",
+                "pillars": [
+                    {
+                        "id": "P1",
+                        "title": "估值底部与现价企稳支撑",
+                        "weight": 35,
+                        "causal_chain": "现价 1513 元处于年内估值低位区间 [Q1]，下行安全边际充足。",
+                        "falsifiable_premise": "若放量跌破 1480 元整数关口则底部企稳前提失效。",
+                        "evidence_refs": ["Q1"],
+                    },
+                    {
+                        "id": "P2",
+                        "title": "短周期动量指标多头修复",
+                        "weight": 25,
+                        "causal_chain": "KDJ(K=73.25,D=62.63) 维持金叉上行结构 [T3]，短线技术修复动能尚在。",
+                        "falsifiable_premise": "若 J 值高位钝化死叉且量能萎缩则上攻斜率受限。",
+                        "evidence_refs": ["T3"],
+                    },
+                    {
+                        "id": "P3",
+                        "title": "筹码获利盘结构温和良性",
+                        "weight": 20,
+                        "causal_chain": "当前获利盘占比 62%，未达极端拥挤阈值，抛压相对可控 [Q1]。",
+                        "falsifiable_premise": "若 1550 元上方历史套牢盘集中涌出将压制反弹高度。",
+                        "evidence_refs": ["Q1", "C6"],
+                    },
+                    {
+                        "id": "P4",
+                        "title": "渠道批价与终端动销平稳",
+                        "weight": 20,
+                        "causal_chain": "旺季前夕渠道库存保持良性周转，批价预期趋稳 [Q1]。",
+                        "falsifiable_premise": "若终端批价再度快速滑落则估值修复逻辑证伪。",
+                        "evidence_refs": ["Q1"],
+                    },
+                ],
+            }
+            sources = [{"title": "渠道调研", "url": "https://example.com/thesis"}] if kwargs.get("use_google_search") else []
+        elif "极限压力测试官" in combined or "节点3：极限压力测试官" in combined:
+            use_gs = bool(kwargs.get("use_google_search"))
+            payload = {
+                "stress_headline": "底部承接逻辑扎实，但主力净流出与上方套牢盘制约单边大涨斜率",
+                "stress_narrative": "经满血反事实极限压测，现价估值托底与短线指标修复两根主支柱经受住检验 [Q1, T3]；但单日主力净流出 3796 万且小单接盘偏多 [C6]，意味着 1550~1565 元上方套牢区仍需放量换手消化，不宜盲目追高。",
+                "pillar_audits": [
+                    {
+                        "pillar_id": "P1",
+                        "target_claim": "估值底部与现价企稳支撑",
+                        "audit_dimension": "数据与财务口径压测",
+                        "verdict": "SURVIVED",
+                        "stress_finding": "一手行情 1513 元与高股息安全垫核验无误 [Q1]。",
+                        "counter_evidence_refs": ["Q1"],
+                    },
+                    {
+                        "pillar_id": "P2",
+                        "target_claim": "短周期动量指标多头修复",
+                        "audit_dimension": "周期与时间窗口压测",
+                        "verdict": "SURVIVED",
+                        "stress_finding": "KDJ 多头排列属实，但 J=94.51 已近超买区，需防盘中震荡 [T3]。",
+                        "counter_evidence_refs": ["T3"],
+                    },
+                    {
+                        "pillar_id": "P3",
+                        "target_claim": "筹码获利盘结构温和良性",
+                        "audit_dimension": "资金与筹码微观压测",
+                        "verdict": "WEAKENED",
+                        "stress_finding": "12-04 主力净流出 3796 万而小单净流入 4605 万 [C6]，散户接盘特征削弱上攻弹性。",
+                        "counter_evidence_refs": ["C6"],
+                    },
+                    {
+                        "pillar_id": "P4",
+                        "target_claim": "渠道批价与终端动销平稳",
+                        "audit_dimension": "板块与催化成色压测",
+                        "verdict": "WEAKENED",
+                        "stress_finding": "消费复苏斜率仍偏温和，短期缺乏超预期催化强行突破前高 [C6]。",
+                        "counter_evidence_refs": ["C6"],
+                    },
+                ],
+                "unpriced_tail_risks": [
+                    {
+                        "title": "北向与机构年底调仓流动性扰动",
+                        "impact_prose": "若板块主力持续净流出且缩量冲高，易在 1560 元附近触发短线获利回吐。",
+                        "evidence_refs": ["C6"],
+                    }
+                ],
+                "web_verifications": (
+                    [
+                        {
+                            "title": "白酒渠道批价跟踪周报：飞天散瓶批价企稳",
+                            "site": "行业跟踪",
+                            "domain": "example.com",
+                            "date": "2026-12-05",
+                            "key_fact": "终端散瓶批价保持平稳，库存压力可控。",
+                        }
+                    ]
+                    if use_gs
+                    else []
+                ),
+            }
+            sources = [{"title": "example.com", "url": "https://example.com/stress-verify"}] if use_gs else []
+        elif "贝叶斯三态情景与赔率终裁官" in combined or "节点4：贝叶斯三态情景与赔率终裁官" in combined:
+            payload = {
+                "verdict_summary": "资金托底叠加技术修复，下周震荡偏强，小幅吃肉胜率与赔率占优。",
+                "arbiter_narrative": "综合全景立论与满血压测，75% 加权支柱存活率支撑底部企稳判断 [Q1, T3]，但主力资金分歧限制单边暴涨空间 [C6]；结合历史统计基准率温和上调上行分支权重，宜依托 1480 元支撑低吸博弈。",
+                "bayesian_shift_reason": "P1/P2 承重支柱通过压测，较历史基准率小幅调增上行与基准震荡偏强权重。",
+                "scenarios": [
+                    {
+                        "regime": "BULL_BREAKOUT",
+                        "probability_pct": 38,
+                        "low_pct": 3.44,
+                        "high_pct": 5.6,
+                        "trigger_condition": "半日放量且收盘站稳 1565 元压力位",
+                        "scenario_prose": "板块资金回流共振突破 1565 元阻力，打开上方估值修复空间。",
+                    },
+                    {
+                        "regime": "BASE_REGIME",
+                        "probability_pct": 44,
+                        "low_pct": -2.18,
+                        "high_pct": 3.44,
+                        "trigger_condition": "存量博弈维持在 1480~1565 元走廊内换手",
+                        "scenario_prose": "下方 1480 元承接有力、上方 1565 元遇阻消化套牢盘，重心温和上移。",
+                    },
+                    {
+                        "regime": "BEAR_BREAKDOWN",
+                        "probability_pct": 18,
+                        "low_pct": -4.6,
+                        "high_pct": -2.18,
+                        "trigger_condition": "放量跌破 1480 元支撑且尾盘无法收回",
+                        "scenario_prose": "主力流出加剧击穿 1480 元防线，触发短线技术止损盘回踩寻底。",
+                    },
+                ],
+                "lights_rating": "小吃一口",
+                "expected_direction": "UP",
+                "expected_low_pct": -2.18,
+                "expected_high_pct": 3.44,
+                "confidence": 74,
+                "support_price": 1480.0,
+                "resistance_price": 1565.0,
+                "invalidation_triggers": ["放量跌破1480元且收盘未收回", "突发负面政策或大额减持"],
+                "verdict_points": [
+                    {
+                        "title": "估值底部与动量修复构成主支撑",
+                        "reasoning": "1513 元现价安全边际扎实且 KDJ 维持多头金叉，封锁深跌空间。",
+                        "evidence_refs": ["Q1", "T3"],
+                    },
+                    {
+                        "title": "主力分歧决定宜低吸忌追涨",
+                        "reasoning": "主力单日净流出提示 1565 元上方抛压犹存，需放量信号确认突破。",
+                        "evidence_refs": ["C6"],
+                    },
+                ],
+                "key_watch_dates": ["周三社融数据与板块量能验证"],
+            }
+            sources = []
+        elif "多方研究员" in combined and "第1轮" in combined:
             payload = {
                 "stance_strength": 7,
                 "core_thesis": "估值低位叠加资金回流，下周有望企稳上行",
@@ -192,11 +350,18 @@ class MockGemini(GeminiClient):
             }
             sources = [{"title": "公告核实", "url": "https://example.com/rev"}]
         else:
-            # Weekly review
+            # Weekly review (supports both V3 role scores/stress_audit and legacy aliases)
             payload = {
-                "bull_score": 45,
+                "thesis_score": 68,
+                "stress_score": 88,
+                "arbiter_score": 82,
+                "bull_score": 68,
                 "bear_score": 88,
                 "judge_score": 82,
+                "stress_audit": [
+                    {"pillar_id": "P1", "stress_verdict": "SURVIVED", "outcome": "TRUE_SURVIVAL", "note": "底部支撑盘中验证有效"},
+                    {"pillar_id": "P3", "stress_verdict": "WEAKENED", "outcome": "TRUE_KILL", "note": "上方套牢抛压确如压测预警"},
+                ],
                 "review_markdown": "### 一、实盘对照\n周中及时修正避免了大幅回撤。",
                 "lessons": [
                     {"lesson": "放量跌破预设支撑并伴随减持公告时应果断降级", "category": "风险控制", "scope": "STOCK"},
@@ -275,17 +440,20 @@ def test_full_debate_tracking_revision_and_review_loop(tmp_path: Path) -> None:
     assert v1["position_advice"]["position_snapshot"]["shares"] == 200.0
     assert "done" in steps_seen
 
-    # CRITICAL INVARIANT:
-    # 1) Blocking `fact_sheet` LLM digest remains ablated (0 cleaning LLM calls; primary texts go losslessly into shared prefix)!
-    # 2) Full 2-round cross-rebuttal + neutral Judge R1 + neutral Dispute Fact-Checker always execute -> 7 blind calls, all sharing identical prefix!
+    # CRITICAL INVARIANT (StressTest-Bayesian-V3):
+    # 1) Blocking `fact_sheet` LLM digest remains ablated (0 cleaning LLM calls when no unstructured noise)!
+    # 2) Low-harness-debt 3 blind calls (`thesis_architect`, `stress_tester`, `regime_arbiter`) share ONE byte-identical systemInstruction!
     # 3) User's personal cost (1388.88) NEVER leaked into blind prompts!
+    assert v1["architecture_ver"] == "stresstest_v3"
     assert len(mock_ds.prompts) == 0
-    assert len(mock_gm.blind_prompts) == 7  # bull_r1, bear_r1, judge_r1, dispute_fact_check, bull_r2, bear_r2, judge_r2
-    assert v1["model_config"]["debate_rounds"] == 2
+    assert len(mock_gm.blind_prompts) == 3  # thesis_architect, stress_tester, regime_arbiter
+    assert v1["model_config"]["architecture_ver"] == "stresstest_v3"
     shared_sys = mock_gm.blind_prompts[0][0]
-    assert all(sys_t == shared_sys for sys_t, _ in mock_gm.blind_prompts), "All 7 blind stages must share byte-identical systemInstruction"
+    assert all(sys_t == shared_sys for sys_t, _ in mock_gm.blind_prompts), "All 3 blind stages must share byte-identical systemInstruction"
     for sys_text, usr_text in mock_gm.blind_prompts:
         assert "1388.88" not in sys_text and "1388.88" not in usr_text, "Position cost leaked into blind stage"
+    assert v1["arbiter"]["payoff_ledger"]["expected_return_pct"] > 0
+    assert len(v1["arbiter"]["scenarios"]) == 3
 
     # 2. Mid-week Tier 1 lightweight check (DeepSeek)
     chk = asyncio.run(
@@ -396,21 +564,18 @@ def test_deep_web_research_6_plus_2_and_dedupe(tmp_path: Path) -> None:
         )
     )
 
-    # 4 Round-1 incremental dimensions + 2 Round-2 dispute follow-ups = 6 searches total
-    assert len(mock_bocha.queries) == 6
-    assert pred["token_usage"]["search"]["calls"] == 6
-    # Judge R1's concise followup_queries were used for Round-2 searches
-    assert mock_bocha.queries[4] == "贵州茅台 批价 动销"
-    assert mock_bocha.queries[5] == "贵州茅台 渠道 库存"
-    # When Bocha is enabled, Gemini does NOT run redundant unfiltered Google Search
-    assert all(flag is False for flag in mock_gm.google_search_flags)
+    # V3: 4 orthogonal Round-1 search dimensions via Bocha + on-demand live web verification during Step 2 Stress Test
+    assert len(mock_bocha.queries) == 4
+    assert pred["token_usage"]["search"]["calls"] >= 4
+    # Fast LLM index-only curation curates R1 raw keyword-search items without rewriting a single word
+    assert len(mock_ds.prompts) == 1
+    # Step 1 (thesis) and Step 3 (arbiter) do NOT run redundant Google Search when Bocha provided R1 dossier;
+    # Step 2 (stress_tester) runs targeted live verification on demand
+    assert mock_gm.google_search_flags[:3] == [False, True, False]
 
-    # Fast LLM index-only curation curates R1 & R2 raw keyword-search items without rewriting a single word
-    assert len(mock_ds.prompts) == 2
-
-    # All 7 blind stages share ONE 100% byte-identical systemInstruction from token 0 (true Gemini Implicit Prefix Caching!)
-    assert pred["model_config"]["debate_rounds"] == 2
-    assert len(mock_gm.blind_prompts) == 7  # bull_r1, bear_r1, judge_r1, dispute_fact_check, bull_r2, bear_r2, judge_r2
+    # All 3 blind stages share ONE 100% byte-identical systemInstruction from token 0 (true Gemini Implicit Prefix Caching!)
+    assert pred["architecture_ver"] == "stresstest_v3"
+    assert len(mock_gm.blind_prompts) == 3  # thesis_architect, stress_tester, regime_arbiter
     sys_prompts = [s for s, _ in mock_gm.blind_prompts]
     assert len(set(sys_prompts)) == 1
     shared_sys = sys_prompts[0]
@@ -421,21 +586,18 @@ def test_deep_web_research_6_plus_2_and_dedupe(tmp_path: Path) -> None:
     assert "独特线索_4_" in shared_sys
     # Unrelated-stock noise ("大位科技") was strictly filtered out!
     assert "大位科技" not in shared_sys
-    assert all("大位科技" not in (s.get("title") or "") for s in (pred["judge_r1"].get("followup_web_sources") or []))
+    assert all("大位科技" not in (s.get("title") or "") for s in (pred["stress_test"].get("v_web_items") or []))
     # Duplicate URL only appears once across all web extracts
     assert shared_sys.count("https://dup.example.com/same") <= 1
 
-    # Deterministic Python Environmental Citation Verifier + Neutral Dispute Fact-Checker work together
-    env_cit = pred["judge_r1"].get("env_citation_audit") or {}
-    assert "Q1" in (env_cit.get("bull_verified_ids") or [])
-    assert "C6" in (env_cit.get("bear_verified_ids") or [])
-    assert (pred["judge_r1"].get("dispute_fact_check") or {}).get("dispute_verifications")
-
-    # Round-2 follow-up evidence + Python citation audit + Neutral Fact-Checker injected into Round-2 prompts & Judge R2
-    assert len(pred["judge_r1"].get("followup_web_sources") or []) == 2
-    assert sum(1 for _, u in mock_gm.blind_prompts if "第2轮针对裁判争议焦点的追加查证资料" in u) == 2
-    assert sum(1 for _, u in mock_gm.blind_prompts if "Python 环境层确定性证据对账单" in u) == 5
-    assert any("第2轮针对争议焦点的追加核查证据" in u for _, u in mock_gm.blind_prompts)
+    # Deterministic Python Citation Verifier + Stress Survival + V1..Vk pairing work together
+    th_cit = pred["thesis"].get("citation_audit") or {}
+    st_cit = pred["stress_test"].get("citation_audit") or {}
+    assert "Q1" in (th_cit.get("verified_ids") or [])
+    assert "C6" in (st_cit.get("verified_ids") or [])
+    assert pred["stress_test"]["survival"]["weighted_survival_pct"] == 80.0
+    assert len(pred["stress_test"].get("v_web_items") or []) == 1
+    assert pred["stress_test"]["v_web_items"][0]["url"] == "https://example.com/stress-verify"
 
 
 def test_extract_json_object_handles_ds_safety_and_think_tags() -> None:
@@ -549,16 +711,14 @@ def test_export_full_prediction_markdown_includes_packet_to_logs(tmp_path: Path)
     assert "text/markdown" in resp.headers["content-type"]
     assert resp.headers.get("x-export-filename")
     md = resp.text
-    assert "# 贵州茅台 (600519) 周度行情推演全过程报告" in md
-    assert "## 一、终审裁决与持仓应对预案" in md
+    assert "# 贵州茅台 (600519) 周度压测与贝叶斯三态赔率研报" in md
+    assert "## 一、头版终裁、三态概率剧本与持仓预案" in md
     assert "现价 ¥1513.00" in md
-    assert "## 二、原始资料包与非结构化风控提要" in md
-    assert "环境层确定性风控与波幅校准摘要" in md
+    assert "三态连续概率与盘口触发剧本树" in md
+    assert "## 二、节点 2：全景因果立论与四根承重支柱" in md
+    assert "## 三、节点 3：无上限满血极限压力测试" in md
+    assert "## 四、节点 1：45 源无损卷宗、贝叶斯基准率锚与首轮情报" in md
     assert "源编号一手证据" in md
-    assert "## 三、第 1 轮：多空独立调研" in md
-    assert "## 四、裁判一审质证与第 2 轮定向查证" in md
-    assert "自适应单轮直裁" in md
-    # Contiguous section numbering when Round 2 is adaptively skipped: 四 -> 五 (no gap!)
     assert "## 五、完整运行日志与 Token 消耗明细" in md
     assert "## 六、" not in md
     assert "DeepSeek 清洗完成" in md
@@ -655,16 +815,16 @@ def test_p1_zero_hit_web_gate_blocks_fake_highlights(tmp_path: Path) -> None:
             preloaded_packet=_mock_packet(),
         )
     )
-    # 4 strict + 2 relaxed fallback + 2 Round-2 queries = 8 calls when all return 0
-    assert len(empty_bocha.queries) == 8
-    # Zero external sources -> fake search_highlights forcibly cleared!
+    # V3: 4 strict + 2 relaxed fallback = 6 R1 queries when all return 0
+    assert len(empty_bocha.queries) == 6
+    # Zero external sources -> no hallucinated web sources or ungrounded [V1] items!
+    assert pred["thesis"]["web_sources"] == []
+    assert pred["stress_test"]["v_web_items"] == []
     assert pred["bull_r1"]["web_sources"] == []
-    assert pred["bull_r1"]["search_highlights"] == []
-    assert pred["bear_r1"]["search_highlights"] == []
 
     md = client.get(f"/api/predictions/{pred['id']}/export.md").text
-    assert "#### 联网检索亮点" not in md
-    assert "本轮外部增量检索无新增有效资料" in md
+    assert "压力测试官实时联网反证核验" not in md
+    assert "首轮联网增量情报底稿" not in md
 
 
 def test_p1_ex_rights_annotation_qa_splitting_and_telegraph_filter() -> None:
@@ -1582,7 +1742,7 @@ def test_zombie_run_sweep_r1_web_archive_sideways_hit_and_delete_cascade(tmp_pat
     )
     assert len(v1["data_packet"].get("r1_web_items") or []) > 0
     _, md_text = render_prediction_markdown(v1)
-    assert "第 1 轮联网增量情报底稿" in md_text
+    assert "首轮联网增量情报底稿" in md_text
     assert "`[G1]`" in md_text
 
     # 4) Cascade delete cleans up midweek_checks, weekly_reviews, stock_memories & re-parents v2/v3
@@ -2191,33 +2351,35 @@ def test_prompts_workbench_api_runtime_override_and_per_version_review_eval(tmp_
     app = create_app(db_path=db_file, enable_live_quotes=False)
     client = TestClient(app)
 
-    # 1) GET /api/prompts returns all 10 active AI roles with default instructions & schema previews
+    # 1) GET /api/prompts returns all 8 active StressTest-Bayesian-V3 AI roles with default instructions & schema previews
     r0 = client.get("/api/prompts")
     assert r0.status_code == 200
     data0 = r0.json()
     assert data0["customized_count"] == 0
-    assert len(data0["items"]) == 10
+    assert len(data0["items"]) == 8
     keys = [it["key"] for it in data0["items"]]
-    assert "bull_r1" in keys and "weekly_review" in keys and "midweek_check" in keys
+    assert "thesis_architect" in keys and "stress_tester" in keys and "regime_arbiter" in keys
+    assert "weekly_review" in keys and "midweek_check" in keys
 
-    # 2) PUT /api/prompts persists custom instructions without losing normal settings
+    # 2) PUT /api/prompts persists custom instructions without losing normal settings (and silently ignores retired keys)
     r1 = client.put(
         "/api/prompts",
         json={
             "overrides": {
-                "bull_r1": "【开源自定义多方指令】聚焦自由现金流折现与批价边际拐点，给出3条硬核论据。",
-                "weekly_review": "【开源自定义复盘教练】严查盘中止损纪律与超额Alpha来源。",
+                "thesis_architect": "【开源自定义立论指令】聚焦自由现金流折现与批价边际拐点，构建4根可证伪支柱。",
+                "weekly_review": "【开源自定义复盘教练】严查三态Brier校准分、盘中止损纪律与超额Alpha来源。",
+                "retired_legacy_key": "旧键应被静默忽略",
             }
         },
     )
     assert r1.status_code == 200
     data1 = r1.json()
     assert data1["customized_count"] == 2
-    bull_item = next(x for x in data1["items"] if x["key"] == "bull_r1")
-    assert bull_item["is_customized"] is True
-    assert "开源自定义多方指令" in bull_item["current_instructions"]
+    th_item = next(x for x in data1["items"] if x["key"] == "thesis_architect")
+    assert th_item["is_customized"] is True
+    assert "开源自定义立论指令" in th_item["current_instructions"]
 
-    # 3) Custom prompts actively take effect in live debate & weekend review runs!
+    # 3) Custom prompts actively take effect in live V3 debate & weekend review runs!
     class SimpleBocha(BochaSearchClient):
         def __init__(self) -> None:
             super().__init__("mock-key")
@@ -2238,7 +2400,7 @@ def test_prompts_workbench_api_runtime_override_and_per_version_review_eval(tmp_
             preloaded_packet=_mock_packet(),
         )
     )
-    assert any("开源自定义多方指令" in usr for _, usr in mock_gm.all_prompts)
+    assert any("开源自定义立论指令" in usr for _, usr in mock_gm.all_prompts)
 
     v2 = asyncio.run(
         run_weekly_debate(
@@ -2266,13 +2428,14 @@ def test_prompts_workbench_api_runtime_override_and_per_version_review_eval(tmp_
         )
     )
     assert "开源自定义复盘教练" in mock_gm.all_prompts[-1][0]
-    # Multi-version review analytics saves per_version_eval entries for both v1 and v2
+    # Multi-version review analytics saves per_version_eval entries + V3 Popperian calibration for both v1 and v2
     pve = rv["analytics"]["per_version_eval"]
     assert len(pve) == 2
     assert [x["version"] for x in pve] == [1, 2]
+    assert rv["analytics"]["popperian_calibration"]["brier_score"] >= 0.0
 
     # 4) Reset single role and then reset all back to official defaults
-    r_reset1 = client.post("/api/prompts/reset", json={"key": "bull_r1"})
+    r_reset1 = client.post("/api/prompts/reset", json={"key": "thesis_architect"})
     assert r_reset1.status_code == 200
     assert r_reset1.json()["customized_count"] == 1
 
@@ -3061,6 +3224,229 @@ def test_midweek_t1_post_close_rollover_and_mandatory_search_fallback(tmp_path: 
     assert len(fallback_queries) == 1
     assert chk["token_usage"]["search"]["calls"] == 1
     assert any("TC7周报更新" in m["title"] for m in chk["materials"] if m["kind"] == "联网检索")
+
+
+def test_stresstest_v3_bayesian_tier2_hetero_fallback_midweek_pillar_and_xr_projection(
+    tmp_path: Path,
+) -> None:
+    from src.config import resolve_stress_tester_provider_id
+    from src.data.indicators import compute_weekly_structure
+    from src.debate.prompts import (
+        build_regime_arbiter_prompts,
+        build_stress_tester_prompts,
+        build_thesis_architect_prompts,
+    )
+    from src.debate.verifiers import (
+        compute_bayesian_base_rate,
+        compute_bayesian_payoff_ledger,
+    )
+    from src.tracking.review import evaluate_popperian_calibration
+    from src.xr_bridge import _build_near_stage_cards
+
+    # 1) Empirical Bayesian Base-Rate Anchor (<1ms pure stdlib)
+    synth_bars = []
+    px = 10.0
+    for idx in range(90):
+        step = 0.012 if idx % 3 == 0 else (-0.009 if idx % 3 == 1 else 0.001)
+        nx = round(px * (1.0 + step), 3)
+        synth_bars.append(
+            {
+                "date": f"2026-{(idx // 28) + 8:02d}-{(idx % 28) + 1:02d}",
+                "open": px,
+                "high": round(max(px, nx) * 1.008, 3),
+                "low": round(min(px, nx) * 0.992, 3),
+                "close": nx,
+                "volume": 100000,
+            }
+        )
+        px = nx
+    ws = compute_weekly_structure(synth_bars)
+    assert "bayesian_priors" in ws and "5" in ws["bayesian_priors"]
+    pkt = _mock_packet()
+    pkt["weekly_stats"] = ws
+    pkt["technicals"] = {"status": "ok", "last_close": 10.0, "atr14": 0.22}
+    pkt["quote"] = {"price": 10.0, "change_pct": 0.5, "turnover_pct": 1.2}
+    b_prior = compute_bayesian_base_rate(pkt, {"remaining_trading_days": 5})
+    assert abs((b_prior["prior_bull_pct"] + b_prior["prior_base_pct"] + b_prior["prior_bear_pct"]) - 100.0) <= 0.2
+
+    # 2) Contiguous MECE 3-Regime Payoff Ledger + TIER-02 20% Empirical Bayes Shrinkage
+    extreme_scenarios = [
+        {"regime": "BULL_BREAKOUT", "probability_pct": 85, "low_pct": 2.0, "high_pct": 18.0, "trigger_condition": "突破", "scenario_prose": "上攻"},
+        {"regime": "BASE_REGIME", "probability_pct": 10, "low_pct": -2.0, "high_pct": 2.0, "trigger_condition": "震荡", "scenario_prose": "拉锯"},
+        {"regime": "BEAR_BREAKDOWN", "probability_pct": 5, "low_pct": -15.0, "high_pct": -2.0, "trigger_condition": "破位", "scenario_prose": "回撤"},
+    ]
+    ledger_t1 = compute_bayesian_payoff_ledger(
+        extreme_scenarios, b_prior, 10.0, support_price=9.80, resistance_price=10.20, is_tier2_model=False
+    )
+    ledger_t2 = compute_bayesian_payoff_ledger(
+        extreme_scenarios, b_prior, 10.0, support_price=9.80, resistance_price=10.20, is_tier2_model=True
+    )
+    sc_t1 = {s["regime"]: s for s in ledger_t1["scenarios"]}
+    sc_t2 = {s["regime"]: s for s in ledger_t2["scenarios"]}
+    # Contiguous MECE boundaries & exact price_band alignment
+    assert sc_t1["BEAR_BREAKDOWN"]["high_pct"] == sc_t1["BASE_REGIME"]["low_pct"]
+    assert sc_t1["BASE_REGIME"]["high_pct"] == sc_t1["BULL_BREAKOUT"]["low_pct"]
+    assert sc_t1["BASE_REGIME"]["price_band"] == [9.80, 10.20]
+    # TIER-02 shrinks extreme 85% bull probability toward historical base rate and clamps extreme tail return!
+    assert sc_t2["BULL_BREAKOUT"]["probability_pct"] < sc_t1["BULL_BREAKOUT"]["probability_pct"]
+    assert sc_t2["BULL_BREAKOUT"]["high_pct"] < 18.0
+    assert ledger_t2["tier2_shrinkage_applied"] is True
+
+    # 3) Multi-Model Tiering Rule ("下位绝不自动审上位")
+    assert (
+        resolve_stress_tester_provider_id(
+            {"reasoning_provider": "gemini", "gemini_api_key": "g-key", "deepseek_api_key": "d-key", "stress_tester_provider": "auto"}
+        )
+        == "gemini"
+    )
+    assert (
+        resolve_stress_tester_provider_id(
+            {"reasoning_provider": "gemini", "gemini_api_key": "g-key", "claude_api_key": "c-key", "stress_tester_provider": "auto"}
+        )
+        == "claude"
+    )
+    assert (
+        resolve_stress_tester_provider_id(
+            {"reasoning_provider": "gemini", "gemini_api_key": "g-key", "deepseek_api_key": "d-key", "stress_tester_provider": "deepseek"}
+        )
+        == "deepseek"
+    )
+
+    # 4) V3 Epistemic Checklist Isolation: checklist enters ONLY Step 3 Arbiter, NEVER Step 1 Thesis or Step 2 Stress!
+    pkt_chk = dict(pkt)
+    pkt_chk["review_checklist"] = [
+        {"id": 1, "symbol": "600519", "category": "风控", "regime_tag": "通用", "validated_count": 2, "lesson": "核查项：严防期末交割贴水"}
+    ]
+    t_sys, t_usr = build_thesis_architect_prompts(pkt_chk, {}, "2026-W50")
+    s_sys, s_usr = build_stress_tester_prompts(pkt_chk, {}, {"primary_direction": "UP", "pillars": []}, "2026-W50")
+    a_sys, a_usr = build_regime_arbiter_prompts(pkt_chk, {}, {}, {}, {}, b_prior, "2026-W50")
+    assert "严防期末交割贴水" not in t_sys and "严防期末交割贴水" not in t_usr
+    assert "严防期末交割贴水" not in s_sys and "严防期末交割贴水" not in s_usr
+    assert "严防期末交割贴水" not in a_sys and "严防期末交割贴水" in a_usr
+
+    # 5) Heterogeneous Stress Fail-Safe Fallback + TIER-02 Ungrounded FALSIFIED -> WEAKENED Gate
+    db = Database(db_path=tmp_path / "v3_arch.db")
+    with db.connect() as conn:
+        conn.execute(
+            "INSERT INTO watchlist (symbol, name, market, created_at, updated_at) VALUES ('600519', '贵州茅台', 'sh', '2026-12-06', '2026-12-06')"
+        )
+
+    class BrokenHeteroStressClient(GeminiClient):
+        provider_id = "claude"
+
+        def __init__(self) -> None:
+            super().__init__(api_key="broken", model="claude-opus-4-7")
+
+        async def generate(self, system_prompt: str, user_prompt: str, **kwargs: Any) -> LLMResponse:
+            raise RuntimeError("heterogeneous upstream 503 timeout")
+
+    v_fb = asyncio.run(
+        run_weekly_debate(
+            db=db,
+            symbol="600519",
+            week_label="2026-W50",
+            gemini_client=MockGemini(),
+            stress_client=BrokenHeteroStressClient(),
+            deepseek_client=MockDeepSeek(),
+            bocha_client=BochaSearchClient(""),
+            preloaded_packet=_mock_packet(),
+        )
+    )
+    assert v_fb["status"] == "COMPLETED"
+    assert "自动无缝回退" in (v_fb["stress_test"].get("fallback_note") or "")
+
+    class UngroundedTier2StressClient(GeminiClient):
+        provider_id = "deepseek"
+
+        def __init__(self) -> None:
+            super().__init__(api_key="t2", model="deepseek-reasoner", enable_search=False)
+
+        async def generate(self, system_prompt: str, user_prompt: str, **kwargs: Any) -> LLMResponse:
+            payload = {
+                "stress_headline": "二流模型无引证全盘否定测试",
+                "stress_narrative": "尝试不给任何真实卷宗编号直接判压测未过。",
+                "pillar_audits": [
+                    {
+                        "pillar_id": "P1",
+                        "target_claim": "估值底部",
+                        "audit_dimension": "数据压测",
+                        "verdict": "FALSIFIED",
+                        "stress_finding": "主观臆断直接枪毙但无任何真实编号。",
+                        "counter_evidence_refs": ["FAKE999"],
+                    }
+                ],
+                "unpriced_tail_risks": [],
+                "web_verifications": [],
+            }
+            return LLMResponse(text=json.dumps(payload, ensure_ascii=False), provider="deepseek", model="deepseek-reasoner", total_tokens=500)
+
+    v_t2 = asyncio.run(
+        run_weekly_debate(
+            db=db,
+            symbol="600519",
+            week_label="2026-W51",
+            gemini_client=MockGemini(),
+            stress_client=UngroundedTier2StressClient(),
+            deepseek_client=MockDeepSeek(),
+            bocha_client=BochaSearchClient(""),
+            preloaded_packet=_mock_packet(),
+        )
+    )
+    p1_audit = v_t2["stress_test"]["pillar_audits"][0]
+    assert p1_audit["verdict"] == "WEAKENED"
+    assert "环境层保护" in p1_audit["stress_finding"]
+
+    # 6) Mid-Week Check: Broken Load-Bearing Pillar automatically forces recommend_revision=True & active_regime persisted
+    class BrokenPillarPatrolStub(DeepSeekClient):
+        def __init__(self) -> None:
+            super().__init__(api_key="mock")
+
+        async def chat(self, system_prompt: str, user_prompt: str, **kwargs: Any) -> LLMResponse:
+            payload = {
+                "severity": "NORMAL",
+                "active_regime": "BASE_REGIME",
+                "pillar_health": [
+                    {"pillar_id": "P1", "status": "BROKEN", "note": "突发重大负面导致估值托底前提失效"},
+                    {"pillar_id": "P2", "status": "INTACT", "note": "技术面暂未破位"},
+                ],
+                "trigger_hit": False,
+                "recommend_revision": False,
+                "summary": "现价尚在区间内，但 P1 核心承重支柱前提已被突发事件击穿。",
+                "matched_events": ["P1承重前提失效"],
+                "action_code": "HOLD_WAIT",
+                "matched_playbook": "区间观察",
+                "action_detail": "建议立即重跑更新三态概率。",
+            }
+            return LLMResponse(text=json.dumps(payload, ensure_ascii=False), provider="deepseek", model="deepseek-chat", total_tokens=300)
+
+    chk_v3 = asyncio.run(
+        run_midweek_light_check(
+            db=db,
+            prediction_id=v_fb["id"],
+            deepseek_client=BrokenPillarPatrolStub(),
+            live_quote_override={"price": 1505.0, "change_pct": -0.5},
+            skip_external_fetch=True,
+        )
+    )
+    assert chk_v3["active_regime"] == "BASE_REGIME"
+    assert chk_v3["recommend_revision"] is True
+    assert chk_v3["severity"] == "WARNING"
+    reloaded_fb = get_prediction_detail(db, v_fb["id"])
+    assert reloaded_fb["midweek_checks"][0]["active_regime"] == "BASE_REGIME"
+    assert reloaded_fb["midweek_checks"][0]["pillar_health"][0]["status"] == "BROKEN"
+
+    # 7) Popperian Brier Calibration + PICO XR 5-Card Zero-Touch Spatial Projection
+    pop_cal = evaluate_popperian_calibration(reloaded_fb, actual_pct=4.1)
+    assert pop_cal is not None
+    assert pop_cal["realized_regime"] == "BULL_BREAKOUT"
+    assert 0.0 <= pop_cal["brier_score"] <= 2.0
+
+    xr_stage = _build_near_stage_cards(db, "600519", prediction_id=v_fb["id"])
+    xr_cards = xr_stage["cards"]
+    assert [c["key"] for c in xr_cards] == ["BULL", "BEAR", "VERDICT", "PLAYBOOK_T1", "REVIEW"]
+    assert xr_cards[0]["title"] == "全景立论支柱"
+    assert xr_cards[1]["title"] == "满血极限压测"
+    assert xr_cards[2]["title"] == "三态终裁与赔率"
 
 
 

@@ -27,6 +27,7 @@ from src.config import (
     STATIC_DIR,
     UNRECOMMENDED_MODELS_WARNING,
     resolve_active_provider_id,
+    resolve_stress_tester_provider_id,
     sanitize_settings_for_client,
 )
 from src.data.kline import enrich_bars_turnover, fetch_intraday_async, fetch_tx_kline_async
@@ -1729,10 +1730,14 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
         }
         active_pid = resolve_active_provider_id(settings)
         active_spec = PROVIDER_BY_ID.get(active_pid, {})
+        stress_pid = resolve_stress_tester_provider_id(settings)
+        stress_spec = PROVIDER_BY_ID.get(stress_pid, {})
         summary["active_providers"] = {
             "provider_id": active_pid,
             "provider_name": active_spec.get("name", "Gemini"),
             "reasoning": settings.get("reasoning_provider", "gemini"),
+            "stress_tester": stress_pid,
+            "stress_tester_name": stress_spec.get("name", active_spec.get("name", "Gemini")),
             "cleaning": settings.get("cleaning_provider", active_pid),
             "search": settings.get("search_provider", active_spec.get("search_provider_id", "gemini_search")),
         }

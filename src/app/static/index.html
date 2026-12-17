@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>大A下周关灯吗？</title>
-  <link rel="stylesheet" href="static/styles.css?v=20261216m8" />
+  <link rel="stylesheet" href="static/styles.css?v=20261217v3" />
 </head>
 <body>
   <div class="window-root">
@@ -524,6 +524,12 @@
                 <input type="text" id="cfg-fast-model-input" placeholder="输入模型 ID" style="display:none; margin-top:6px;" autocomplete="off" />
               </label>
 
+              <label class="field ed-config-field" id="cfg-stress-collab-field" style="display:none;">
+                <span id="cfg-stress-collab-label">压力测试协同（多模型已就绪）</span>
+                <select id="cfg-stress-provider-select"></select>
+                <div class="muted small" id="cfg-stress-collab-hint" style="margin-top:5px; line-height:1.45;"></div>
+              </label>
+
               <details class="cfg-advanced-fold ed-advanced-fold" id="cfg-baseurl-fold">
                 <summary>高级网关设置</summary>
                 <div class="cfg-advanced-fold-body">
@@ -965,6 +971,6 @@
   </div>
 
   <div class="toast" id="toast"></div>
-  <script src="static/app.js?v=20261216m11"></script>
+  <script src="static/app.js?v=20261217v3"></script>
 </body>
 </html>

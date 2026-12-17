@@ -19,8 +19,14 @@ from src.data.market_intel import (
 from src.data.quotes import fetch_tencent_quotes
 from src.data.symbols import normalize_a_share_symbol
 from src.db import Database, now_iso
-from src.debate.engine import TokenTracker, _safe_float, _safe_int, get_prediction_detail, infer_target_week_context
+from src.debate.engine import TokenTracker, _is_tier2_provider, _safe_float, _safe_int, get_prediction_detail, infer_target_week_context
 from src.debate.prompts import SAFETY_RULE, build_position_advice_prompts, format_evidence_text
+from src.debate.verifiers import (
+    compute_bayesian_base_rate,
+    compute_bayesian_payoff_ledger,
+    enforce_verdict_guardrails,
+    reconcile_verdict_with_payoff,
+)
 from src.llm.clients import (
     DeepSeekClient,
     GeminiClient,
@@ -43,9 +49,13 @@ ACTION_SPECS: dict[str, dict[str, str]] = {
 
 _LIGHT_CHECK_JSON_BODY = """{
   "severity": "NORMAL | WARNING | BLACK_SWAN",
+  "active_regime": "BULL_BREAKOUT | BASE_REGIME | BEAR_BREAKDOWN | UNCONFIRMED_NOISE",
+  "pillar_health": [
+    {"pillar_id": "P1", "status": "INTACT | CHALLENGED | BROKEN", "note": "28字内客观状态说明（无支柱时写空数组[]）"}
+  ],
   "trigger_hit": true或false,
-  "recommend_revision": true或false(仅在触发证伪线或突发重大基本面/政策变化时为 true),
-  "summary": "100~180字客观结论：结合今日开盘/最高/最低/现价/成交额及周内已走完日K线，评估当前走势与预期偏差、是否触及带成交额门槛的证伪线（勿含个人持仓成本）",
+  "recommend_revision": true或false(在承重支柱BROKEN、触发证伪线或突发重大基本面/政策变化时为 true),
+  "summary": "100~180字客观结论：结合今日开盘/最高/最低/现价/成交额及周内已走完日K线，明确判定当前激活的三态分支与支柱健康度、是否触及带成交额门槛的证伪线（勿含个人持仓成本）",
   "matched_events": ["命中的关键新事件或价位/量能突破说明，没有则写空数组"],
   "web_verifications": [
     {"date": "YYYY-MM-DD", "title": "本次联网求证核实的关键增量事实标题(检索后若确无基准日后新增事实可写空数组[])", "snippet": "120字内纯硬事实摘要", "site": "来源媒体或官方平台", "domain": "来源网站主域名如 sseinfo.com / cls.cn（未知留空）"}
@@ -67,9 +77,9 @@ LIGHT_CHECK_GROUNDED_SCHEMA_BLOCK = (
     f"```json\n{_LIGHT_CHECK_JSON_BODY}\n```"
 )
 
-LIGHT_CHECK_SYSTEM = f"""你是 A 股周中轻量巡检员与原预案纪律执行官。
+LIGHT_CHECK_SYSTEM = f"""你是 A 股周中轻量巡检员与三态剧本纪律执行官。
 你的任务是：
-1. 快速核对目标股票的最新股价（含日内开高低收与成交额）、新增公告、个股新闻和财联社快讯，判断本周初的推演结论是否依然有效、是否触发了证伪条件或黑天鹅事件；
+1. 快速核对目标股票的最新股价（含日内开高低收与成交额）、新增公告、个股新闻和财联社快讯，对照原推演的三态 `regime_scenarios` 判定当前盘面激活了哪条轨道（`active_regime`：`BULL_BREAKOUT` / `BASE_REGIME` / `BEAR_BREAKDOWN` / `UNCONFIRMED_NOISE`），并逐一核查原承重支柱 `load_bearing_pillars` 当前处于 `INTACT`（完好）、`CHALLENGED`（受挑战）还是 `BROKEN`（前提已被击穿）；
 2. **强制联网求证（Google Search 每次必搜）**：当开启联网工具时，无论用户是否填写备注、盘面是否平静，**每次巡检必须至少发起 1 次 Google Search 定向检索**（若填写了 `user_note` 则优先围绕备注深挖；未填备注则主动检索基准日 `after_anchor_date` 之后该公司的最新互动易/上证e互动回复、突发公告/订单动态，以及核心行业高频指标如运价/大宗报价/海外突发通报/监管新政），严格过滤凑数软文和纯资金流播报，并将核实到的硬事实填入 `web_verifications`；
 3. 结合【用户当前真实持仓与 T+1 可卖股数（注意查看 `t1_settlement_phase` 区分盘中实时口径与盘后下一交易日交收后口径，并对照 `shares_at_prediction` 与 `trades_since_prediction` 识别用户在原推演后是否已主动执行减仓防守或加仓动作）】及原推演已锁定的【持仓应对预案（position_advice）】，给出克制的纪律执行对照指南（不另起炉灶发明新策略，仅供研究与纪律对照，不构成投资建议）。
 纪律铁律：
@@ -409,16 +419,15 @@ def _build_disciplined_action_guide(
         },
     }
 
-REVISION_SYSTEM = f"""你是【独立投研裁判（Judge）】，正在处理周中异动/黑天鹅后的【深度修正裁决（v2）】。
-你将看到：原始 v1 推演结论 + 最新实时数据与新增事件（你可以启用联网搜索核实突发事件）。
-要求：
-1. 客观评估原 v1 核心逻辑是否已被证伪；不要为了面子死守原判，也不要被盘中短期噪音吓倒。
-2. 依然严格盲测（忽略用户持仓成本），先输出新的刚性可验证裁决。
-{SAFETY_RULE}
-严格输出 JSON 对象：
-{{
-  "revision_reason": "一句话说明为何维持或修正 v1 裁决",
-  "v1_audit": "对比 v1 哪些判断对了、哪些被新事实打破",
+_REVISION_JSON_BODY = """{
+  "revision_reason": "一句话说明为何维持或修正前序版本裁决",
+  "v1_audit": "对比前序版本哪些支柱经受住检验、哪些被新事实打破",
+  "arbiter_narrative": "180~260字修正理由与本周剩余交易日节奏预判",
+  "scenarios": [
+    {"regime": "BULL_BREAKOUT", "probability_pct": 22, "low_pct": 1.6, "high_pct": 4.2, "trigger_condition": "放量突破确认门槛", "scenario_prose": "剩余交易日突破演化"},
+    {"regime": "BASE_REGIME", "probability_pct": 52, "low_pct": -1.6, "high_pct": 1.6, "trigger_condition": "区间运行常态条件", "scenario_prose": "剩余交易日拉锯演化"},
+    {"regime": "BEAR_BREAKDOWN", "probability_pct": 26, "low_pct": -4.2, "high_pct": -1.6, "trigger_condition": "破位止损风控门槛", "scenario_prose": "剩余交易日回撤演化"}
+  ],
   "lights_rating": "吃大肉 | 小吃一口 | 震荡磨人 | 关灯预警 | 关灯吃面",
   "expected_direction": "UP | DOWN | SIDEWAYS",
   "expected_low_pct": 数字,
@@ -428,8 +437,34 @@ REVISION_SYSTEM = f"""你是【独立投研裁判（Judge）】，正在处理�
   "resistance_price": 数字,
   "invalidation_triggers": ["更新后的证伪条件1", "更新后的证伪条件2"],
   "verdict_summary": "一句话修正后终审结论",
-  "detailed_rationale": "200~350字修正理由与本周剩余交易日节奏预判"
-}}"""
+  "detailed_rationale": "180~260字修正理由与本周剩余交易日节奏预判"
+}"""
+
+REVISION_SYSTEM = f"""你是【周中深度修正终裁官（Mid-Week Bayesian Revision Arbiter）】，正在处理周中异动或支柱破损后的【深度修正裁决（v2+）】。
+你将看到：原始推演结论 + 最新实时数据与新增事件（你可以启用联网搜索核实突发事件）。
+要求：
+1. 客观评估原版本核心支柱与三态分支是否已被证伪；不要为了面子死守原判，也不要被盘中未放量噪音吓倒。
+2. 依然严格盲测（忽略用户持仓成本），针对本周剩余交易日重新给出无缝衔接的三态概率剧本（概率和为 100）与刚性可验证裁决。
+{SAFETY_RULE}
+严格在 ```json ``` 代码块中输出 JSON 对象：
+```json
+{_REVISION_JSON_BODY}
+```"""
+
+
+def build_revision_system_prompt(prompt_overrides: dict[str, str] | None = None) -> str:
+    from src.prompts_registry import get_custom_instruction
+
+    custom = get_custom_instruction("midweek_revision", prompt_overrides)
+    if not custom:
+        return REVISION_SYSTEM
+    return f"""【角色：周中深度修正终裁官】
+{custom}
+{SAFETY_RULE}
+严格在 ```json ``` 代码块中输出 JSON 对象：
+```json
+{_REVISION_JSON_BODY}
+```"""
 
 
 async def run_midweek_light_check(
@@ -691,21 +726,60 @@ async def run_midweek_light_check(
         if raw_pa.get(k)
     }
 
+    is_v3_pred = str(pred.get("architecture_ver") or "") == "stresstest_v3"
+    arb_obj = (
+        (pred.get("arbiter") or pred.get("judge_r2") or {})
+        if isinstance(pred.get("arbiter") or pred.get("judge_r2"), dict)
+        else {}
+    )
+    orig_pred_ctx: dict[str, Any] = {
+        "version": pred["version"],
+        "architecture_ver": pred.get("architecture_ver") or "mad_v2",
+        "created_at": pred["created_at"],
+        "lights_rating": pred["lights_rating"],
+        "expected_direction": pred["expected_direction"],
+        "expected_range_pct": [pred["expected_low_pct"], pred["expected_high_pct"]],
+        "support_price": support,
+        "resistance_price": resistance,
+        "invalidation_triggers": pred["invalidation_triggers"],
+        "verdict_summary": arb_obj.get("verdict_summary", ""),
+    }
+    load_bearing_ids: set[str] = set()
+    if is_v3_pred:
+        if isinstance(arb_obj.get("scenarios"), list) and arb_obj["scenarios"]:
+            orig_pred_ctx["regime_scenarios"] = arb_obj["scenarios"]
+        thesis_obj = pred.get("thesis") if isinstance(pred.get("thesis"), dict) else {}
+        stress_obj = pred.get("stress_test") if isinstance(pred.get("stress_test"), dict) else {}
+        audit_by_id = {
+            str(a.get("pillar_id") or "").strip().upper(): str(a.get("verdict") or "WEAKENED").strip().upper()
+            for a in (stress_obj.get("pillar_audits") or [])
+            if isinstance(a, dict) and a.get("pillar_id")
+        }
+        pillars_ctx = []
+        for idx_p, p_it in enumerate(thesis_obj.get("pillars") or [], start=1):
+            if not isinstance(p_it, dict):
+                continue
+            pid = str(p_it.get("id") or f"P{idx_p}").strip().upper()
+            st_v = audit_by_id.get(pid, "SURVIVED")
+            if st_v in {"SURVIVED", "WEAKENED"}:
+                load_bearing_ids.add(pid)
+            pillars_ctx.append(
+                {
+                    "pillar_id": pid,
+                    "title": p_it.get("title"),
+                    "weight": p_it.get("weight"),
+                    "stress_verdict": st_v,
+                    "falsifiable_premise": p_it.get("falsifiable_premise"),
+                }
+            )
+        if pillars_ctx:
+            orig_pred_ctx["load_bearing_pillars"] = pillars_ctx
+
     user_prompt = json.dumps(
         {
             "stock": f"{name}({code})",
             "week_label": pred["week_label"],
-            "original_prediction": {
-                "version": pred["version"],
-                "created_at": pred["created_at"],
-                "lights_rating": pred["lights_rating"],
-                "expected_direction": pred["expected_direction"],
-                "expected_range_pct": [pred["expected_low_pct"], pred["expected_high_pct"]],
-                "support_price": support,
-                "resistance_price": resistance,
-                "invalidation_triggers": pred["invalidation_triggers"],
-                "verdict_summary": (pred.get("judge_r2") or {}).get("verdict_summary", ""),
-            },
+            "original_prediction": orig_pred_ctx,
             "original_position_advice": orig_playbook,
             "user_position": {
                 "as_of_date": pos_snap["as_of_date"],
@@ -839,8 +913,49 @@ async def run_midweek_light_check(
     severity = str(parsed.get("severity") or "NORMAL").upper()
     if severity not in {"NORMAL", "WARNING", "BLACK_SWAN"}:
         severity = "NORMAL"
+
+    raw_regime = str(parsed.get("active_regime") or "").strip().upper()
+    valid_regimes = {"BULL_BREAKOUT", "BASE_REGIME", "BEAR_BREAKDOWN", "UNCONFIRMED_NOISE"}
+    if raw_regime in valid_regimes:
+        active_regime = raw_regime
+    elif curr_price is not None and support is not None and float(curr_price) < float(support):
+        active_regime = "BEAR_BREAKDOWN"
+    elif curr_price is not None and resistance is not None and float(curr_price) >= float(resistance):
+        active_regime = "BULL_BREAKOUT"
+    else:
+        active_regime = "BASE_REGIME"
+
+    pillar_health: list[dict[str, str]] = []
+    raw_ph = parsed.get("pillar_health")
+    if isinstance(raw_ph, list):
+        for ph_it in raw_ph[:6]:
+            if not isinstance(ph_it, dict):
+                continue
+            pid = str(ph_it.get("pillar_id") or "").strip().upper()
+            pst = str(ph_it.get("status") or "INTACT").strip().upper()
+            if not pid:
+                continue
+            if pst not in {"INTACT", "CHALLENGED", "BROKEN"}:
+                pst = "CHALLENGED"
+            pillar_health.append(
+                {
+                    "pillar_id": pid,
+                    "status": pst,
+                    "note": str(ph_it.get("note") or "").strip()[:80],
+                }
+            )
+
     recommend_revision = bool(parsed.get("recommend_revision"))
     trigger_hit = 1 if (parsed.get("trigger_hit") or (price_alerts and severity != "NORMAL")) else 0
+    broken_load_bearing = any(
+        ph_it["status"] == "BROKEN" and (not load_bearing_ids or ph_it["pillar_id"] in load_bearing_ids)
+        for ph_it in pillar_health
+    )
+    if broken_load_bearing:
+        recommend_revision = True
+        trigger_hit = 1
+        if severity == "NORMAL":
+            severity = "WARNING"
     summary = str(parsed.get("summary") or "")
     action_guide = _build_disciplined_action_guide(
         parsed,
@@ -979,6 +1094,8 @@ async def run_midweek_light_check(
         "price_alerts": price_alerts,
         "matched_events": parsed.get("matched_events") or [],
         "recommend_revision": recommend_revision,
+        "active_regime": active_regime,
+        "pillar_health": pillar_health,
         "action_guide": action_guide,
         "materials": materials,
         "user_note": user_note,
@@ -991,8 +1108,9 @@ async def run_midweek_light_check(
             """
             INSERT INTO midweek_checks (
                 prediction_id, symbol, check_time, current_price, pct_since_pred,
-                trigger_hit, severity, summary, raw_news_json, revised_prediction_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                trigger_hit, severity, active_regime, pillar_health_json,
+                summary, raw_news_json, revised_prediction_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
             """,
             (
                 prediction_id,
@@ -1002,6 +1120,8 @@ async def run_midweek_light_check(
                 pct_since_pred,
                 trigger_hit,
                 severity,
+                active_regime,
+                json.dumps(pillar_health, ensure_ascii=False),
                 summary,
                 json.dumps(raw_news_payload, ensure_ascii=False),
             ),
@@ -1028,6 +1148,8 @@ async def run_midweek_light_check(
         "pct_since_pred": pct_since_pred,
         "trigger_hit": bool(trigger_hit),
         "severity": severity,
+        "active_regime": active_regime,
+        "pillar_health": pillar_health,
         "recommend_revision": recommend_revision,
         "summary": summary,
         "price_alerts": price_alerts,
@@ -1063,18 +1185,22 @@ async def run_midweek_revision(
         else await build_stock_evidence_packet(code, stock_name=name, db=db, use_cache=False)
     )
 
+    from src.prompts_registry import parse_prompt_overrides
+
+    rev_overrides = parse_prompt_overrides(settings)
     search_prov_rev = (settings.get("search_provider") or "gemini_search").strip().lower()
     tracker = TokenTracker(search_provider=search_prov_rev)
+    orig_arb = orig.get("arbiter") or orig.get("judge_r2") or {}
     rev_user = (
         f"标的：{name}({code})，周期：{orig['week_label']}\n"
         f"用户触发修正备注：{user_note or '周中动态复评'}\n\n"
         f"【原始 v{orig['version']} 推演结论】\n"
-        f"{json.dumps({'lights_rating': orig['lights_rating'], 'expected_direction': orig['expected_direction'], 'expected_low_pct': orig['expected_low_pct'], 'expected_high_pct': orig['expected_high_pct'], 'support_price': orig['support_price'], 'resistance_price': orig['resistance_price'], 'invalidation_triggers': orig['invalidation_triggers'], 'judge_r2': orig['judge_r2']}, ensure_ascii=False)}\n\n"
+        f"{json.dumps({'architecture_ver': orig.get('architecture_ver') or 'mad_v2', 'lights_rating': orig['lights_rating'], 'expected_direction': orig['expected_direction'], 'expected_low_pct': orig['expected_low_pct'], 'expected_high_pct': orig['expected_high_pct'], 'support_price': orig['support_price'], 'resistance_price': orig['resistance_price'], 'invalidation_triggers': orig['invalidation_triggers'], 'thesis': orig.get('thesis') or {}, 'stress_test': orig.get('stress_test') or {}, 'arbiter': orig_arb}, ensure_ascii=False)}\n\n"
         f"【最新多源事实证据】\n{format_evidence_text(packet)}"
     )
 
     resp = await gemini_client.generate(
-        system_prompt=REVISION_SYSTEM,
+        system_prompt=build_revision_system_prompt(rev_overrides),
         user_prompt=rev_user,
         temperature=0.25,
         use_google_search=True,
@@ -1118,12 +1244,35 @@ async def run_midweek_revision(
         explicit_week_label=str(orig.get("week_label") or ""),
     )
 
-    last_price = (packet.get("quote") or {}).get("price") or (packet.get("technicals") or {}).get("last_close")
+    last_price = _safe_float((packet.get("quote") or {}).get("price") or (packet.get("technicals") or {}).get("last_close"))
+    had_explicit_scenarios = bool(isinstance(revised_verdict.get("scenarios"), list) and revised_verdict.get("scenarios"))
+    revised_verdict = enforce_verdict_guardrails(revised_verdict, packet, time_ctx=time_ctx)
+    bayesian_prior = compute_bayesian_base_rate(packet, time_ctx=time_ctx)
+    bayesian_prior_meta = {k: v for k, v in bayesian_prior.items() if k != "prompt_block"}
+    primary_pid = str(getattr(gemini_client, "provider_id", settings.get("reasoning_provider", "gemini")) or "gemini").strip().lower()
+    payoff_ledger = compute_bayesian_payoff_ledger(
+        revised_verdict.get("scenarios") or [],
+        bayesian_prior,
+        last_price,
+        support_price=_safe_float(revised_verdict.get("support_price")),
+        resistance_price=_safe_float(revised_verdict.get("resistance_price")),
+        is_tier2_model=_is_tier2_provider(primary_pid),
+    )
+    revised_verdict["scenarios"] = payoff_ledger["scenarios"]
+    if had_explicit_scenarios:
+        revised_verdict = reconcile_verdict_with_payoff(
+            revised_verdict,
+            payoff_ledger,
+            last_price,
+            scaled_atr_pct=float(bayesian_prior.get("scaled_atr_pct") or 3.5),
+        )
+    revised_verdict["payoff_ledger"] = {k: v for k, v in payoff_ledger.items() if k != "scenarios"}
+    revised_verdict["bayesian_prior"] = bayesian_prior_meta
+    if not revised_verdict.get("arbiter_narrative") and revised_verdict.get("detailed_rationale"):
+        revised_verdict["arbiter_narrative"] = revised_verdict["detailed_rationale"]
+
     pos_snapshot = compute_position(code, [dict(r) for r in trade_rows]).with_market_price(last_price)
     pos_snapshot["market_price"] = last_price
-    from src.prompts_registry import parse_prompt_overrides
-
-    rev_overrides = parse_prompt_overrides(db.get_all_settings())
     pa_sys, pa_usr = build_position_advice_prompts(
         packet, revised_verdict, pos_snapshot, time_ctx=time_ctx, prompt_overrides=rev_overrides
     )
@@ -1154,11 +1303,13 @@ async def run_midweek_revision(
         "revision_note": user_note,
     }
 
+    rev_arch_ver = "stresstest_v3" if (orig.get("architecture_ver") == "stresstest_v3" or had_explicit_scenarios) else str(orig.get("architecture_ver") or "mad_v2")
     with db.connect() as conn:
         cur = conn.execute(
             """
             INSERT INTO predictions (
                 symbol, week_label, version, parent_id, status,
+                architecture_ver, thesis_json, stress_test_json, arbiter_json,
                 model_config_json, data_packet_json,
                 bull_r1_json, bear_r1_json, judge_r1_json,
                 bull_r2_json, bear_r2_json, judge_r2_json,
@@ -1166,14 +1317,18 @@ async def run_midweek_revision(
                 lights_rating, expected_direction, expected_low_pct, expected_high_pct,
                 confidence, support_price, resistance_price,
                 invalidation_triggers_json, token_usage_json, created_at
-            ) VALUES (?, ?, ?, ?, 'REVISED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, 'REVISED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 code,
                 orig["week_label"],
                 next_version,
                 root_id,
-                json.dumps({"gemini_model": gemini_client.model, "revised_from": prediction_id, "user_note": user_note}, ensure_ascii=False),
+                rev_arch_ver,
+                json.dumps(orig.get("thesis") or {}, ensure_ascii=False),
+                json.dumps(orig.get("stress_test") or {}, ensure_ascii=False),
+                json.dumps(revised_verdict, ensure_ascii=False),
+                json.dumps({"gemini_model": gemini_client.model, "revised_from": prediction_id, "user_note": user_note, "architecture_ver": rev_arch_ver}, ensure_ascii=False),
                 json.dumps(stored_packet, ensure_ascii=False),
                 json.dumps(orig.get("bull_r1") or {}, ensure_ascii=False),
                 json.dumps(orig.get("bear_r1") or {}, ensure_ascii=False),

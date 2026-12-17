@@ -116,8 +116,455 @@ def _render_side_r2(title: str, data: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _render_stresstest_v3_markdown(prediction: dict[str, Any]) -> tuple[str, str]:
+    """Render a magazine-grade StressTest-Bayesian-V3 prediction report into Markdown."""
+    symbol = str(prediction.get("symbol") or "").strip()
+    stock_name = str(prediction.get("stock_name") or symbol).strip()
+    week_label = str(prediction.get("week_label") or "").strip()
+    week_short = week_label.split(" ")[0] if week_label else "report"
+    version = prediction.get("version") or 1
+    created_at = str(prediction.get("created_at") or "").replace("T", " ")
+
+    thesis = prediction.get("thesis") or {}
+    stress = prediction.get("stress_test") or {}
+    arb = prediction.get("arbiter") or prediction.get("judge_r2") or {}
+    pa = prediction.get("position_advice") or {}
+    dp = prediction.get("data_packet") or {}
+    fs = dp.get("fact_sheet") or {}
+    mcfg = prediction.get("model_config") or {}
+    triggers = prediction.get("invalidation_triggers") or arb.get("invalidation_triggers") or []
+    checks = prediction.get("midweek_checks") or []
+    rev = prediction.get("weekly_review")
+    run_logs = prediction.get("run_logs") or []
+    token_usage = prediction.get("token_usage") or {}
+    usage_cost = summarize_token_usage_record(token_usage)
+
+    payoff = arb.get("payoff_ledger") if isinstance(arb.get("payoff_ledger"), dict) else {}
+    b_prior = (arb.get("bayesian_prior") or dp.get("bayesian_prior") or {})
+    survival = stress.get("survival") if isinstance(stress.get("survival"), dict) else {}
+    surv_pct = survival.get("weighted_survival_pct", arb.get("pillar_survival_pct"))
+
+    range_str = (
+        f"{_fmt_num(prediction.get('expected_low_pct'), '%', signed=True)} ~ "
+        f"{_fmt_num(prediction.get('expected_high_pct'), '%', signed=True)}"
+    )
+    stress_model_lbl = mcfg.get("stress_tester_model") or stress.get("stress_model") or mcfg.get("gemini_model") or "--"
+    hetero_tag = "（异构双模交叉监督）" if mcfg.get("is_heterogeneous_stress") or stress.get("is_heterogeneous") else ""
+
+    lines: list[str] = [
+        f"# {stock_name} ({symbol}) 周度压测与贝叶斯三态赔率研报",
+        "",
+        "| 项目 | 内容 |",
+        "| --- | --- |",
+        f"| 标的 | {_esc_cell(stock_name)} (`{_esc_cell(symbol)}`) |",
+        f"| 推演周期 / 版本 | {_esc_cell(week_label or '--')} · `v{version}` (`StressTest-Bayesian-V3`) |",
+        f"| 生成时间 | {_esc_cell(created_at or '--')} |",
+        f"| 终裁评级（严格盲测） | **{_esc_cell(prediction.get('lights_rating') or '--')}**（主方向：`{_esc_cell(prediction.get('expected_direction') or '--')}` · 置信度 {_esc_cell(prediction.get('confidence'))}%） |",
+        f"| 数学期望 E[R] / 赔率比 | **{_fmt_num(payoff.get('expected_return_pct'), '%', signed=True)}** · **{_fmt_num(payoff.get('payoff_asymmetry_ratio'), 'x')}**（上行弹性 {_fmt_num(payoff.get('weighted_upside_pct'), '%', signed=True)} / 下行敞口 -{_fmt_num(payoff.get('weighted_downside_pct'), '%')}） |",
+        f"| 基准运行带 / 支撑与压力 | {range_str} · 支撑 **¥{_fmt_num(prediction.get('support_price'))}** / 压力 **¥{_fmt_num(prediction.get('resistance_price'))}** |",
+        f"| 立论支柱压测存活率 | {_fmt_num(surv_pct, '%', digits=1)} |",
+        f"| 关注焦点 | {_esc_cell(mcfg.get('custom_focus') or '无特别指定')} |",
+        f"| 模型配置 | 主推理：`{_esc_cell(mcfg.get('gemini_model') or '--')}` · 压力测试官：`{_esc_cell(stress_model_lbl)}`{hetero_tag} · 清洗：`{_esc_cell(mcfg.get('cleaning_model') or mcfg.get('deepseek_model') or '--')}` · 搜索：{usage_cost['search']['calls']} 次 |",
+        (
+            f"| Token 与费用核算 | 总计 {usage_cost['total_tokens']:,} tokens"
+            + (f"（含深度思考 {int(token_usage.get('thoughts_tokens') or 0):,} tokens）" if token_usage.get("thoughts_tokens") else "")
+            + (f"（前缀缓存命中 {usage_cost['cached_tokens']:,} tokens）" if usage_cost.get("cached_tokens") else "")
+            + f" · 约 ¥{usage_cost['total_cost_cny']:.4f} |"
+        ),
+        "",
+    ]
+
+    cn_nums = ["一", "二", "三", "四", "五", "六", "七", "八"]
+    sec_num = 0
+
+    def _sec(title: str) -> str:
+        nonlocal sec_num
+        sec_num += 1
+        lbl = cn_nums[sec_num - 1] if sec_num <= len(cn_nums) else str(sec_num)
+        return f"## {lbl}、{title}"
+
+    # Section 1: Arbiter Verdict, 3-Regime Scenarios, Payoff & Position Advice
+    lines.append(_sec("头版终裁、三态概率剧本与持仓预案"))
+    lines.append("")
+    summary = arb.get("verdict_summary") or arb.get("revision_reason") or "--"
+    lines.append(f"> **头版定调**：{summary}")
+    lines.append("")
+    if arb.get("arbiter_narrative"):
+        lines.append(str(arb["arbiter_narrative"]).strip())
+        lines.append("")
+    if arb.get("bayesian_shift_reason"):
+        lines.append(f"- **贝叶斯基准率更新逻辑**：{arb['bayesian_shift_reason']}")
+    if arb.get("prior_version_audit"):
+        lines.append(f"- **同周前序版本演进审计**：{arb['prior_version_audit']}")
+    watch_dates = arb.get("key_watch_dates") or []
+    if watch_dates:
+        lines.append(f"- **关键观察窗口**：{'；'.join(str(x) for x in watch_dates)}")
+    guard_notes = arb.get("env_guardrail_notes") or []
+    if guard_notes:
+        lines.append(f"- **Python 环境层精算校准**：{'；'.join(str(x) for x in guard_notes)}")
+    lines.append("")
+
+    hi = payoff.get("human_interpretations") if isinstance(payoff.get("human_interpretations"), dict) else {}
+    if hi:
+        lines.append("### 概率与赔率通俗解读")
+        if hi.get("er"):
+            lines.append(f"- **数学期望解读**：{hi['er']}")
+        if hi.get("asymmetry"):
+            lines.append(f"- **盈亏赔率解读**：{hi['asymmetry']}")
+        if hi.get("bayesian"):
+            lines.append(f"- **基准率锚对比**：{hi['bayesian']}")
+        lines.append("")
+
+    scenarios = arb.get("scenarios") or []
+    if scenarios:
+        regime_names = {
+            "BULL_BREAKOUT": "🚀 上行突破 (BULL_BREAKOUT)",
+            "BASE_REGIME": "⚖️ 基准运行 (BASE_REGIME)",
+            "BEAR_BREAKDOWN": "🛡️ 下行破位 (BEAR_BREAKDOWN)",
+        }
+        lines.append("### 三态连续概率与盘口触发剧本树")
+        lines.append("")
+        lines.append("| 情景分支 | 后验概率 (较基准率) | 预期涨跌幅带 | 对应价格区间 | 盘口触发信号 | 盘面演化推演 |")
+        lines.append("| --- | --- | --- | --- | --- | --- |")
+        for s in scenarios:
+            if not isinstance(s, dict):
+                continue
+            rk = str(s.get("regime") or "").upper()
+            r_lbl = regime_names.get(rk, rk)
+            p_str = f"**{_fmt_num(s.get('probability_pct'), '%', digits=1)}**"
+            if s.get("prior_delta_pct") is not None:
+                p_str += f" ({_fmt_num(s.get('prior_delta_pct'), '%', digits=1, signed=True)})"
+            band_str = f"{_fmt_num(s.get('low_pct'), '%', signed=True)} ~ {_fmt_num(s.get('high_pct'), '%', signed=True)}"
+            pb = s.get("price_band") if isinstance(s.get("price_band"), list) and len(s.get("price_band")) == 2 else None
+            px_str = f"¥{_fmt_num(pb[0])} ~ ¥{_fmt_num(pb[1])}" if pb else "--"
+            lines.append(
+                f"| {_esc_cell(r_lbl)} | {p_str} | {band_str} | {px_str} | "
+                f"{_esc_cell(s.get('trigger_condition'))} | {_esc_cell(s.get('scenario_prose'))} |"
+            )
+        lines.append("")
+
+    if triggers:
+        lines.append("### 核心证伪红线")
+        for idx, t in enumerate(triggers, start=1):
+            lines.append(f"{idx}. {t}")
+        lines.append("")
+
+    v_pts = arb.get("verdict_points") or []
+    if v_pts:
+        lines.append("### 终裁核心采信要点")
+        for idx, pt in enumerate(v_pts, start=1):
+            if not isinstance(pt, dict):
+                continue
+            p_title = str(pt.get("title") or "核心裁定").strip()
+            p_reason = str(pt.get("reasoning") or "").strip()
+            p_refs = [str(r).strip() for r in (pt.get("evidence_refs") or []) if str(r).strip()]
+            ref_tail = f"（证据：{', '.join(f'`{r}`' for r in p_refs)}）" if p_refs else ""
+            lines.append(f"{idx}. **{p_title}**：{p_reason}{ref_tail}")
+        lines.append("")
+
+    if pa:
+        lines.append("### 个性化 T+1 持仓应对预案（客观终裁锁定后解耦映射）")
+        snap = pa.get("position_snapshot") or {}
+        if snap:
+            mkt_price = (
+                snap.get("market_price")
+                if snap.get("market_price") is not None
+                else (dp.get("quote") or {}).get("price") or (dp.get("technicals") or {}).get("last_close")
+            )
+            avg_c = snap.get("avg_cost")
+            avg_c_str = _fmt_num(avg_c, digits=4)
+            if avg_c_str.endswith("0") and avg_c_str != "--":
+                avg_c_str = _fmt_num(avg_c, digits=3)
+            lines.append(
+                f"- **推演时持仓快照**：持仓 {snap.get('shares', 0)} 股 · 均价 ¥{avg_c_str} · "
+                f"现价 ¥{_fmt_num(mkt_price)} · 浮动盈亏 ¥{_fmt_num(snap.get('unrealized_pnl'), signed=True)}"
+            )
+        if pa.get("position_status"):
+            lines.append(f"- **持仓状态评估**：{pa['position_status']}")
+        if pa.get("action_summary"):
+            lines.append(f"- **核心操作思路**：**{pa['action_summary']}**")
+        if pa.get("if_breakout_resistance"):
+            lines.append(f"- **若放量突破压力位**：{pa['if_breakout_resistance']}")
+        if pa.get("if_break_support"):
+            lines.append(f"- **若跌破支撑 / 证伪线**：{pa['if_break_support']}")
+        if pa.get("if_sideways"):
+            lines.append(f"- **若区间缩量震荡**：{pa['if_sideways']}")
+        if pa.get("risk_control_line"):
+            lines.append(f"- **风控纪律底线**：{pa['risk_control_line']}")
+        lines.append("")
+
+    # Section 2: Step 1 Thesis Architect
+    lines.append(_sec("节点 2：全景因果立论与四根承重支柱"))
+    lines.append("")
+    if thesis:
+        lines.append(
+            f"- **初判主方向**：`{thesis.get('primary_direction') or '--'}` · **先验把握度**：{thesis.get('prior_confidence', '--')}%"
+        )
+        if thesis.get("core_hypothesis"):
+            lines.append(f"- **核心立论主线**：**{thesis['core_hypothesis']}**")
+        if thesis.get("raw_data_sanity_check"):
+            lines.append(f"- **数据与除权口径核对**：{thesis['raw_data_sanity_check']}")
+        lines.append("")
+        if thesis.get("thesis_narrative"):
+            lines.append(f"> {str(thesis['thesis_narrative']).strip()}")
+            lines.append("")
+        for idx, p in enumerate(thesis.get("pillars") or [], start=1):
+            if not isinstance(p, dict):
+                continue
+            pid = p.get("id") or f"P{idx}"
+            refs = p.get("evidence_refs") or []
+            ref_str = f"（溯源：{', '.join(f'`{r}`' for r in refs)}）" if refs else ""
+            lines.append(f"#### `{pid}` {p.get('title') or '承重支柱'}（权重 {p.get('weight', '--')}%）")
+            if p.get("causal_chain"):
+                lines.append(f"- **因果传导**：{p['causal_chain']}{ref_str}")
+            if p.get("falsifiable_premise"):
+                lines.append(f"- **可证伪成立前提（压测靶点）**：{p['falsifiable_premise']}")
+            lines.append("")
+    else:
+        lines.append("_无全景立论记录_\n")
+
+    # Section 3: Step 2 Stress Tester
+    lines.append(_sec("节点 3：无上限满血极限压力测试"))
+    lines.append("")
+    if stress:
+        if stress.get("stress_headline"):
+            lines.append(f"- **压测核心定论**：**{stress['stress_headline']}**")
+        if survival:
+            cnt = survival.get("counts") or {}
+            lines.append(
+                f"- **支柱加权存活率**：**{_fmt_num(survival.get('weighted_survival_pct'), '%', digits=1)}** "
+                f"（✓ 压测通过 {cnt.get('SURVIVED', 0)} / ⚠ 承压预警 {cnt.get('WEAKENED', 0)} / ✗ 压测未过 {cnt.get('FALSIFIED', 0)}）"
+                f" — {survival.get('human_interpretation') or ''}"
+            )
+        if stress.get("fallback_note"):
+            lines.append(f"- **通道容错说明**：{stress['fallback_note']}")
+        lines.append("")
+        if stress.get("stress_narrative"):
+            lines.append(f"> {str(stress['stress_narrative']).strip()}")
+            lines.append("")
+
+        stamp_map = {"SURVIVED": "✓ 压测通过", "WEAKENED": "⚠ 承压预警", "FALSIFIED": "✗ 压测未过"}
+        audits = stress.get("pillar_audits") or []
+        if audits:
+            lines.append("### 四支柱逐项压测盖章")
+            lines.append("")
+            for a in audits:
+                if not isinstance(a, dict):
+                    continue
+                vd = str(a.get("verdict") or "WEAKENED").upper()
+                st_lbl = stamp_map.get(vd, vd)
+                c_refs = a.get("counter_evidence_refs") or []
+                ref_tail = f"（核验依据：{', '.join(f'`{r}`' for r in c_refs)}）" if c_refs else ""
+                lines.append(
+                    f"- **`{a.get('pillar_id') or '--'}` {a.get('target_claim') or ''}** — **{st_lbl}** "
+                    f"_[{a.get('audit_dimension') or '综合压测'}]_：{a.get('stress_finding') or '--'}{ref_tail}"
+                )
+            lines.append("")
+
+        tail_risks = stress.get("unpriced_tail_risks") or []
+        if tail_risks:
+            lines.append("### 场外未定价暗礁与反转变量")
+            for idx, tr in enumerate(tail_risks, start=1):
+                if not isinstance(tr, dict):
+                    continue
+                t_refs = tr.get("evidence_refs") or []
+                ref_tail = f"（依据：{', '.join(f'`{r}`' for r in t_refs)}）" if t_refs else ""
+                lines.append(f"{idx}. **{tr.get('title') or '潜在暗礁'}**：{tr.get('impact_prose') or '--'}{ref_tail}")
+            lines.append("")
+
+        v_web = stress.get("v_web_items") or dp.get("v_web_items") or []
+        if v_web:
+            lines.append(f"### 压力测试官实时联网反证核验（`[V1]~[V{len(v_web)}]`）")
+            for idx, vw in enumerate(v_web, start=1):
+                if not isinstance(vw, dict):
+                    continue
+                vid = vw.get("id") or f"V{idx}"
+                vt = str(vw.get("title") or "").strip()
+                vu = str(vw.get("url") or "").strip()
+                vsnip = str(vw.get("snippet") or "").strip()
+                vdt = f" ({vw['date']})" if vw.get("date") else ""
+                vsite = f" _(来源: {vw['site']})_" if vw.get("site") else ""
+                t_md = f"[{vt}]({vu})" if (vt and vu) else (vt or vu)
+                b_md = f"{t_md} — {vsnip}" if (t_md and vsnip) else (t_md or vsnip)
+                lines.append(f"- **`[{vid}]`**{vdt} {b_md}{vsite}")
+            lines.append("")
+    else:
+        lines.append("_无压力测试记录_\n")
+
+    # Section 4: Data Packet, Bayesian Base Rate & Raw Dossier
+    lines.append(_sec("节点 1：45 源无损卷宗、贝叶斯基准率锚与首轮情报"))
+    lines.append("")
+    lines.append(
+        f"- **采集时点**：{dp.get('as_of') or '--'} · **数据源健康度**："
+        f"{dp.get('ok_source_count', '--')}/{dp.get('total_source_count', '--')}"
+    )
+    if b_prior:
+        lines.append(
+            f"- **Python 零 Token 贝叶斯外部视角基准率锚**（{b_prior.get('source_mode') or '--'} · 阈值 ±{_fmt_num(b_prior.get('threshold_pct'), '%')}）："
+            f"历史同周期上行突破 **{_fmt_num(b_prior.get('prior_bull_pct'), '%', digits=1)}** / "
+            f"基准震荡 **{_fmt_num(b_prior.get('prior_base_pct'), '%', digits=1)}** / "
+            f"下行破位 **{_fmt_num(b_prior.get('prior_bear_pct'), '%', digits=1)}** "
+            f"（历史胜率 {_fmt_num(b_prior.get('win_rate_pct'), '%', digits=1)} · 静态期望 {_fmt_num(b_prior.get('historical_ev_pct'), '%', signed=True)}）"
+        )
+    quote = dp.get("quote") or {}
+    if quote:
+        lines.append(
+            f"- **行情快照**：现价 ¥{_fmt_num(quote.get('price'))} · 涨跌幅 {_fmt_num(quote.get('change_pct'), '%', signed=True)} · "
+            f"换手率 {_fmt_num(quote.get('turnover_pct'), '%')}"
+        )
+    chips = dp.get("chips") or {}
+    if chips.get("status") == "ok":
+        lines.append(
+            f"- **筹码分布（CYQ）**：获利盘 {_fmt_num(chips.get('profit_ratio_pct'), '%')} · "
+            f"平均成本 ¥{_fmt_num(chips.get('avg_cost'))} · 90%集中度 {_fmt_num(chips.get('concentration_90_pct'), '%')}"
+        )
+    lines.append("")
+
+    if fs:
+        vol_a = fs.get("volatility_anchor") if isinstance(fs.get("volatility_anchor"), dict) else {}
+        if vol_a.get("summary_line"):
+            lines.append(f"- **客观波幅校准锚点**：{vol_a['summary_line']}")
+        red_flags = fs.get("risk_red_flags") or []
+        if red_flags:
+            lines.append(f"- **硬风险提示**：{'；'.join(str(x) for x in red_flags)}")
+        anomalies = fs.get("anomaly_warnings") or []
+        if anomalies:
+            lines.append(f"- **数值异常/除权口径提醒**：{'；'.join(str(x) for x in anomalies)}")
+        lines.append("")
+
+    ev_items = dp.get("evidence_items") or []
+    if ev_items:
+        src_cnt = dp.get("total_source_count") or 45
+        lines.append(f"### {src_cnt} 源编号一手证据（共 {len(ev_items)} 条）")
+        lines.append("")
+        for ev in ev_items:
+            dt = f" ({ev['date']})" if ev.get("date") else ""
+            lines.append(f"- **`[{ev.get('id')}]` [{ev.get('category')}]**{dt} {ev.get('text')} _(来源: {ev.get('source')})_")
+        lines.append("")
+
+    r1_web = dp.get("r1_web_items") or []
+    if r1_web:
+        lines.append(f"### 首轮联网增量情报底稿（`[G1]~[G{len(r1_web)}]`，共 {len(r1_web)} 条）")
+        lines.append("")
+        for idx, item in enumerate(r1_web, start=1):
+            dim = f"[{item['dim_label']}] " if item.get("dim_label") else ""
+            dt = f" ({item['date']})" if item.get("date") else ""
+            title = str(item.get("title") or "").strip()
+            snippet = str(item.get("snippet") or "").strip()
+            site = str(item.get("site") or "").strip()
+            url = str(item.get("url") or "").strip()
+            title_md = f"[{title}]({url})" if (title and url) else (title or url)
+            src_tail = f" _(来源: {site})_" if site else ""
+            body_md = f"{title_md} — {snippet}" if (title_md and snippet) else (title_md or snippet)
+            lines.append(f"- **`[G{idx}]` {dim}**{dt} {body_md}{src_tail}")
+        lines.append("")
+
+    # Section 5 (optional): Mid-week Checks & Weekend Review
+    if checks or rev:
+        lines.append(_sec("周中分支巡检与周末概率校准复盘"))
+        lines.append("")
+        if checks:
+            lines.append("### 周中分支巡检记录")
+            for idx, c in enumerate(checks, start=1):
+                reg_tag = f" · 激活分支：`{c['active_regime']}`" if c.get("active_regime") else ""
+                lines.append(
+                    f"{idx}. **[{c.get('severity')}]** {c.get('check_time')} · 现价 ¥{_fmt_num(c.get('current_price'))} "
+                    f"({_fmt_num(c.get('pct_since_pred'), '%', signed=True)}){reg_tag} — {c.get('summary')}"
+                )
+                ph_list = c.get("pillar_health") or []
+                if ph_list:
+                    ph_txt = "；".join(
+                        f"`{p.get('pillar_id')}` {p.get('status')}" + (f"({p.get('note')})" if p.get("note") else "")
+                        for p in ph_list
+                        if isinstance(p, dict)
+                    )
+                    if ph_txt:
+                        lines.append(f"   - **承重支柱健康度**：{ph_txt}")
+                ag = c.get("action_guide") if isinstance(c.get("action_guide"), dict) else None
+                if ag and ag.get("label"):
+                    pb_tag = f" · 对照：{ag['matched_playbook']}" if ag.get("matched_playbook") else ""
+                    lines.append(f"   - **纪律操作指南**（`{ag['label']}`{pb_tag}）：{ag.get('detail') or '--'}")
+            lines.append("")
+        if rev:
+            lines.append("### 周末客观概率校准复盘")
+            an = rev.get("analytics") if isinstance(rev.get("analytics"), dict) else {}
+            pcal = an.get("popperian_calibration") if isinstance(an.get("popperian_calibration"), dict) else {}
+            cal_tail = ""
+            if pcal:
+                cal_tail = (
+                    f" · 兑现分支：`{pcal.get('realized_regime_label') or pcal.get('realized_regime')}` "
+                    f"(先验赋权 {_fmt_num(pcal.get('realized_branch_prob_pct'), '%', digits=1)}) "
+                    f"· Brier 校准分：**{_fmt_num(pcal.get('brier_score'), digits=3)}**"
+                )
+            lines.append(
+                f"- **实盘涨跌幅**：{_fmt_num(rev.get('actual_pct'), '%', signed=True)} · "
+                f"方向命中：{'是' if rev.get('direction_hit') else '否'} · "
+                f"区间命中：{'是' if rev.get('range_hit') else '否'}{cal_tail}"
+            )
+            lines.append(
+                f"- **角色评分**：立论 {rev.get('bull_score', '--')} / 压测 {rev.get('bear_score', '--')} / 终裁 {rev.get('judge_score', '--')}"
+            )
+            stress_aud = an.get("stress_audit") if isinstance(an.get("stress_audit"), list) else []
+            if stress_aud:
+                sa_txt = "；".join(
+                    f"`{sa.get('pillar_id')}` [{sa.get('outcome_label') or sa.get('outcome')}] {sa.get('note') or ''}".strip()
+                    for sa in stress_aud
+                    if isinstance(sa, dict)
+                )
+                if sa_txt:
+                    lines.append(f"- **压测混淆矩阵归因**：{sa_txt}")
+            lines.append("")
+            if rev.get("review_markdown"):
+                lines.append(str(rev["review_markdown"]).strip())
+                lines.append("")
+            lessons = rev.get("lessons") or []
+            if lessons:
+                lines.append("#### 沉淀防漏查核查项")
+                for ls in lessons:
+                    lines.append(f"- [{ls.get('scope', 'STOCK')} / {ls.get('category', 'GENERAL')}] {ls.get('lesson')}")
+                lines.append("")
+
+    # Final section: Run Logs & Token Usage
+    lines.append(_sec("完整运行日志与 Token 消耗明细"))
+    lines.append("")
+    if run_logs:
+        lines.append("### 推演执行日志")
+        lines.append("")
+        lines.append("| 时间 | 进度 | 步骤 | 日志内容 |")
+        lines.append("| --- | --- | --- | --- |")
+        for lg in run_logs:
+            ts = str(lg.get("ts") or "").replace("T", " ")
+            pct = f"{lg.get('pct')}%" if lg.get("pct") is not None else "--"
+            lines.append(
+                f"| {_esc_cell(ts)} | {pct} | {_esc_cell(lg.get('label') or lg.get('step'))} | {_esc_cell(lg.get('message'))} |"
+            )
+        lines.append("")
+    else:
+        lines.append("_该条记录未关联分步执行日志。_")
+        lines.append("")
+
+    calls = token_usage.get("calls") or []
+    if calls:
+        lines.append("### 模型调用 Token 明细")
+        lines.append("")
+        lines.append("| 阶段 | 提供商 | 模型 | 输入 Token | 输出 Token | 思考 Token | 总计 Token |")
+        lines.append("| --- | --- | --- | ---: | ---: | ---: | ---: |")
+        for c in calls:
+            lines.append(
+                f"| `{_esc_cell(c.get('stage'))}` | {_esc_cell(c.get('provider'))} | `{_esc_cell(c.get('model'))}` | "
+                f"{int(c.get('prompt_tokens') or 0):,} | {int(c.get('completion_tokens') or 0):,} | "
+                f"{int(c.get('thoughts_tokens') or 0):,} | {int(c.get('total_tokens') or 0):,} |"
+            )
+        lines.append("")
+
+    filename = _safe_filename(f"{stock_name}_{symbol}_{week_short}_v{version}") + ".md"
+    return filename, "\n".join(lines).strip() + "\n"
+
+
 def render_prediction_markdown(prediction: dict[str, Any]) -> tuple[str, str]:
-    """Render a complete prediction record (from data packet to run logs) into Markdown."""
+    """Render a complete prediction record (dual-mode: StressTest-Bayesian-V3 or legacy mad_v2) into Markdown."""
+    if str(prediction.get("architecture_ver") or "") == "stresstest_v3":
+        return _render_stresstest_v3_markdown(prediction)
     symbol = str(prediction.get("symbol") or "").strip()
     stock_name = str(prediction.get("stock_name") or symbol).strip()
     week_label = str(prediction.get("week_label") or "").strip()

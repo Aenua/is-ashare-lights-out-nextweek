@@ -1,8 +1,12 @@
 # Is A-Share Lights-Out Next Week? / 大A下周关灯吗？
 
-`is-ashare-lights-out-nextweek`
+`is-ashare-lights-out-nextweek` · **`StressTest-Bayesian-V3`**
 
-[English](#english) | [中文](#中文) | [PICO OS 6 Spatial XR (`pico-xr/`)](#pico-xr-en) | [PICO OS 6 空间计算版 (`pico-xr/`)](#pico-xr-zh) | [AI Agent Reference (`SKILL.md`)](SKILL.md) | [PICO XR Skills (`pico-xr/skills/`)](pico-xr/SKILL.md)
+[English](#english) | [中文](#中文) | [2nd-Wave De-Harnessing (`V3`)](#second-wave-en) | [第二次 Harness Debt 改版 (`V3`)](#second-wave-zh) | [PICO OS 6 Spatial XR (`pico-xr/`)](#pico-xr-en) | [PICO OS 6 空间计算版 (`pico-xr/`)](#pico-xr-zh) | [AI Agent Spec (`SKILL.md`)](SKILL.md) | [PICO XR Skills (`pico-xr/skills/`)](pico-xr/SKILL.md)
+
+> **Architecture Milestone — Second-Wave De-Harnessing (`StressTest-Bayesian-V3`, Dec 2026) / 第二次「消除脚手架技术债（Harness Debt）」架构改版**：
+> - **第一次 Harness Debt 改版（1st-Wave · 数据与环境层去拐杖化）**：废除前置小模型有损摘要（`fact_sheet`）、僵化行业搜索词模板、静态媒体分级贴纸与硬风险/日历迷信正则补丁，实现 45 源一手底稿 100% 无损直喂与轻量模型纯整数下标策展（`curate_unstructured_dossier`）。
+> - **第二次 Harness Debt 改版（2nd-Wave · 多智能体拓扑与概率定价层去拐杖化）**：面向 `Gemini 4 Carbon`、`ChatGPT Astra 3`、`Claude Opus 4.7` 等新一代原生深度思考旗舰，彻底废除强行五五开站队演戏的「双轮七步戏剧化多空辩论（`mad_v2`）」，重构为 **「全景无偏因果立论 → 无上限满血反事实极限压测（SSE 流式保活 + 按需实时联网反证 `[V1..Vk]` + 可选异构双模盲审）→ Python 零 Token 贝叶斯外部视角基准率锚定与连续三态赔率树终裁」**（`1 采集 → 2 立论 → 3 压测 → 4 终裁 → 5 结论`），配套 `TIER-01 / TIER-02` 多模型分层统计护栏、周中三态分支与承重支柱健康度巡检、以及周末多分类 **Brier 概率校准分** 与 **压测四象限混淆矩阵复盘**（100% 双轨无损兼容历史 `mad_v2` 档案）。
 
 ---
 
@@ -10,111 +14,114 @@
 
 ## English
 
-A local-first desktop and private web research workbench for **natural-week A-share market deliberation, two-round multi-agent blind cross-examination, deterministic risk verification, `T+1`-aware mid-week discipline auditing, empirical weekend attribution, and personal trading-logic archival**.
+A local-first Windows desktop, private web, and PICO OS 6 spatial research workbench for **natural-week A-share market deliberation, Popperian counterfactual stress-testing (`StressTest-Bayesian-V3`), zero-token Bayesian base-rate & MECE 3-regime payoff calibration, `T+1`-aware mid-week regime/pillar patrol, empirical weekend Brier attribution, and personal trading-logic archival**.
 
 > For AI coding agents, autonomous research harnesses, or developers adapting this architecture, a machine-oriented engineering specification is provided in [SKILL.md](SKILL.md), complementing [docs/architecture.md](docs/architecture.md).
 
 ---
 
-### I. Architectural Philosophy
+### I. Architectural Philosophy & Two-Wave Harness Debt Elimination
 
-Capital-market deliberation by large language models routinely fails along four structural fault lines: **sell-side optimism bias, single-context sycophancy, cost-basis anchoring, and unverified numerical hallucination**. This workbench addresses those failure modes not by exhorting models to "be careful," but by embedding probabilistic reasoning inside a deterministic Python **Environmental Harness**:
+Capital-market deliberation by large language models routinely fails along four structural fault lines: **sell-side optimism bias, partisan roleplay cherry-picking, personal cost-basis anchoring, and uncalibrated inside-view point predictions**. This workbench addresses those failure modes not by exhorting models to "be careful," but by embedding frontier reasoning inside a deterministic Python **Environmental Harness**:
 
-| Architectural Layer | Governing Principle | Realization in `lights-out` |
+| Architectural Layer | Governing Principle | Realization in `lights-out` (`StressTest-Bayesian-V3`) |
 | :--- | :--- | :--- |
-| **1. Deterministic Environmental Harness** | Entrust arithmetic, calendar boundaries, citation existence, price-band sanity, and `T+1` settlement rules exclusively to `<1ms` Python verifiers—while returning 100% of semantic relevance, risk reading, and source-authority judgment to frontier LLMs. | • **100% Lossless 45-Source Dossier + Index-Only Curation**: Structured tables and primary filings/transcripts (`[Q/T/C/F/R/A/M#]`) are assembled directly by Python; unstructured news, `24x7` telegraphs, and Round-1 web hits (`[N/W/G#]`) are curated by a fast integer-index-only LLM pass (`curate_unstructured_dossier`) with **zero text rewriting**.<br>• **0ms Mathematical Verifiers (`src/debate/verifiers.py`)**: Exact $\sqrt{t/5}$ ATR and 52-week `P10/P50/P90` volatility bands, pre-split ratio annotations and `>2.4x` numerical price-outlier alerts, `[ID]`/URL set-membership citation audits, and post-verdict support/resistance/range inversion repairs.<br>• **Settlement & Accounting Ledger**: 4-decimal cost basis, deterministic A-share `T+1` sellable-share replay, and append-only `usage_events` cost accounting via Gemini `usageMetadata`. |
-| **2. Physical Context Isolation & Two-Round Confrontation** | Enforce strict information walls where statistical bias arises, then compel direct cross-rebuttal under neutral audit. | • **Blind Round-1 Isolation (`Bull R1` ‖ `Bear R1`)**: Bull and Bear agents execute concurrently without seeing each other's arguments, user holdings, or historical lessons.<br>• **Non-Anchoring First Hearing (`Judge R1` → `Fact-Checker` → `Round 2`)**: `Judge R1` is forbidden from issuing an early directional verdict; following on-demand external verification (`0–3` searches) and neutral numerical/semantic auditing, `Bull R2` and `Bear R2` confront each other's Round-1 theses before `Judge R2` adjudicates.<br>• **Post-Verdict Position Mapping (`Judge R2` → `Position Advice`)**: Personal share count and cost basis remain physically withheld until the objective market verdict is locked. |
-| **3. Prefix-Cache Alignment & Self-Purifying Memory** | Maximize implicit prefix-cache hits across blind calls while preventing historical post-mortems from degenerating into directional echo chambers. | • **Byte-Identical Shared `systemInstruction`**: All 7 blind deliberation calls share an identical lossless dossier prefix, activating **Implicit Prefix Caching** (90% cached-input discount on Gemini 2.5/3/4 tiers).<br>• **Falsifiable Non-Directional Checklist**: Weekend reviews audit prior memories against realized price action (`VALIDATED` renews TTL; `FALSIFIED`/`EXPIRED` auto-retires), quarantine directional or weekday superstitions, and expose surviving rules strictly to the Judge as a non-directional blind-spot checklist. |
+| **1. Deterministic Environmental Harness & `0`-Token Bayesian Base-Rate Anchor** | Entrust arithmetic, calendar boundaries, empirical reference-class priors, citation existence, MECE payoff continuity, and `T+1` settlement rules exclusively to `<1ms` Python verifiers—while returning 100% of causal synthesis and risk reading to frontier LLMs. | • **100% Lossless 45-Source Dossier + Index-Only Curation**: Structured tables and primary filings/transcripts (`[Q/T/C/F/R/A/M#]`) are assembled directly by Python; unstructured news, `24x7` telegraphs, and Round-1 web hits (`[N/W/G#]`) are curated by a fast integer-index-only LLM pass (`curate_unstructured_dossier`) with **zero text rewriting**.<br>• **`<1ms` Outside-View Priors & Mathematical Verifiers (`src/debate/verifiers.py`)**: Exact $\sqrt{t/5}$ ATR volatility scaling, empirical rolling $t$-day **Bayesian Base-Rate Priors** (`compute_bayesian_base_rate` over 252 daily bars), pre-split price annotations, `[ID]`/URL set-membership audits (`[Q..G#]` + `[V1..Vk]`), and contiguous MECE 3-Regime Payoff reconciliation (`compute_bayesian_payoff_ledger`).<br>• **Settlement & Cost Ledger**: 4-decimal cost basis, deterministic A-share `T+1` sellable-share replay (with post-`15:00` session rollover), and append-only `usage_events` cost accounting via `usageMetadata`. |
+| **2. Popperian Falsification Topology (`Holistic Thesis → Uncapped Stress-Test → Bayesian 3-Regime Arbiter`)** | Replace theatrical 50/50 Bull-vs-Bear bickering (`Harness Debt`) with unbiased causal pillar synthesis, uncapped counterfactual pre-mortem falsification, and outside-view Bayesian updating—strictly isolated from personal holdings. | • **Node 2 Holistic Thesis (`thesis_architect`)**: Synthesizes all 45 feeds without partisan blinders into magazine-grade editorial prose + `4` weighted falsifiable pillars (`P1..P4`, $\sum w_i = 100$), physically blind to user holdings and historical memories.<br>• **Node 3 Full-Power Stress Tester (`stress_tester`, `thinking_budget=-1`)**: Streams uncapped deep reasoning over SSE (`:streamGenerateContent?alt=sse` + `includeThoughts: True`) + targeted live web verification (`[V1..Vk]`), running direction-symmetric counterfactual pre-mortems (`✓ SURVIVED` / `⚠ WEAKENED` / `✗ FALSIFIED`) with optional heterogeneous cross-model auditing (`stress_tester_provider`).<br>• **Node 4 Bayesian 3-Regime Arbiter (`regime_arbiter`) → Node 5 `Position Advice`**: Updates the Python historical base-rate prior by weighted pillar survival into a seamless 3-Regime Scenario Tree (`BULL_BREAKOUT`, `BASE_REGIME`, `BEAR_BREAKDOWN`), computing exact $E[R]$ and Payoff Asymmetry Ratio before mapping onto personal holdings. |
+| **3. Prefix-Cache Alignment, Multi-Model Tier Guardrails & Brier-Calibrated Memory** | Maximize implicit prefix-cache hits across blind stages, protect second-tier BYOK models against extreme variance, and grade probability forecasts via proper scoring rules. | • **Byte-Identical Shared `systemInstruction`**: All 3 blind deliberation calls share an identical lossless dossier prefix, activating **Implicit Prefix Caching** (`90%` cached-input discount on Gemini 2.5/3/4 tiers) while cutting serial LLM hops from `7` to `3`.<br>• **Tier-Aware BYOK Guardrails (`TIER-01` vs. `TIER-02`)**: Frontier flagships (`Gemini / ChatGPT / Claude`) run unthrottled; second-tier models (`Kimi / Qwen / DeepSeek / GLM / Doubao`) automatically receive decoupled search-to-JSON degradation, `20%` Empirical Bayes shrinkage toward historical base rates, and citation-required `FALSIFIED` gates—governed by *"lower-tier models never auto-audit higher-tier primaries"* with 100% automatic fail-safe fallback.<br>• **Brier Calibration & Self-Purifying Checklist**: Weekend reviews compute multi-class **3-Regime Brier Scores** and a 4-quadrant **Stress Confusion Matrix**, retiring falsified memories and exposing surviving rules strictly to the Arbiter. |
 
-#### 1. Epistemology of Multi-Agent Debate: Orthogonal Recall & Falsification vs. Naive Roleplay
+<a id="second-wave-en"></a>
 
-Naive "Bull vs. Bear" roleplay—merely instructing two LLM instances to argue opposing stances—frequently degenerates into pseudoscientific theater. Empirical multi-agent research and buy-side investment practice expose three inherent traps in unverified debate, each of which must be neutralized structurally:
+#### 1. Why Theatrical "Bull vs. Bear" Debate Became Harness Debt: Popperian Pre-Mortem & Reference-Class Forecasting
 
-| Pathology of Naive LLM Debate | Failure Mechanism in Financial Markets | Structural Countermeasure in `lights-out` |
+In early 2023–2024 agent architectures, instructing two LLM instances to roleplay opposing "Bull" and "Bear" personas across multiple rounds compensated for shallow single-pass attention. However, empirical A/B/C testing with frontier native-thinking models (`Gemini 4 Carbon`, `ChatGPT Astra 3`, `Claude Opus 4.7`) across live A-share securities (`招商南油 601975`, `高德红外 002414`, `中国海防 600764`, `航天彩虹 002389`) demonstrated that **forced two-round adversarial roleplay has itself degenerated into Harness Debt**:
+
+| Failure Mode of Legacy 2-Round Bull/Bear Debate (`mad_v2`) | Empirical Distortion Observed on Live A-Share Dossiers | Structural Remedy in `StressTest-Bayesian-V3` |
 | :--- | :--- | :--- |
-| **1. False Balance (Forced Symmetry)** | Real equities are rarely `50/50`: a deteriorating breakdown may be `90%` bearish vs. `10%` bullish. Forcing both roles to fabricate four equal-weight arguments inflates trivialities and causes the Judge to collapse most verdicts into muddy neutrality (`SIDEWAYS`). | • **Asymmetric Concession Protocol**: Round-1 prompts require honest downward adjustment of `stance_strength` and `confidence` when primary data is lopsided, plus mandatory self-disclosure of `weak_link`; Round-2 explicitly rewards `concessions` when claims are falsified rather than penalizing retreat. |
-| **2. Rhetoric Over 5-Day Base Rates** | Bearish warnings ("goodwill is 24% of equity!") always sound rhetorically prudent, even when the next impairment window is months away and the 5-day trigger probability is near zero—allowing chronic background flaws to drown imminent short-horizon catalysts. | • **Horizon-Scoped Calibration**: Every prompt and Judge rubric anchors strictly to the `remaining_trading_days` calendar window, $\sqrt{t/5}$ ATR bands, and imminent `key_watch_dates`, distinguishing unpriced 5-day marginal triggers from static background conditions. |
-| **3. Autoregressive Commitment vs. Same-Weights Echo** | Left to a single context, autoregressive decoding commits to whichever tone appears in its opening tokens (skewed heavily bullish by 90%+ Buy-rated A-share sell-side coverage); yet debating without ground-truth verification merely samples the same model weights twice. | • **Orthogonal High-Recall Scan + Raw-ID Falsification**: Round-1 isolation serves not as theatrical quarrel, but as **orthogonal recall** sweeping all 45 feeds from opposite priors; truth is then filtered—not argued—into existence by `<1ms` Python `[ID]`/ex-rights verifiers and the zero-stance `dispute_fact_check` auditor. |
+| **1. Partisan Cherry-Picking & Accounting-Blind Rhetoric** | Assigning a partisan persona hijacks `thoughtsTokenCount` into lawyerly distortion: the Bull cites a single-day main inflow while hiding a 10-day net outflow; the Bear mechanically screams *"PE-TTM 257x bubble!"* on defense/equipment manufacturers whose Q4 revenue delivery is seasonal—ignoring surging contract liabilities and inventory buildup in the exact same packet. | • **Unbiased Synthesis + Industry-Penetrating Stress Test**: `thesis_architect` inspects all 45 feeds holistically without a forced directional mask; `stress_tester` audits cross-table accounting consistency (contract liabilities/inventory vs. static `PE-TTM`, net charter rates vs. headline freight) and **must** stamp `✓ SURVIVED` when a pillar's data and horizon hold up. |
+| **2. Forced 50/50 Symmetry & Muddy Verdict Collapse** | Real market setups are rarely `50/50`. Forcing four arguments per side inflates minor background noise into theatrical crisis, nudging the Judge into uninformative verbal neutrality (`震荡磨人`) even when tail payoff skew is heavily positive or negative. | • **Contiguous MECE 3-Regime Payoff Tree & Skew Calibration**: Replaces binary winner-picking with a 3-branch probability distribution (`BULL_BREAKOUT` / `BASE_REGIME` / `BEAR_BREAKDOWN`). `reconcile_verdict_with_payoff` mathematically upgrades/downgrades flat verbal ratings whenever expected return $E[R]$ and Payoff Asymmetry Ratio exhibit heavy tail skew. |
+| **3. 7-Call Serial Topology Tax & `json_mode` Thought Starvation** | Splitting deliberation across `7` ceremonial turns (`Bull R1`, `Bear R1`, `Judge R1`, `Fact-Check`, `Bull R2`, `Bear R2`, `Judge R2`) under strict `responseMimeType: "application/json"` suppresses deep multi-hop thought chains or triggers 240s non-streaming HTTP timeouts on 20k+ token reasoning bursts. | • **3 Blind Calls + Uncapped SSE Streaming (`thinking_budget=-1`)**: Collapses blind reasoning from `7` calls to `3`, uses fenced JSON (`json_mode=False`) to unlock full native reasoning, and streams `stress_tester` via `:streamGenerateContent?alt=sse` (`includeThoughts: True`) so 20k–30k thought chains never drop connections. |
+| **4. Inside-View Base-Rate Neglect** | Narratives sound persuasive in isolation; without an empirical Outside-View anchor (Kahneman & Tetlock Reference-Class Forecasting), LLMs routinely assign `65%+` breakout probabilities to stocks whose historical 5-day breakout base rate is `19%`. | • **`0`-Token Python Bayesian Base-Rate Anchor (`compute_bayesian_base_rate`)**: Pre-computes rolling $t$-day empirical frequencies ($P_{\text{hist}}(\text{Bull / Base / Bear})$) from 252 daily bars in `<1ms` and requires `regime_arbiter` to justify every posterior probability shift ($\Delta P$) strictly via surviving pillars. |
 
-> **Epistemic Boundary**: In financial econometrics, a single 5-trading-day window sits in a low signal-to-noise band between microstructure momentum and quarterly fundamental realization. This workbench is engineered as an **anti-bias stress-testing and execution-discipline harness**—asymmetric downside protection via pre-committed invalidation lines and `T+1` guardrails—rather than a deterministic price oracle.
+> **Epistemic Boundary**: In financial econometrics, a single 5-trading-day window sits in a noisy band between microstructure momentum and quarterly fundamental realization. This workbench is engineered as an **anti-bias stress-testing, probability-calibration, and `T+1` execution-discipline harness**—asymmetric downside protection via pre-committed falsification lines—rather than a deterministic price oracle.
 
-#### 2. Unleashing Frontier Reasoning & Avoiding Harness Debt
+#### 2. Chronicle of Two-Wave De-Harnessing & Multi-Model BYOK Tiering (`TIER-01` vs. `TIER-02`)
 
-**Harness Debt** arises when engineers erect heavy cognitive crutches to compensate for early, weaker models—lossy pre-summarization stages, rigid keyword templates, micro-scripted reasoning chains, and mandatory tool loops—that subsequently **blindfold and throttle frontier reasoning models** as model intelligence scales. `lights-out` explicitly strips away cognitive crutches while retaining only objective environmental verifiers:
+**Harness Debt** accumulates whenever rigid engineering scaffolding built to babysit yesterday's weak models ends up **throttling or distorting today's frontier reasoning models**. `lights-out` has executed two deliberate waves of de-harnessing:
 
-| Legacy "Cognitive Crutch" *(Harness Debt Avoided)* | Why It Throttles Frontier Models | Aging-Proof Design in `lights-out` *(Appreciates with Model Scaling)* |
+| De-Harnessing Wave | Retired Cognitive Crutch *(Harness Debt Removed)* | Aging-Proof Architecture in `lights-out` *(Scales with Frontier Intelligence)* |
 | :--- | :--- | :--- |
-| **Pre-Debate Weak-Model Digest (`fact_sheet` LLM Summary)** | Caps the flagship model's analytical ceiling at whatever subtle cross-table anomalies (e.g., contract-liability vs. OCF divergence) the cheap summarizer discarded, while adding serial latency. | **100% Lossless Raw Dossier**: Ablated completely. The frontier model inspects all 45 quantitative tables, primary filings, and 2,000-char management Q&A transcripts verbatim under one cached `systemInstruction`. |
-| **Rigid Sector Keyword Templates & Post-Search Regex Filters** | Forces brittle boilerplate queries across radically different industries, silently deletes valid indirect macro/maritime/supply-chain facts lacking stock-name substrings, and mislabels un-whitelisted official ministries or procurement portals with static media-tier dictionaries. | **Autonomous Hypothesis Search, Index-Only Curation & Domain-Transparent Grounding**: Search models explore 1–2 true pricing variables and preserve unpolluted Round-2 macro/supply-chain questions; `curate_unstructured_dossier` selects `[N]/[W]/[G]` purely by integer index (zero rewrite); true source domains (`site` + `domain`) are exposed behind opaque Google grounding redirects so `gemini-4-carbon` weighs source authority natively. |
-| **Regex Risk/Dogma Scanners & Blind n-Gram Deduplication** | Keyword risk scanners trigger false alarms on benign disclosures (`"0.0% pledge"`), while pure text n-gram Jaccard filters collapse templated disclosures whose actual numbers changed (e.g., updated shareholder counts). | **Physics & Arithmetic in Python, Semantics in LLMs**: All regex risk/superstition patches are removed; Python enforces numerical invariance (never collapsing two disclosures whose Arabic number sets differ) while frontier models judge semantic risk and classify `STRUCTURAL` vs. `OBSERVATION` lessons directly. |
-| **Uniform Thinking Throttles or Micro-Scripted Factor Weights** | Dictating fixed heuristic weights or choking reasoning tokens prevents frontier thinking models from performing deep multi-hop causal synthesis across conflicting feeds. | **Uncapped Native Thinking Where Synthesis Matters**: `thoughtsTokenCount` runs uncapped across all 7 deliberation, audit, and empirical review calls—capped (`thinking_budget=512~1024`) strictly on index curation, mechanical post-verdict mapping (`position_advice`), and fast intraday checks. |
-| **Prompt-Based Self-Policing of Math & Settlement Rules** | Wastes reasoning capacity on square-root arithmetic, `[ID]` bookkeeping, and `T+1` share counting where probabilistic tokens remain error-prone. | **Pure Environmental Boundaries**: Python never dictates *how* the model weighs valid evidence; Python enforces *only* external physical truth ($\sqrt{t/5}$ bands, `[ID]` existence, pre-split flags, `T+1` ledger law, and weekend empirical falsification). |
+| **Wave 1: Data & Environment De-Harnessing** | • Pre-debate weak-model `fact_sheet` LLM summarization<br>• Rigid sector search-keyword templates & post-search stock-name substring filters<br>• Static media-domain tier dictionaries (`[一般网媒]` stickers)<br>• Brittle regex risk-word scanners (`"0.0% pledge"` false alarms) & blind 4-gram text deduplication | • **100% Lossless 45-Source Raw Dossier** under one shared `systemInstruction`<br>• **Autonomous Hypothesis Search + Integer-Index-Only Curation** (`curate_unstructured_dossier`, `0` text rewriting) + transparent `(site, domain, URL)` provenance<br>• **Numeric-Set Invariance in Python; Semantic Risk in LLMs** |
+| **Wave 2: Topology & Calibration De-Harnessing (`StressTest-Bayesian-V3`)** | • Theatrical 2-round, 7-call forced Bull-vs-Bear roleplay (`mad_v2`)<br>• `responseMimeType: "application/json"` thought suppression & non-streaming timeout bottlenecks<br>• Unanchored inside-view point verdicts without expected-value math<br>• One-size-fits-all prompt assumptions across disparate BYOK model tiers | • **3-Call Popperian Pipeline** (`Holistic Thesis → Uncapped SSE Stress-Test → Bayesian 3-Regime Arbiter`)<br>• **`0`-Token Python Empirical Base-Rate Anchor + Contiguous MECE Payoff Ledger** ($E[R]$, Payoff Asymmetry Ratio, plain-language human interpretations)<br>• **Tier-Aware Multi-Model Guardrails (`TIER-01` vs. `TIER-02`) & Heterogeneous Cross-Model Stress-Testing**<br>• **100% Dual-Track SQLite Compatibility** (all legacy `mad_v2` 6-node reports remain intact and readable) |
+
+##### Multi-Model Tiering & Multi-Key Collaboration Protocol (`src/config.py` · `src/debate/engine.py`)
+
+- **`TIER-01` Frontier Flagships (`Gemini 4 Carbon`, `ChatGPT Astra 3`, `Claude Opus 4.7`)**: Full uncapped reasoning + native live search grounding. When `2+` flagship API keys are configured, setting **Stress-Tester Collaboration (`stress_tester_provider`)** to `Auto Heterogeneous` routes Step 2 (`stress_tester`) to an independent model family (e.g., `Claude Opus 4.7` stress-testing `Gemini 4 Carbon`'s thesis) to break single-family blind spots—with **zero-interruption automatic fallback** to the primary engine on any upstream timeout or quota error.
+- **`TIER-02` Contender Models (`Kimi`, `Qwen`, `DeepSeek`, `Zhipu GLM`, `Volcengine Doubao`)**: Automatically protected by three deterministic Python guardrails:
+  1. **Decoupled Search-to-JSON Degradation (`allow_search_degrade`)**: Prevents tool-call + fenced-JSON formatting crashes.
+  2. **`20%` Empirical Bayes Shrinkage & Tail Clamping**: Regularizes posterior probabilities toward the stock's empirical base rate ($p_{\text{adj}} = 0.80\,p_{\text{LLM}} + 0.20\,P_{\text{hist}}$) and clamps extreme tail scenarios within $\pm 2.85\,\text{ATR}_t$.
+  3. **Citation-Required Falsification Gate**: Downgrades any ungrounded `FALSIFIED` stamp lacking a verified `[Q..G#]` / `[V#]` reference ID to `WEAKENED`, preventing reckless ungrounded kills.
+  4. **Asymmetric Supervision Law (*"Lower-Tier Never Auto-Audits Higher-Tier"*)**: In `auto` mode, a `TIER-02` key will never be auto-assigned to audit a `TIER-01` primary model (unless explicitly selected by the user).
 
 ---
 
-### II. Complete Lifecycle Workflows: Deliberation, Mid-Week Check & Weekend Review
+### II. Complete Lifecycle Workflows: 5-Node Deliberation, Mid-Week Patrol & Weekend Brier Review
 
 Every security and ISO natural week (`YYYY-Www`, bounded strictly to Friday `15:00` market close) is consolidated into a single **Natural-Week Dossier (`v1 → v2 → v3…`)**.
 
-#### 1. Natural-Week Deliberation Workflow (`推演` · `src/debate/engine.py`)
+#### 1. Natural-Week 5-Node Deliberation Workflow (`推演` · `1 采集 → 2 立论 → 3 压测 → 4 终裁 → 5 结论`)
 
-When invoked after Friday `15:00`, across the weekend, or before Monday `09:30`, the engine targets the full upcoming 5-day trading week (`t = 5`). When invoked mid-week (Monday `15:00` through Friday `14:59`), it automatically infers the remaining `1..4` trading days ending that Friday and scales volatility bands by $\sqrt{t/5}$.
+When invoked after Friday `15:00`, across the weekend, or before Monday `09:30`, the engine targets the full upcoming 5-day trading week (`t = 5`). When invoked mid-week (Monday `15:00` through Friday `14:59`), it automatically infers the remaining `1..4` trading days ending that Friday and scales volatility bands and empirical base rates to horizon $t$.
 
-| Step | Stage Key | Executing Component | Input Visibility | Deterministic & Analytical Operations |
+| UI Node | Stage Key | Executing Component | Input Visibility & Isolation | Deterministic & Analytical Operations |
 | :---: | :--- | :--- | :--- | :--- |
-| **1** | `data_fetch` | `market_intel.py` / `kline.py` | 33 stock + 12 market public endpoints (`trust_env=False`) | Concurrently fetches all 45 primary feeds with 7-module `push2` failover, 3-tier K-line fallback, F10 balance-sheet enrichment, pre-split price tagging, and lossless candidate extraction for stock news & Cailianpress telegraph. |
-| **2** | `bocha_search` & `dossier_curation` | `GeminiSearchClient` → `curate_unstructured_dossier` | Stock identity, 45-source known announcements & raw `[N]/[W]/[G]` candidates | Runs 3 parallel Google Search grounded calls (corporate catalysts/Q&A, counter-consensus risks, global supply-chain/sector signals) with domain-first URL matching, followed by a fast index-only LLM pass (`keep_news`, `keep_telegraph`, `keep_web`) that deduplicates and curates `[N]`, `[W]`, and `[G1]~[Gn]` with zero text rewriting or brittle keyword/source-tier heuristics. |
-| **3** | `fact_sheet` | `verifiers.py` / `prompts.py` | Complete 45-source packet + `[G1]~[Gn]` | `0ms`, `0`-token Python mathematical pass: computes $\sqrt{t/5}$ ATR & `P10/P50/P90` reference bands, flags pre-split & `>2.4x` numerical price outliers, and seals one byte-identical shared dossier prefix. |
-| **4** | `round1_research` | `bull_r1` ‖ `bear_r1` → `verifiers.py` | Shared dossier prefix only *(blind to opponent, holdings & memories)* | Parallel independent thesis construction (`3–5` cited arguments + honest `weak_link`), immediately audited in `<1ms` by `verify_claims_against_dossier` for fabricated `[ID]`s, ungrounded numbers, and pre-split price misuse. |
-| **5** | `judge_r1` | `judge_r1` | Shared dossier + `Bull R1` + `Bear R1` + R1 citation audit + Judge checklist | Strictly non-anchoring first hearing: identifies consensus facts, formalizes core disputes, poses mandatory cross-examination questions to each side, and emits `0–3` external `followup_queries` (`[]` when existing evidence suffices). |
-| **6** | `bocha_followup` & `fact_check` | `GeminiSearchClient` → `dispute_fact_check` | Core disputes + raw dossier IDs + optional R2 web results | Executes `0` web calls if no external blind spots remain (or `1–3` parallel targeted searches), followed by a zero-stance Neutral Fact-Checker auditing whether cited IDs were numerically or causally distorted. |
-| **7** | `round2_debate` & `judge_r2` | `bull_r2` ‖ `bear_r2` → `judge_r2` → `verifiers.py` | Full R1 theses + Judge R1 questions + Neutral Fact-Check + R2 citation audit | Direct cross-rebuttal, mandatory question responses, and honest concessions; R2 citation audit; final blind adjudication (`lights_rating`, `expected_direction`, range, support/resistance, `invalidation_triggers`) clamped by `enforce_verdict_guardrails`. |
-| **8** | `position_advice` | `position_advice` (`thinking_budget=1024`) | Locked `Judge R2` verdict + SQLite `trades` ledger snapshot | Maps the locked objective verdict onto the user's actual share count, 4-decimal average cost, and board lot rules across 4 contingency branches (`breakout`, `breakdown`, `sideways`, `risk_control_line`). |
+| **1 · Gather** (`采集`) | `data_fetch` → `dossier_curation` → `bayesian_prior` | `market_intel.py` / `GeminiSearchClient` / `verifiers.py` | 45 primary feeds (`trust_env=False`) + 3-way grounded search → `[N/W/G1..Gn]` | Concurrently fetches 33 stock + 12 market feeds; curates `[N]/[W]/[G]` strictly by integer index (`0` text rewrite); computes `<1ms` $\sqrt{t/5}$ volatility bands, pre-split outlier alerts, and **rolling $t$-day empirical Bayesian base rates** (`compute_bayesian_base_rate`), sealing one byte-identical shared `systemInstruction`. |
+| **2 · Thesis** (`立论`) | `thesis_architect` | Primary reasoning LLM (`thinking_budget=8192`) → `audit_stage_citations` | Shared 45-source + `[G#]` prefix **only** *(blind to holdings & memories)* | Synthesizes cross-table price/volume, chip overhang, multi-day institutional vs. retail flows, accounting seasonality, and macro liquidity into editorial `thesis_narrative` + `4` weighted pillars (`P1..P4`), each declaring an explicit plain-language `falsifiable_premise`. Audited in `<1ms` for citation validity. |
+| **3 · Stress** (`压测`) | `stress_tester` | Uncapped primary or heterogeneous LLM (`thinking_budget=-1` SSE) → `compute_pillar_stress_survival` | Shared prefix + `Thesis` + Step-1 citation audit *(blind to holdings & memories)* | Streams uncapped deep reasoning over SSE + on-demand live web search (`web_verifications` paired with `[V1..Vk]` URLs) to execute direction-symmetric counterfactual pre-mortems (`UP` checks bull traps/overhang; `DOWN` checks short-squeeze catalysts; `SIDEWAYS` checks breakout triggers), stamping each pillar `✓ SURVIVED` / `⚠ WEAKENED` / `✗ FALSIFIED` and surfacing `unpriced_tail_risks`. |
+| **4 · Arbiter** (`终裁`) | `regime_arbiter` | Primary reasoning LLM (`thinking_budget=8192`) → `compute_bayesian_payoff_ledger` | Shared prefix + `Thesis` + `Stress` + `[V#]` + **Python Bayesian Prior** + Arbiter checklist *(blind to holdings)* | Anchors on historical base rates and weighted pillar survival to output a contiguous MECE 3-Regime Tree (`BULL_BREAKOUT`, `BASE_REGIME`, `BEAR_BREAKDOWN`) with observable intraday `trigger_condition`s; Python reconciles S/R alignment, exact $E[R]$, Payoff Asymmetry Ratio, `TIER-02` Bayes shrinkage, and plain-language interpretations. |
+| **5 · Verdict** (`结论`) | `position_advice` | Primary LLM (`thinking_budget=1024`) + Dual-Track SQLite Persistence | Locked `Arbiter` verdict & 3-Regime Payoff + SQLite `trades` ledger snapshot | Maps the locked objective verdict onto the user's real share count, 4-decimal cost basis, and board lot rules across 4 `T+1` contingency branches, persisting both native V3 columns (`thesis_json`, `stress_test_json`, `arbiter_json`) and compatibility mirrors (`compat_bull/bear/judge`). |
 
-#### 2. Mid-Week Discipline Check & Deep Revision (`周中快检 / 更新推演` · `src/tracking/midweek.py`)
+#### 2. Mid-Week 3-Regime & Pillar-Health Discipline Check (`周中快检 / 更新推演` · `src/tracking/midweek.py`)
 
 Designed for intraday or post-close execution during the active week without corrupting the blind integrity of future deliberations:
 
 | Phase | Mechanism | Hard Guardrails & Behavioral Guarantees |
 | :--- | :--- | :--- |
-| **1. Incremental Pulse Acquisition** | Concurrent Level-1 quote snapshot (`fetch_tencent_quotes`), latest exchange filings, stock news, latest Cailianpress telegraph, and 1 targeted web search. | Computes exact `pct_since_pred` from the prediction's anchor price and flags deterministic breaches of `support_price`, `resistance_price`, or `±5%` single-day swings. |
-| **2. Deterministic `T+1` Ledger Replay** | `compute_t1_position_snapshot(db, code, price, as_of_date)` replays chronological `INIT / BUY / SELL / DIVIDEND / BONUS` rows up to the session date. | Separates total holdings into `sellable_shares` (settled prior to today) and `t1_locked_shares` (bought today under A-share `T+1` settlement). |
-| **3. Blind Summary vs. Personal Action Split** | Lightweight model (`gemini-4-neon` or `deepseek-chat`) evaluates thesis validity against the locked `position_advice` playbook. | `summary` must remain 100% objective and free of personal cost/share figures; personal position guidance is confined strictly to `action_detail`. |
-| **4. 7-Code Deterministic Discipline Matrix** | `_build_disciplined_action_guide` post-processes model output into one of 7 canonical codes: `HOLD_WAIT`, `EMPTY_WAIT`, `WATCH_BUY`, `PARTIAL_TAKE_PROFIT`, `DEFENSIVE_TRIM`, `T1_LOCKED_HOLD`, or `PAUSE_AND_REVISE`. | • Forcibly blocks `WATCH_BUY` if `severity == BLACK_SWAN`, `recommend_revision == True`, or original rating is bearish (`关灯预警` / `关灯吃面`).<br>• Forcibly blocks sell codes when `shares == 0`, and converts same-day sell recommendations into `T1_LOCKED_HOLD` whenever `sellable_shares == 0` and `t1_locked_shares > 0`. |
-| **5. Tier-2 Deep Revision (`v2+`)** | Optional `run_midweek_revision` or full re-deliberation appends `v2 / v3` under the same `root_id` natural-week stack. | Preserves `v1` intact for weekend counterfactual comparison (`v1` initial anchor vs. post-revision execution). |
+| **1. Incremental Pulse & Mandatory Grounded Search** | Concurrent Level-1 quote (`OHLC`, turnover, amount), intra-week daily bars, fresh filings/news/telegraph, and `1` mandatory live web verification. | Computes exact `pct_since_pred` from the prediction's anchor price, filters out prior-week stale news, and flags intraday pierces or closes beyond `support_price` / `resistance_price`. |
+| **2. Post-`15:00` Aware `T+1` Ledger Replay** | `compute_t1_position_snapshot` replays `INIT / BUY / SELL / DIVIDEND / BONUS` rows and automatically rolls settlement forward once `15:00` CST close passes. | Separates holdings into `sellable_shares` and `t1_locked_shares`, while tracking `shares_at_prediction` and `trades_since_prediction`. |
+| **3. 3-Regime Realization & Pillar-Health Patrol** | Lightweight model (`gemini-4-neon` or `deepseek-chat`) classifies `active_regime` (`BULL_BREAKOUT / BASE_REGIME / BEAR_BREAKDOWN`) and grades load-bearing pillars `P1..P4` (`INTACT / CHALLENGED / BROKEN`). | • `summary` remains 100% objective (zero personal cost/share leakage).<br>• **Broken-Pillar Circuit Breaker**: If **any** load-bearing (`SURVIVED`/`WEAKENED`) pillar is graded `BROKEN`, Python deterministically forces `recommend_revision = True`, `trigger_hit = 1`, and upgrades `NORMAL → WARNING` even before price breaches support. |
+| **4. 7-Code Deterministic Discipline Matrix & `v2+` Stack** | `_build_disciplined_action_guide` maps actions into `HOLD_WAIT`, `EMPTY_WAIT`, `WATCH_BUY`, `PARTIAL_TAKE_PROFIT`, `DEFENSIVE_TRIM`, `T1_LOCKED_HOLD`, or `PAUSE_AND_REVISE`. | Blocks `WATCH_BUY` on `BLACK_SWAN` / `recommend_revision` / bearish ratings; blocks sells on `0` shares; converts locked same-day sells into `T1_LOCKED_HOLD`. Deep revisions (`run_midweek_revision`) preserve 3-Regime `scenarios` and `v1` history intact. |
 
-#### 3. Weekend Open-Book Empirical Review & Memory Purification (`周末复盘` · `src/tracking/review.py`)
+#### 3. Weekend Open-Book Brier Calibration, Stress Audit & Memory Purification (`周末复盘` · `src/tracking/review.py`)
 
 Executed only after the target natural week closes on Friday `15:00` Beijing time (`ensure_natural_week_closed`), producing **one unified review** across the entire `v1 → v2 → …` version trajectory:
 
 | Analytical Dimension | Deterministic Computation (`Python`) | Open-Book Attribution & Purification (`weekly_review` Coach) |
 | :--- | :--- | :--- |
-| **1. Window & Intraday Anchor Calibration** | Caps K-lines strictly at natural-week Friday `until_date` (preventing post-holiday cross-week bar leakage). Predictions generated mid-session (`09:30–15:00`) anchor against their live snapshot price; post-close/weekend runs anchor against prior close. Each version `vk` is evaluated over its own remaining-day window. | Evaluates both **`v1` initial anchor accuracy** and **final version (`vN`) execution accuracy**, classifying mid-week revisions into `纠偏有效` (value-adding rescue), `改判带偏` (negative whipsaw), `维持命中`, or `未能挽回`. |
-| **2. Benchmark Excess Return (`Alpha`) & Adaptive ATR Thresholds** | Matches each security to its board index (`688* → sh000688` STAR 50, `300/301* → sz399006` ChiNext, `60* → sh000001` SSE, `00* → sz399001` SZSE), computes `alpha_pct = actual_pct - benchmark_pct`, and scales directional/sideways hit tolerances to the stock's own $\text{ATR}_{14}\sqrt{t/5}$. | Separates realized returns into **market/sector Beta**, **unforeseen intra-week events** (grounded via `collect_intraweek_facts` announcements, news & web verification), and **pre-week fundamental/chip thesis realization**—forbidding post-hoc storytelling. |
-| **3. Intra-Week Path & Playbook Tradability (`path_audit`)** | Inspects chronological daily `high / low / close` order against `support_price` and `resistance_price` to detect `STOPPED_OUT_WHIPSAW` (broke support intraday/mid-week before rebounding to a winning Friday close), `TARGET_REACHED`, or `BROKEN_DOWN`. | Audits whether the pre-week support/resistance corridor was actionable in live trading or whether stop-loss bandwidth was set inside normal ATR noise. |
-| **4. Closed-Loop Memory Falsification & Non-Directional Distillation** | Auto-expires stale rules past 30/60-day TTL (`expire_stale_memories_in_conn`), quarantines `OBSERVATION`-tier notes (`active = 0`), deduplicates repeats, and caps active stock rules at `6` (and global rules at `5`). | • **Reverse Audit (`memory_audits`)**: Grades existing active memories against this week's tape—`VALIDATED` (+1 count, renews TTL +60d), `FALSIFIED` or `EXPIRED` (auto-retires `active = 0`), or `IRRELEVANT`.<br>• **Checklist Distillation (`lessons`, `0–2` max, `[]` preferred)**: Emits strictly non-directional blind-spot verification items (`STRUCTURAL` vs. inactive `OBSERVATION`) injected **only** into `Judge R1/R2` (never into Round-1 Bull/Bear facts). |
+| **1. Multi-Class 3-Regime Brier Calibration (`evaluate_popperian_calibration`)** | Maps realized return into the contiguous 3-Regime tree (`BULL_BREAKOUT` / `BASE_REGIME` / `BEAR_BREAKDOWN`), computes exact 3-class **Brier Score** $\text{BS} = \sum_{k} (p_k - y_k)^2 \in [0, 2]$ (lower is sharper & better calibrated), expected-value error $R_{\text{actual}} - E[R]$, and aggregates `avg_brier_score` on the scoreboard. | Audits probability calibration (`HIGH_PROB_HIT` / `SECONDARY_REGIME_MATERIALIZED` / `TAIL_SURPRISE`) alongside per-version (`v1..vN`) directional & range accuracy (`纠偏有效` vs. `改判带偏`). |
+| **2. 4-Quadrant Stress-Tester Confusion Matrix (`stress_audit`)** | Pairs each pillar's pre-week stress stamp (`SURVIVED` / `WEAKENED` / `FALSIFIED`) with realized intra-week price & news outcomes; maps role scores (`立论 / 压测 / 终裁评分`). | Classifies every pillar stress call into **`TRUE_SURVIVAL` (`真金火炼`)**, **`TRUE_KILL` (`精准排雷`)**, **`FALSE_KILL` (`过度防卫误杀`)**, or **`MISSED_BLINDSPOT` (`漏检暗礁`)**, holding the Stress-Tester accountable against knee-jerk pessimism. |
+| **3. Benchmark Excess `Alpha`, Adaptive ATR & Whipsaw Path Audit** | Matches board benchmark (`688* → STAR 50`, `300/301* → ChiNext`, `60* → SSE`, `00* → SZSE`), scales hit bands by $\text{ATR}_{14}\sqrt{t/5}$, and audits daily `OHLC` order (`STOPPED_OUT_WHIPSAW` detection). | Separates realized returns into market/sector Beta, unforeseen intra-week filings/events (`collect_intraweek_facts`), and pre-week thesis realization. |
+| **4. Closed-Loop Memory Falsification & Non-Directional Distillation** | Auto-expires stale rules past 30/60-day TTL, quarantines single-sample `OBSERVATION` notes (`active = 0`), and caps active stock rules at `6` (`5` global). | Grades active memories (`VALIDATED` renews +60d; `FALSIFIED`/`EXPIRED` auto-retires) and distills `0–2` strictly non-directional blind-spot checks injected **only** into `regime_arbiter` (never contaminating Thesis or Stress stages). |
 
 ---
 
-### III. Prompt Architecture & Role Registry
+### III. Eight-Role Prompt Architecture & Live Hot-Reload Registry
 
-All prompts follow a two-layer contract managed in `src/prompts_registry.py` and `src/debate/prompts.py`:
-1. **Editable Role Instruction Layer**: Inspectable and customizable live via the top-right **`ⓘ` Architecture & Prompts Modal** (`GET / PUT /api/prompts`, `POST /api/prompts/reset`), persisted in SQLite `app_settings.prompt_overrides_json`.
-2. **Locked Environmental & Schema Layer**: Python automatically prepends the lossless 45-source shared prefix (for blind debate stages) and appends the deterministic JSON schema contract so user prompt tuning never breaks downstream parsing or prefix caching.
+All active V3 prompts follow a two-layer contract managed in `src/prompts_registry.py` and `src/debate/prompts.py`:
+1. **Editable Role Instruction Layer**: Inspectable and customizable live via the top-right **`ⓘ` Architecture & Prompts Modal** (`GET / PUT /api/prompts`, `POST /api/prompts/reset`), persisted in SQLite `app_settings.prompt_overrides_json` (any retired legacy `mad_v2` override keys are silently ignored).
+2. **Locked Environmental & Schema Layer**: Python automatically prepends the lossless 45-source shared prefix (for blind stages) and appends the deterministic JSON schema contract so user prompt tuning never breaks downstream parsing or prefix caching.
 
-| # | Prompt Key | Lifecycle Stage | Default Model Tier | Context Visibility & Isolation Boundary | Core Analytical Mandate & Locked Output Contract |
+| # | Prompt Key | Lifecycle Node | Default Model Slot | Context Visibility & Isolation Boundary | Core Analytical Mandate & Locked Output Contract |
 | :---: | :--- | :--- | :--- | :--- | :--- |
-| **0** | `_GEMINI_SEARCH_SYSTEM` *(internal)* | Search Hygiene | `gemini-4-neon` (`google_search`) | Stock identity + known 45-source announcements/anomalies | **Grounded Web Exploration**: Preserves native `groundingChunks` via brief grounding prose + fenced ```` ```json ```` output (with chunk rotation across multi-item same-domain hits); explores 1–2 pricing variables across domestic filings, exchange Q&A, and global supply chains → `{"items": [{title, date, site, domain, snippet, url, bucket}]}`. |
-| **1** | `bull_r1` | Round-1 Thesis (`立论`) | `gemini-4-carbon` | Shared 45-source + `[G#]` prefix **only** *(blind to Bear, holdings, memories)* | **Independent Bullish Case**: Extracts `3–5` causal arguments with mandatory `[ID]`/URL citations, forbids pre-split price misuse, honestly lowers confidence when fundamentals/flows are weak, and states own `weak_link` → `{stance_strength, core_thesis, points, weak_link, search_highlights}`. |
-| **2** | `bear_r1` | Round-1 Thesis (`立论`) | `gemini-4-carbon` | Shared 45-source + `[G#]` prefix **only** *(blind to Bull, holdings, memories)* | **Counter-Consensus Risk Case**: Breaks sell-side bullish bias to audit KDJ/weekly exhaustion, main-vs-retail flow divergence, AR/goodwill/OCF stress, EPS downgrades, lock-ups, pledges, and futures discount → `{stance_strength, core_thesis, points, weak_link, search_highlights}`. |
-| **3** | `judge_r1` | First Hearing (`一审`) | `gemini-4-carbon` | Shared prefix + `Bull R1` + `Bear R1` + Python R1 citation audit + non-directional checklist | **Non-Anchoring Cross-Examination**: Strictly forbidden from early directional verdict; verifies raw `[ID]` text before accusing distortion, isolates `consensus_facts` and `key_disputes`, poses mandatory questions to Bull & Bear, and outputs `0–3` `followup_queries` (`[]` if covered) → `{preliminary_observation, consensus_facts, key_disputes, questions_for_bull, questions_for_bear, followup_queries, evidence_audit}`. |
-| **4** | `dispute_fact_check` | Fact Audit (`一审`) | `gemini-4-carbon` | Shared prefix + `Judge R1` disputes + R1 claims + optional R2 web hits | **Zero-Stance Numerical & Semantic Audit**: Verifies disputed claims word-for-word against raw primary IDs, catches inverted causality, unit errors, and pre-split price confusion, and logs `unverified_gaps` without predicting direction → `{overall_verification, dispute_verifications}`. |
-| **5** | `bull_r2` | Cross-Rebuttal (`辩论`) | `gemini-4-carbon` | Shared prefix + full `Bear R1` + `Judge R1` questions + Neutral Fact-Check + R2 web hits | **Bullish Rebuttal & Concession**: Directly answers Judge R1 questions without repeating R1 text, dismantles Bear R1's top `2–3` claims, and honestly concedes falsified assumptions → `{rebuttals, answers_to_judge, concessions, updated_confidence, closing_statement}`. |
-| **6** | `bear_r2` | Cross-Rebuttal (`辩论`) | `gemini-4-carbon` | Shared prefix + full `Bull R1` + `Judge R1` questions + Neutral Fact-Check + R2 web hits | **Bearish Rebuttal & Concession**: Directly answers Judge R1 questions, pierces Bull R1's top `2–3` optimistic assumptions (priced-in catalysts, volume deficits, horizon mismatch), and concedes invalidated risks → `{rebuttals, answers_to_judge, concessions, updated_confidence, closing_statement}`. |
-| **7** | `judge_r2` | Final Verdict (`终审`) | `gemini-4-carbon` | Full 2-round record + Python R1/R2 citation audits + $\sqrt{t/5}$ volatility bands + checklist *(blind to holdings)* | **Rigid Blind Adjudication**: Locks 5-tier `lights_rating` (`吃大肉 / 小吃一口 / 震荡磨人 / 关灯预警 / 关灯吃面`), `expected_direction`, `expected_low_pct` / `expected_high_pct`, `support_price`, `resistance_price`, `3` quantifiable `invalidation_triggers`, `verdict_points`, and calendar-verified `key_watch_dates`. |
-| **8** | `position_advice` | Execution (`结论`) | `gemini-4-carbon` (`thinking_budget=1024`) | Locked `Judge R2` verdict + user's live position & 4-decimal cost snapshot | **Post-Verdict Contingency Mapper**: Never alters the locked market verdict; formats 4 scenario playbooks (`if_breakout_resistance`, `if_break_support`, `if_sideways`, `risk_control_line`) in `concise action (≤18 chars): quantitative trigger & lot execution detail` format. |
-| **9** | `midweek_check` | Mid-Week (`快检`) | `gemini-4-neon` *(or DeepSeek)* | Original verdict & playbook + live quote/filings/news/telegraph + `T+1` position snapshot | **Intraday Discipline Officer**: Keeps `summary` strictly objective (zero personal cost leakage), checks invalidation triggers, and maps `T+1` sellable shares onto the 7-code playbook action matrix → `{severity, trigger_hit, recommend_revision, summary, matched_events, action_code, matched_playbook, action_detail}`. |
-| **10** | `weekly_review` | Post-Mortem (`复盘`) | `gemini-4-carbon` | Full `v1..vN` trajectory + realized daily bars + Alpha + ATR/path audits + intra-week facts + active memories | **Empirical Attribution & Memory Purifier**: Separates Alpha vs. Beta vs. intra-week news, audits intra-week stop whipsaws, falsifies/retires bad memories via `memory_audits`, and distills `0–2` strictly non-directional blind-spot checklist items (`lessons`). |
+| **0** | `_GEMINI_SEARCH_SYSTEM` *(internal)* | Search Hygiene | `gemini-4-neon` (`google_search`, `tb=1024`) | Stock identity + known 45-source filings/anomalies | **Grounded Web Exploration**: Preserves native `groundingChunks` via brief prose + fenced ```` ```json ```` output (with same-domain chunk rotation); explores 1–2 pricing variables across filings, exchange Q&A, and global supply chains → `{"items": [{title, date, site, domain, snippet, url, bucket}]}`. |
+| **1** | `dossier_curation` | Node 1 (`采集`) | Cleaning fast model (`tb=512`, `0` rewrite) | Candidate `[N]` stock news, `[W]` `24x7` telegraph & `[G]` web hits + `custom_focus` | **Lossless Integer-Index Curator**: Deduplicates reposts and drops unrelated noise by outputting kept integer indices only (`keep_news`, `keep_telegraph`, `keep_web`), guaranteeing `0` character alteration of surviving primary texts. |
+| **2** | `thesis_architect` | Node 2 (`立论`) | Primary reasoning LLM (`tb=8192`) | Shared 45-source + `[G#]` prefix **only** *(blind to holdings & memories)* | **Holistic Causal Thesis Architect**: Synthesizes all 45 feeds without pre-assigned bull/bear bias into magazine-grade `thesis_narrative` (`180–260` chars with `[Q..G#]` citations), cross-table `raw_data_sanity_check`, and `4` weighted pillars (`P1..P4`) with explicit `falsifiable_premise` targets. |
+| **3** | `stress_tester` | Node 3 (`压测`) | Uncapped primary or heterogeneous LLM (`tb=-1` SSE + live search) | Shared prefix + `Thesis` + Step-1 citation audit *(blind to holdings & memories)* | **Full-Power Counterfactual Stress-Tester**: Runs direction-symmetric pre-mortem falsification across data/accounting seasonality, sample truncation, horizon mismatch, and chip liquidity; searches live counter-evidence (`web_verifications` → `[V1..Vk]`); stamps `SURVIVED / WEAKENED / FALSIFIED` honestly + `unpriced_tail_risks`. |
+| **4** | `regime_arbiter` | Node 4 (`终裁`) | Primary reasoning LLM (`tb=8192`) | Shared prefix + `Thesis` + `Stress` + `[V#]` + **Bayesian Base-Rate Prior** + Arbiter checklist *(blind to holdings)* | **Bayesian 3-Regime & Payoff Arbiter**: Updates outside-view historical base rates by pillar survival into contiguous `BULL_BREAKOUT / BASE_REGIME / BEAR_BREAKDOWN` scenarios with observable intraday `trigger_condition`s, `arbiter_narrative`, `bayesian_shift_reason`, `lights_rating`, S/R levels, and `invalidation_triggers`. |
+| **5** | `position_advice` | Node 5 (`结论`) | Primary LLM (`tb=1024`) | Locked `Arbiter` verdict & 3-Regime Payoff + live `trades` position snapshot | **Post-Verdict `T+1` Contingency Mapper**: Never alters the locked market verdict; formats 4 concise scenario playbooks (`if_breakout_resistance`, `if_break_support`, `if_sideways`, `risk_control_line`) tailored to share count, cost basis, and lot rules. |
+| **6** | `midweek_check` | Mid-Week (`快检`) | Fast grounded model (`tb=2048` + `google_search`) | Original verdict, pillars & playbook + live OHLC/filings/news/telegraph + `T+1` snapshot | **3-Regime & Pillar-Health Patrol Officer**: Classifies `active_regime`, grades `pillar_health` (`INTACT / CHALLENGED / BROKEN`), keeps `summary` 100% free of personal holdings, and maps `T+1` sellable shares onto the 7-code action matrix. |
+| **7** | `midweek_revision` | Revision (`修正`) | Primary reasoning LLM (`tb=8192` + search) | Prior version verdict/pillars + mid-week breach evidence & refreshed 45-source packet *(blind to holdings)* | **Deep 3-Regime Probability Reviser**: Audits broken vs. intact prior assumptions (`v1_audit`) and recalibrates the 3-Regime Scenario Tree, rating, and S/R corridor (`v2+`) for the remaining trading days of the week. |
+| **8** | `weekly_review` | Post-Mortem (`复盘`) | Primary reasoning LLM (uncapped + search) | Full `v1..vN` trajectory + realized daily bars + **Brier calibration** + Alpha/ATR/path audits + intra-week facts + active memories | **Brier Attribution, Stress Auditor & Memory Purifier**: Grades `thesis_score / stress_score / arbiter_score`, populates the 4-quadrant `stress_audit` (`TRUE_SURVIVAL / TRUE_KILL / FALSE_KILL / MISSED_BLINDSPOT`), falsifies bad memories via `memory_audits`, and distills `0–2` non-directional Arbiter checklist items. |
 
 ---
 
@@ -127,13 +134,14 @@ All 45 primary sources connect directly to public domestic financial endpoints (
 | Prefix | Domain | Origin | Citation & Verification Rule |
 | :---: | :--- | :--- | :--- |
 | `[Q#]` | Real-Time Quote & Valuation Snapshot | Tencent Level-1 Snapshot | Exact price, turnover, `PE(TTM)`, `PB`, circulating market cap |
-| `[T#]` | Technicals, CYQ Chips & Weekly Quantiles | Local NumPy/Python over 260d `qfq` K-lines | `MA/MACD/RSI/KDJ/BOLL/ATR`, CYQ 90% cost band, 52-week `P10/P50/P90` |
+| `[T#]` | Technicals, CYQ Chips, Quantiles & Bayesian Priors | Local Python over 260d `qfq` K-lines | `MA/MACD/RSI/KDJ/BOLL/ATR`, CYQ 90% cost band, 52w `P10/P50/P90`, rolling `1..5d` empirical base rates |
 | `[F#]` | Fundamentals, Valuation Percentiles & Consensus | Eastmoney Datacenter / F10 | Multi-period financials, 500d `PE/PB/PS` rank, peers, EPS revisions, broker & survey Q&A |
 | `[R#]` | Balance-Sheet & Governance Risk | Eastmoney Datacenter / F10 | AR/goodwill/contract liabilities, 90d lock-ups, pledges, insider & 5%+ holder plans |
 | `[C#]` | Micro-Structure Capital Flow & Ownership | Eastmoney / Sina Failover | 5d/10d daily main/super/retail flow, margin, holder count, top-10 institutions, LHB, block trades, CBs |
 | `[A#]` / `[N#]` / `[W#]` | Primary Filings, Security News & Telegraph | Eastmoney Filings / News / Cailianpress | Structured exchange announcements, plus verbatim stock news & `cls_telegraph` curated by integer index |
 | `[M#]` | Macro, Liquidity, Breadth & Derivatives | Tencent / Sina / Eastmoney / CLS Failover | Global indices, A50/FX, turnover & breadth, limit-up emotion, ~496 sector flows, `IF/IH/IC/IM` basis, macro |
-| `[G#]` | Grounded External Web Intelligence | `GeminiSearchClient` *(or Bocha/Tavily/Serper)* | Verbatim web facts with explicit `(site, domain, URL)` provenance for native LLM authority weighting |
+| `[G#]` | Round-1 Grounded External Web Intelligence | `GeminiSearchClient` *(or Bocha/Tavily/Serper)* | Verbatim pre-deliberation web facts with explicit `(site, domain, URL)` provenance in shared Node-1 dossier |
+| `[V#]` | Node-3 Stress-Tester Live Counter-Evidence (`压测新证`) | `stress_tester` live grounded search | On-demand counter-evidence facts paired deterministically with grounding URLs (`[V1]~[Vk]`) and one-click UI jump |
 
 #### 2. Stock-Specific Primary Feeds (33 Sources)
 
@@ -280,45 +288,55 @@ Set-Location .\pico-xr
 
 ## 中文
 
-一款面向个人投资者的本地优先桌面与私有 Web 投研工作台，专注于 **A 股自然周盲测对抗推演、确定性环境层风控核验、周中 `T+1` 预案纪律快检、周末开卷实证复盘与交易逻辑留档**。
+一款面向个人投资者的本地优先桌面、私有 Web 与 PICO OS 6 原生空间计算投研工作台，专注于 **A 股自然周全景因果立论与满血极限压测（`StressTest-Bayesian-V3`）、零 Token 贝叶斯外部视角基准率与三态连续赔率树精算、周中 `T+1` 三态分支与承重支柱健康度巡检、周末 Brier 概率校准与压测混淆矩阵复盘，以及个人交易逻辑留档**（100% 双轨无损兼容历史 `mad_v2` 双轮辩论档案）。
 
-> 若需供其他 AI 编程助手（如 Claude Code、Antigravity、Cursor、Codex 等）直接读取或复刻本系统之工程规程，请参阅仓库根目录下的 [SKILL.md](SKILL.md)、架构补充文档 [docs/architecture.md](docs/architecture.md)，以及 PICO OS 6 空间多窗口专项工程手册集 [pico-xr/SKILL.md](pico-xr/SKILL.md)。
+> 若需供其他 AI 编程助手（如 Antigravity、Claude Code、Cursor、Codex 等）直接读取或复刻本系统之工程规程，请参阅仓库根目录下的 [SKILL.md](SKILL.md)、架构补充文档 [docs/architecture.md](docs/architecture.md)，以及 PICO OS 6 空间多窗口专项工程手册集 [pico-xr/SKILL.md](pico-xr/SKILL.md)。
 
 ---
 
-### 一、设计理念：确定性「环境层脚手架」与「两轮盲测质证」
+### 一、设计理念：确定性「环境层脚手架」与两次「消除脚手架技术债（Harness Debt）」架构进化
 
-大模型涉足证券投研，常受制于四重结构性偏误：**卖方语料天然唱多偏误、单上下文自洽迎合、个人持仓成本锚定（回本执念），以及未经核验的数值幻觉**。本系统不依赖空泛的自然语言叮嘱，而是以确定性 Python 代码筑起「环境层脚手架（Environmental Harness）」，将概率推演严格约束于可证伪的事实与算术边界之内：
+大模型涉足证券投研，常受制于四重结构性偏误：**卖方语料天然唱多偏误、角色扮演诱导的选择性截断样本、个人持仓成本锚定（回本执念），以及缺乏外部视角基准率锚的拍脑袋单点预测**。本系统不依赖空泛的自然语言叮嘱，而是以确定性 Python 代码筑起「环境层脚手架（Environmental Harness）」，并在底层模型迈入新一代原生深度思考旗舰（`Gemini 4 Carbon`、`ChatGPT Astra 3`、`Claude Opus 4.7`）之际，完成了从**数据层**到**多智能体认知拓扑层**的两次系统性去拐杖化重构：
 
-| 架构层次 | 核心工程准则 | 在本系统中的落地实现 |
+| 架构层次 | 核心工程准则 | 在本系统中的落地实现（`StressTest-Bayesian-V3`） |
 | :--- | :--- | :--- |
-| **一、物理与算术确定性环境层** | **物理与算术归 Python，语义判断 100% 归大模型**：凡属算术折算、交易日历、引证编号真伪、除权跨度与 `T+1` 交收规则悉数交由 `<1ms` Python 确定性裁断；绝不用正则或静态词表替大模型裁剪相关性或扫风险词。 | • **45 源无损底稿 + 纯整数下标策展**：结构化总表与公告/研报/调研问答原文（`[Q/T/C/F/R/A/M#]`）由 Python 原样直出；非结构化资讯、电报与首轮外搜（`[N/W/G#]`）由轻量模型仅输出保留下标（`curate_unstructured_dossier`，**0 字符改写原文**）完成语义去重。<br>• **0ms 算术校验器（`src/debate/verifiers.py`）**：直算剩余交易日 $\sqrt{t/5}$ ATR 与近 52 周 `P10/P50/P90` 历史波动带；执行除权比例折算与 `>2.4x` 极端价格跨度预警；核验多空引证 `[ID]`/URL 集合存在性；终审落槌后自动修正支撑/压力位与区间倒挂。<br>• **账本与精确计费**：4 位小数持仓成本、A 股 `T+1` 可卖股数重放，以及基于 Gemini `usageMetadata` 的全操作追加式费用账本（`usage_events`）。 |
-| **二、物理级上下文隔离与两轮正面交锋** | 在统计偏误发生处施行物理级信息隔离，再以二轮正面交叉反驳拆穿片面叙事。 | • **首轮背靠背盲测（`Bull R1` ‖ `Bear R1`）**：多空并行独立举证，彼此不可见，且同时物理屏蔽个人持仓成本与历史复盘记忆（零历史先验污染）。<br>• **一审禁站队与中立事实审计（`Judge R1` → `中立审计` → `Round 2`）**：一审裁判严禁提前定性涨跌；经无偏置按需二次外搜（`0~3` 路）与中立审计员逐编号复核数值/除权口径后，多空于第 2 轮首次直面对方论点展开交叉反击与诚实让步，最终由 `Judge R2` 落槌。<br>• **盲测成本解耦（`Judge R2` → `Position Advice`）**：客观行情评级完全锁定后，方才读取个人持仓与均价映射四情景应对预案。 |
-| **三、前缀缓存对齐与自我净化记忆闭环** | 跨盲审节点吃满隐式前缀缓存折扣，同时防止复盘记忆演变为“看图说话”的回音室。 | • **字节级一致的 `systemInstruction`**：全部 7 个盲审调用共享同一无损卷宗前缀，自动激活 Gemini 2.5/3/4 **隐式前缀缓存**（命中部分按标准输入单价 `10%` 计费）。<br>• **可证伪之无方向盲区核查清单**：周末开卷复盘按 30/60 日 TTL 半衰期与实盘表现反向考核旧记忆（`VALIDATED` 续期、`FALSIFIED`/`EXPIRED` 自动淘汰停用），将单周观察（`OBSERVATION`）隔离休眠，仅将结构性《无方向防漏查清单》（`STRUCTURAL`）注入裁判席。 |
+| **一、物理与算术确定性环境层 + 零 Token 贝叶斯基准率锚** | **物理、算术与历史统计先验归 Python，因果洞察与风险阅读 100% 归大模型**：凡属算术折算、交易日历、历史滚动基准率、引证编号真伪、三态赔率树连续性与 `T+1` 交收规则悉数交由 `<1ms` Python 确定性裁断。 | • **45 源无损底稿 + 纯整数下标策展**：结构化总表与公告/研报/调研问答原文（`[Q/T/C/F/R/A/M#]`）由 Python 原样直出；非结构化资讯、电报与首轮外搜（`[N/W/G#]`）由轻量模型仅输出保留下标（`curate_unstructured_dossier`，**0 字符改写原文**）完成语义去重。<br>• **`<1ms` 外部视角基准率锚与算术校验器（`src/debate/verifiers.py`）**：基于 252 日 K 线直算剩余 $t$ 日滚动历史发生频率 `compute_bayesian_base_rate`（上行突破 / 基准震荡 / 下行回撤先验概率）、$\sqrt{t/5}$ ATR 波动带、除权比例折算、`[Q..G#]` 与 `[V1..Vk]` 真实性核验，以及无缝衔接的三态赔率精算 `compute_bayesian_payoff_ledger`。<br>• **账本与精确计费**：4 位小数持仓成本、含 `15:00` 盘后跨日自动滚动的 A 股 `T+1` 可卖股数重放，以及基于 `usageMetadata` 的追加式费用账本（`usage_events`）。 |
+| **二、全景立论 → 无上限满血极限压测 → 贝叶斯三态赔率终裁（`StressTest-Bayesian-V3`）** | 摒弃在前沿思考模型时代沦为「脚手架技术债」的强行五五开戏剧化多空对吵，代之以无偏因果支柱提炼、反事实极限施压证伪与外部视角贝叶斯概率定价。 | • **节点 2 全景因果立论（`thesis_architect`）**：不预设死多或死空立场、物理屏蔽个人持仓与历史记忆，通盘审视 45 源卷宗撰写买方首席级流畅主叙事（`thesis_narrative`），并拆解 `4` 根附带大白话可证伪前提（`falsifiable_premise`）的承重支柱（`P1..P4`，权重和严格为 `100`）。<br>• **节点 3 无上限满血极限压测（`stress_tester`，`thinking_budget=-1`）**：启用 `:streamGenerateContent?alt=sse` 流式保活释放无上限深度思考链 + 按需实时联网搜证（自动配对真实 URL 生成 `[V1..Vk]`），执行方向对称的反事实事前压力测试并实事求是三档盖章（`✓ 压测通过 SURVIVED` / `⚠ 承压预警 WEAKENED` / `✗ 压测未过 FALSIFIED`）；支持多 Key 异构旗舰交叉盲审与故障零中断回退。<br>• **节点 4 贝叶斯三态终裁（`regime_arbiter`）→ 节点 5 解耦持仓预案**：以 Python 历史基准率为统计起点，按支柱加权压测存活率裁定连续无断层的三态剧本树（`上行突破 / 基准运行 / 下行破位`），精算数学期望 $E[R]$ 与不对称赔率比并附一句大白话通俗解读，锁定客观裁决后再映射个人 `T+1` 持仓预案。 |
+| **三、前缀缓存对齐、多模型分层护栏与 Brier 校准记忆闭环** | 跨盲审节点吃满隐式前缀缓存折扣，为二流 BYOK 模型提供统计方差收敛保护，并以严格概率评分规则持续进化记忆。 | • **字节级一致的 `systemInstruction`**：`立论 / 压测 / 终裁` 3 个盲审节点共享同一无损卷宗前缀，激活 Gemini 2.5/3/4 **隐式前缀缓存**（命中部分按 `10%` 计费），同时将盲审串行跳数由 `7` 步压缩至 `3` 步。<br>• **御三家与二流模型分层护栏（`TIER-01` vs. `TIER-02`）**：御三家旗舰满血放行；二流模型（`Kimi / Qwen / DeepSeek / GLM / 豆包`）自动启用「搜索与 JSON 解耦降级、20% 经验贝叶斯向历史基准率收缩、无真实引证编号禁判 `FALSIFIED`」三重保护；自动异构协同严守 **“下位绝不自动审上位”**。<br>• **Brier 概率校准与压测混淆矩阵**：周末复盘自动核算三分类 **Brier 校准分** 与四象限压测精准度（`真金火炼 / 精准排雷 / 过度防卫误杀 / 漏检暗礁`），证伪淘汰失效旧记忆，仅将无方向防漏查项注入终裁官。 |
 
-#### 1. 多空辩论之科学性辨析：破除「伪对称戏剧」，行「正交检索与原编号证伪」
+<a id="second-wave-zh"></a>
 
-倘若仅令两个大模型简单扮演多头与空头对吵两轮（朴素多智能体角色扮演），非但难以求真，反而极易堕入伪科学之窠臼。结合前沿多智能体辩论实证研究与买方投委会决策实践，本系统针对朴素辩论的三大固有陷阱施以结构性矫治：
+#### 1. 为什么「双轮多空辩论角色扮演」在前沿思考模型时代沦为了 Harness Debt？
 
-| 朴素多空辩论之固有陷阱 | 在证券投研中的失真机理 | 本系统的结构性矫治规程 |
+在早期（2023–2024）浅层注意力模型时代，让两个 Agent 分饰多头与空头对吵两轮，曾是弥补单次推理视野盲区的有效手段。然而，当底层模型进化至具备数万 Token 原生隐式思维链的 `Gemini 4 Carbon`、`ChatGPT Astra 3`、`Claude Opus 4.7` 后，我们在 **招商南油（`601975`）、高德红外（`002414`）、中国海防（`600764`）、航天彩虹（`002389`）** 等真实 45 源卷宗上的多架构对照实证表明——**强行分配正反人设的双轮七步多空辩论（`mad_v2`），本身已异化为束缚前沿模型智力的头号脚手架技术债（Harness Debt）**：
+
+| 传统双轮多空辩论（`mad_v2`）的结构性病灶 | 在 A 股真实 45 源实盘测试中暴露的失真机理 | `StressTest-Bayesian-V3` 的科学破局机制 |
 | :--- | :--- | :--- |
-| **一、强行对等谬误**<br>*(False Balance)* | 真实市场鲜有五五对等：破位恶化之标的往往系「九分利空对一分利多」。若强迫弱势方硬凑四条论据，大模型必以华丽修辞将边角料注水放大，最终诱使裁判和稀泥，令结论大面积坍缩为平庸的「震荡磨人」。 | • **非对称认怂机制**：首轮明确要求在基本面或资金面单边孱弱时诚实调低 `stance_strength` 与 `confidence`，并强制自曝 `weak_link`；二轮专设 `concessions`（诚实让步字段），被审计证伪处必须坦承退让而非死辩到底。 |
-| **二、修辞杀伤力混淆基准概率**<br>*(Rhetoric vs. Base Rate)* | 辩论场上空方天然占尽修辞便宜（如高呼“商誉高企恐暴雷”听似极度审慎，实则距年报窗口尚远，下周 5 日内触发定价之基准概率不足 3%），易令“听似骇人的慢变量”淹没“下周即刻定价的快变量”。 | • **严格时间窗与边际触发器锚定**：全流程紧扣 `remaining_trading_days` 剩余交易日历、$\sqrt{t/5}$ 客观波幅带与目标周 `key_watch_dates`，强制区分「长期静态背景板」与「下周 5 日内具催化触发器的边际定价变量」。 |
-| **三、自回归路径依赖与同源回声**<br>*(Commitment Bias vs. Echo)* | 单模型自回归生成极易受首段定调绑架（在 A 股超 90% 卖方唱多语料诱导下尤甚，一旦开篇写利多，后续注意力便自动向维护首段倾斜）；反之，若无外部硬核验，同源权重左右互搏亦无法凭空产生真知。 | • **正交高召回扫描 + 原编号证伪筛查**：首轮背靠背隔离之科学本质并非“演戏吵架”，而是以两束正交探照灯对 45 源卷宗做**无遗漏高召回扫描**；真理并非“吵”出，而是经 `<1ms` Python 编号/除权对账与零立场 `dispute_fact_check` **逐编号证伪筛出**。 |
+| **一、人设绑架导致「律师式截断样本」与「行业会计失明」** | 一旦指令要求模型“扮演多方/空方”，模型便将宝贵的 `thoughtsTokenCount` 消耗在为预设臀位找补的诡辩上：多方只提单日主力净流入却隐瞒近 10 日累计巨额流出；空方在军工/高端制造标的上无视「年末四季度集中交付确收、三季报合同负债与存货高增」的行业铁律，仅凭失真的静态 `PE-TTM 257倍` 机械高呼崩盘。 | • **全景无偏立论 + 穿透式专业压测**：`thesis_architect` 卸下站队面具，全景交叉审视 45 源数据构建主假设；`stress_tester` 专职穿透核查「样本截断、行业季节性与会计先导指标（合同负债/存货/净租金）、除权旧价、时间窗口错配」，且对无硬伤的支柱**必须诚实盖章 `✓ 压测通过（SURVIVED）`**，拒绝为反对而硬凑。 |
+| **二、强行五五开戏剧化对称与「震荡磨人」和稀泥坍缩** | 真实盘面极少五五开。强迫弱势方硬凑 4 条等权论据与二轮反驳，会将远期静态慢变量包装成迫在眉睫的危机，诱使终审裁判在修辞轰炸下大面积折中和稀泥为「震荡磨人」，掩盖了显著的左右尾赔率偏态。 | • **无缝连续三态赔率树与尾部偏态自动校准**：废除二元判输赢，改由 `regime_arbiter` 输出无缝衔接的三态概率分布（`上行突破 / 基准运行 / 下行破位`）；当基准分支虽处震荡但加权数学期望 $E[R]$ 与赔率比呈显著单边偏态时，`reconcile_verdict_with_payoff` 自动将评级向 `关灯预警` 或 `小吃一口` 精准纠偏。 |
+| **三、7 次串行调用通讯税与 `json_mode` 思考链窒息** | 一场推演拆成 7 次礼仪性问答（一轮多空、一审、审计、二轮多空、终审），不仅拖慢耗时，且在超长卷宗下强开 `responseMimeType: "application/json"` 会严重挤压原生思考链（甚至出现 `thoughts_tokens = 0`），而非流式长思考又极易撞上 240s 网关超时。 | • **3 次盲审高密度跃迁 + SSE 无上限满血流式推理**：盲审调用由 `7` 次减半至 `3` 次，改用代码块协议（`json_mode=False`）彻底解放深度思考；**压力测试官全开 `thinking_budget = -1`** 并走 `:streamGenerateContent?alt=sse` 实时流式心跳保活，从容承载 20,000+ Token 极限反事实推演。 |
+| **四、缺乏外部视角基准率锚（Base-Rate Neglect）** | 纯靠内部叙事（Inside View）拍脑袋定置信度，极易在热门题材上给出 `65%+` 的暴涨概率，而忽略该股过去一年真实 5 日窗口突破该幅度的客观历史频率仅 `18%`。 | • **Python `0 Token` 贝叶斯外部视角基准率锚**：借鉴 Philip Tetlock《超预测》与 Kahneman 参考类预测法，`compute_bayesian_base_rate` 在 `<1ms` 内从历史日 K 线算出同周期客观发生率作为**统计起点先验**，唯有经压测存活的硬催化方能合法驱动后验概率位移（$\Delta P$）。 |
 
-> **科学认知边界**：在金融计量学中，单周（5 个交易日）处于高频盘口微观动量与季度基本面兑现之间的高噪音夹层，长期方向胜率存在客观统计上限。本系统之科学定位并非“预测下周必涨代码的算命圣杯”，而是**通过前置反方压力测试、锁死量化证伪红线与执行 `T+1` 禁买护栏，实现「看错少亏、看对拿住」的非对称风控决策脚手架**。
+> **科学认知边界**：在金融计量学中，单周（5 个交易日）处于高频微观动量与季度基本面兑现之间的高噪音夹层。本系统之定位并非“预测必涨代码的算命圣杯”，而是集 **Gary Klein 事前反事实压测（Pre-Mortem）**、**Karl Popper 可证伪主义**、**贝叶斯外部视角赔率定价** 与 **A 股 `T+1` 纪律护栏** 于一体的非对称风控决策脚手架。
 
-#### 2. 释放前沿大模型推理上限与消弭「脚手架技术债（Harness Debt）」
+#### 2. 两次「消除脚手架技术债（Harness Debt）」演进全记录与多模型分层协同
 
-所谓 **「脚手架技术债（Harness Debt）」**，系指早期大模型能力孱弱时，工程端不得不搭建繁复的「认知拐杖」——诸如前置小模型有损摘要、僵化行业关键词模板、微操式思维链拆解与形式主义固定工具循环；当底层模型跃迁至新一代前沿推理模型（如 `gemini-4-carbon`）后，昔日的拐杖反而沦为**蒙蔽模型视野、锁死推理上限的负资产**。本系统在架构演进中刻意剥离一切认知拐杖，仅保留随模型进化持续增值的客观环境边界：
+所谓 **「脚手架技术债（Harness Debt）」**，系指工程端为迁就早期弱模型而搭建的繁琐认知拐杖，在底层模型智力跃迁后反而沦为蒙蔽视野、制造幻觉与内耗的负资产。本仓库清晰记录了两次去债演进里程碑：
 
-| 传统 Agent 常见「认知拐杖」<br>*(已规避之 Harness Debt)* | 为何会限制顶级大模型能力 | 本系统的「无债化」设计<br>*(随模型升级持续增值)* |
+| 架构进化阶段 | 被彻底拆除的旧时代「认知拐杖」*(已清偿之 Harness Debt)* | 随前沿模型升级持续增值的「无债化」设计 |
 | :--- | :--- | :--- |
-| **前置弱模型串行摘要**<br>*(如 `fact_sheet` 预压缩)* | 旗舰模型的视野上限被前置小模型彻底锁死——诸如「合同负债高增但经营现金流背离」「研报目标价系除权前旧价」等跨表微细破绽在摘要阶段即被抹平，且徒增串行等待。 | **45 源 100% 无损原文直喂**：彻底消融前置 LLM 摘要环节。前沿推理模型在同一字节级共享 `systemInstruction` 下直接审阅全量结构化总表、公告与 2,000 字完整调研问答实录，自由捕捉跨表非线性关联并吃满前缀缓存。 |
-| **僵化搜索词模板与后置关键词/媒体白名单裁剪** | 死板关键词过滤会误杀未点名本股但直接决定定价的海外海事/供应链/大宗核查（如 UKMTO 通报、海外龙头指引），而静态媒体域名表又会把未收录的部委/政采官网误贴上“一般网媒”标签。 | **自主定题检索 + 整数下标无损策展 + 真实域名透传**：检索模型自由锁定 1~2 个行业定价变量，二轮追证 100% 保持裁判原问句不强塞股名；`curate_unstructured_dossier` 结合主营与 `custom_focus` 仅输出保留下标（0 改写）；全链路透传 `(来源, 域名, URL)` 并按同域名多 chunk 轮转回填，由主模型自主裁量权威度。 |
-| **正则扫风险词与盲目文本 n-gram 去重** | 否定词打补丁的硬风险正则会把“质押比例 0.0%（风险可控）”误报为风险红灯；纯文本 4-gram 重合度去重则会把同句式但数字已变的新披露（如最新股东户数大降）误判为旧闻重复稿删掉。 | **「物理与算术归 Python，语义归大模型」**：彻底删除硬风险/日历迷信正则补丁；Python 仅执行算术不变量保护（如两条快讯的核心阿拉伯数字集合不同则绝不合并），风险轻重与记忆层级（`STRUCTURAL` / `OBSERVATION`）100% 交由旗舰模型语义裁断。 |
-| **一刀切阉割思考预算或写死因子权重** | 在提示词中强行规定机械评分权重或全局压低思考 Token，会剥夺推理模型在复杂多空矛盾中做多跳因果权衡的能力。 | **核心思辨全开原生深度思考（Uncapped Thinking）**：在立论、一审、中立事实审计、二轮交锋、终审及周末归因等全部核心推理节点完全放开模型原生 `thoughtsTokenCount`，仅在下标策展（`512`）、终审后机械持仓映射与盘中快检（`1024`）做精准低延迟限流。 |
-| **靠提示词叮嘱模型自检算术与交收制度** | 消耗宝贵推理注意力去心算开根号、核对证据编号存在性或盘算 `T+1` 可卖股数，既浪费智力又易出错。 | **严守「推理自由」与「物理真值」边界**：Python 绝不微操模型如何权衡商业逻辑，只负责托底外部客观物理法则（$\sqrt{t/5}$ 算术、`[ID]` 真伪、除权标注、`T+1` 交收铁律与周末实盘反向证伪）——模型越强，推理越深，脚手架越稳。 |
+| **第一次 Harness Debt 改版**<br>*(数据与环境层去拐杖化)* | • 前置弱模型串行有损摘要（`fact_sheet` 预压缩抹平跨表微细破绽）<br>• 僵化行业搜索词模板与后置中文股名子串硬过滤（误杀国际海事/供应链核查）<br>• 静态媒体域名分级词表（误把部委/政采官网贴上“一般网媒”标签）<br>• 硬风险否定词正则补丁（把“质押 0.0%”误报红灯）与纯文本 4-gram 盲目去重 | • **45 源 100% 无损原文共享前缀**：主模型直读全量表与 2,000 字调研问答实录<br>• **自主定题检索 + 整数下标无损策展**（`curate_unstructured_dossier`，0 原文改写）+ 真实 `(来源, 域名, URL)` 透传<br>• **算术不变量归 Python（核心数字变动的披露绝不合并），语义判断 100% 归大模型** |
+| **第二次 Harness Debt 改版**<br>*(`StressTest-Bayesian-V3` · 拓扑与概率定价层去拐杖化)* | • 双轮七步强行五五开戏剧化多空角色扮演（`mad_v2` 律师式诡辩与和稀泥）<br>• 长上下文 `json_mode=True` 思考链压制与非流式长思考网关超时<br>• 无历史统计先验锚定的拍脑袋单点评级、缺失数学期望 $E[R]$ 与赔率比精算<br>• 忽视 BYOK 二流模型指令遵循与方差差距的“一刀切”裸奔调用 | • **三步波普尔认识论流水线**（`全景因果立论 → 无上限满血 SSE 极限压测 → 贝叶斯三态赔率终裁`）且**每一步均产出报刊级高可读性叙事与大白话解读**<br>• **Python `0 Token` 贝叶斯历史基准率锚 + 连续无断层三态赔率精算账本**<br>• **`TIER-01` 御三家 vs. `TIER-02` 二流模型分层护栏 + 多 Key 异构交叉压测**<br>• **SQLite 双轨持久化**：`21+` 份历史 `mad_v2` 六节点老报告与新版 V3 五节点报告 100% 无损并存 |
+
+##### 多模型接入分层护栏（`TIER-01` vs. `TIER-02`）与多 Key 异构协同法则
+
+在「⚙ 模型和费用」中，系统既支持单枚 API Key 跑通全链路，也支持同时接入多家模型开启 **压力测试官异构协同（`stress_tester_provider`）**：
+1. **御三家旗舰（`TIER-01`：`Gemini 4 Carbon`、`ChatGPT Astra 3`、`Claude Opus 4.7`）**：完全放开无上限深度思考与原生实时联网反证。当配置了 2 家及以上旗舰 Key 并选择「自动异构盲审」时，系统自动指派**另一家族旗舰模型担任压力测试官**（例如 `Gemini` 立论 → `Claude` 满血压测 → `Gemini` 贝叶斯终裁），利用异构训练分布打破同源模型盲区；一旦异构通道超时或限流，**100% 自动无缝回退主模型**，推演零中断。
+2. **二流与高性价比模型（`TIER-02`：`Kimi`、`通义千问 Qwen`、`DeepSeek`、`智谱 GLM`、`火山豆包`）**：自动挂载三重确定性统计护栏：
+   - **搜索与 JSON 解耦降级（`allow_search_degrade`）**：避免二流模型在同时开启联网工具与复杂 JSON 输出时格式崩溃；
+   - **20% 经验贝叶斯方差收缩与极值钳制**：将模型输出的后验概率向该股历史客观基准率温和拉回（$p_{\text{adj}} = 0.80\,p_{\text{LLM}} + 0.20\,P_{\text{hist}}$），并将极端情景涨跌幅钳制在 $\pm 2.85\,\text{ATR}_t$ 物理包络内，防止拍脑袋暴涨暴跌；
+   - **无真实引证禁判 `FALSIFIED` 门禁**：若二流模型判某支柱 `✗ 压测未过` 却未给出任何经核验的 `[Q..G#]` / `[V#]` 真实编号，环境层自动将其降级校准为 `⚠ 承压预警（WEAKENED）`，杜绝无据乱杀；
+   - **“下位绝不自动审上位”铁律**：当主模型为御三家旗舰且同时填入了二流模型 Key 时，`自动异构` 模式**绝不会**让二流模型自动充当旗舰模型的压力测试官（仅在用户手动显式指定时放行）。
 
 ---
 
@@ -326,84 +344,79 @@ Set-Location .\pico-xr
 
 系统以 **「一票 · 一自然周 · 一本卷宗（`v1 → v2 → v3…`）」** 组织全周期投研记录，所有推演窗口严格锚定于周五 `15:00` 收盘。
 
-#### 1. 自然周两轮对抗推演流程（`推演` · `src/debate/engine.py`）
+#### 1. 自然周五节点压测推演流程（`推演` · `1 采集 → 2 立论 → 3 压测 → 4 终裁 → 5 结论`）
 
-于周五 `15:00` 收盘后、周末或周一 `09:30` 开盘前发起时，自动推演下周一至周五完整 5 个交易日（$t = 5$）；于周中（周一 `15:00` 至周五 `14:59`）发起时，自动推算截至本周五的剩余 `1..4` 个交易日，并以 $\sqrt{t/5}$ 折算周内合理波动走廊。
+于周五 `15:00` 收盘后、周末或周一 `09:30` 开盘前发起时，自动推演下周一至周五完整 5 个交易日（$t = 5$）；于周中（周一 `15:00` 至周五 `14:59`）发起时，自动推算截至本周五的剩余 `1..4` 个交易日，并以 $\sqrt{t/5}$ 同步折算历史波动走廊与同窗口贝叶斯基准率。
 
-| 步序 | 阶段标识 | 执行模块 | 上下文可见域 | 确定性处理与投研职责 |
+| 报告节点 | 阶段标识 | 执行模块 | 上下文可见域与盲测边界 | 确定性算术处理与核心投研职责 |
 | :---: | :--- | :--- | :--- | :--- |
-| **1** | `data_fetch` | `market_intel.py` / `kline.py` | 33 项个股源 + 12 项全市场源（国内直连 `trust_env=False`） | 并发采集全部 45 项官方免费一手数据；内建 7 模块 `push2` 容灾、3 级前复权 K 线兜底、F10 合同负债补齐、分红除权前历史价格自动标注及原始资讯/电报无损候选提取。 |
-| **2** | `bocha_search` & `dossier_curation` | `GeminiSearchClient` → `curate_unstructured_dossier` | 股票代码名称 + 45 源已知公告 + `[N]/[W]/[G]` 原始候选 | 启动 3 路并行 Google Search 深挖（公司催化/互动易、反共识暗雷、行业与海外产业链），通过简短自然语言前置 + ```` ```json ```` 规约完整保留 `groundingChunks` 并支持同域名多条独立事实 URL 轮转回填；随后由轻量模型结合主营与 `custom_focus` 仅按整数下标去重精选 `[N/W/G1..Gn]`（0 原文改写）。 |
-| **3** | `fact_sheet` | `verifiers.py` / `prompts.py` | 45 源完整数据包 + `[G1]~[Gn]` | `0ms`、`0 Token` 纯 Python 算术审计：计算 $\sqrt{t/5}$ ATR 与 `P10/P50/P90` 历史分位带，执行除权折算与 `>2.4x` 极端价格跨度扫描，封装跨 7 阶段字节完全一致的共享无损卷宗前缀。 |
-| **4** | `round1_research` | `bull_r1` ‖ `bear_r1` → `verifiers.py` | **仅**共享无损卷宗前缀 *(屏蔽对手、持仓成本与历史记忆)* | 多空背靠背并行独立举证（各提炼 `3~5` 条带 `[ID]`/URL 引证的核心论据并坦承自身 `weak_link`）；随即由 Python 在 `<1ms` 内执行编号存在性、无编号自由引用与除权口径对账。 |
-| **5** | `judge_r1` | `judge_r1` | 共享卷宗 + 多空一轮报告 + Python 对账单 + 裁判防漏查清单 | **严禁提前站队定性涨跌**：核对原编号正文防止误杀真数据，提炼双方共识硬事实与核心争议焦点，分别向多空下发二轮必答质证问题，并按需开具 `0~3` 条外部盲区检索词（无盲区则输出 `[]`）。 |
-| **6** | `bocha_followup` & `fact_check` | `GeminiSearchClient` → `dispute_fact_check` | 核心争议焦点 + 原始编号全文 + 按需二轮追证结果 | 若一审 `followup_queries` 为空则 `0` 次调用直接跳过外搜；若有盲区则 100% 保持裁判原问句（不强塞中文股名以免污染国际海事/宏观查证）1 问 1 路并行追证并透传真实域名。随后由零立场【中立争议事实审计核查员】逐条核对原编号数值、单位数量级与因果是否被曲解。 |
-| **7** | `round2_debate` & `judge_r2` | `bull_r2` ‖ `bear_r2` → `judge_r2` → `verifiers.py` | 对手一轮全文 + 裁判质证单 + 中立事实审计报告 + 二轮对账单 | 多空首次交叉审视对方论点，正面回答必答题、拆解对方核心假设并对被证伪处诚实让步；经二轮引证对账后由终审裁判盲测落槌，并经 `enforce_verdict_guardrails` 校验价位与区间自洽性。 |
-| **8** | `position_advice` | `position_advice` (`thinking_budget=1024`) | 已锁定的终审客观裁决 + SQLite `trades` 真实持仓快照 | 在绝不篡改客观行情结论的前提下，结合真实持股数、4 位小数均价与板块手数规则，生成突破压力、跌破支撑、区间震荡及风控底线四情景执行细则。 |
+| **节点 1 · 采集** | `data_fetch` → `dossier_curation` → `bayesian_prior` | `market_intel.py` / `GeminiSearchClient` / `verifiers.py` | 45 项一手信源（国内直连 `trust_env=False`）+ 多路联网外搜候选 | 并发拉取 33 项个股源 + 12 项全市场源；轻量模型仅按整数下标无损精选 `[N/W/G1..Gn]`（0 原文改写）；Python `<1ms` 算出 $\sqrt{t/5}$ 波幅带、除权跨度提示与 **近一年滚动 $t$ 日实证贝叶斯基准率锚**（`compute_bayesian_base_rate`），封装跨盲审阶段 100% 字节一致的共享 `systemInstruction`。 |
+| **节点 2 · 立论** | `thesis_architect` | 主推理模型 (`thinking_budget=8192`) → `audit_stage_citations` | **仅** 45 源与 `[G#]` 共享无损前缀 *(严格屏蔽持仓成本与历史记忆)* | 无预设立场通盘交叉审视量价筹码、多日主力/小单流向、行业财务季节性（如合同负债/存货先导指标）与全市场板块生态，撰写报刊级流畅导语 `thesis_narrative`，拆解 `4` 根附带大白话可证伪前提（`falsifiable_premise`）的承重支柱 `P1..P4`，并经 `<1ms` 引证真伪对账。 |
+| **节点 3 · 压测** | `stress_tester` | 主模型或异构模型 (`thinking_budget=-1` 满血 SSE 流式 + 实时外搜) | 共享前缀 + 节点 2 立论草案 + 引证对账单 *(屏蔽持仓与历史记忆)* | 设定时间快进至周期末收盘后主假设落败的反事实场景（看多查诱多套牢、看空查逼空踏空、震荡查单边破局），按需发起实时联网核验生成带真实溯源链接的 `[V1..Vk]`，逐支柱实事求是盖章（`✓ 压测通过` / `⚠ 承压预警` / `✗ 压测未过`），揭示场外未定价暗礁，由 Python 算出加权支柱存活率。 |
+| **节点 4 · 终裁** | `regime_arbiter` | 主推理模型 (`thinking_budget=8192`) → `compute_bayesian_payoff_ledger` | 共享前缀 + 立论 + 压测 + `[V#]` + **Python 历史基准率锚** + 防漏查清单 *(屏蔽持仓)* | 剔除被证伪伪逻辑、折半采信承压支柱，在历史统计基准率上完成有据可查的贝叶斯概率更新，输出无缝衔接的三态剧本树（`上行突破 / 基准运行 / 下行破位`）与盯盘一眼可辨的 `trigger_condition`；Python 精算数学期望 $E[R]$、不对称赔率比、支撑压力精确对齐及一句大白话通俗解读。 |
+| **节点 5 · 结论** | `position_advice` | 主模型 (`thinking_budget=1024`) + SQLite 双轨持久化 | 已锁定的终裁结论与三态赔率 + SQLite `trades` 真实持仓快照 | 在绝不篡改客观行情结论与支撑压力位的前提下，结合真实持股数、4 位小数均价与板块手数规则生成四情景 `T+1` 执行细则，并双轨写入 V3 原生字段与 XR/旧版兼容镜像。 |
 
-#### 2. 周中轻量纪律快检与深度修正（`周中快检 / 更新推演` · `src/tracking/midweek.py`）
+#### 2. 周中三态分支巡检、支柱健康度快检与深度修正（`周中快检 / 更新推演` · `src/tracking/midweek.py`）
 
-用于在周内交易时段或收盘后快速核验原推演走廊与证伪条件是否被触发，同时严守 A 股 `T+1` 交收铁律与盲测隔离边界：
+用于在周内交易时段或收盘后核验盘面实际落入哪条三态分支、原承重支柱前提是否动摇，同时严守 A 股 `T+1` 交收铁律与盲测隔离边界：
 
 | 环节 | 执行机制 | 硬风控护栏与行为准则 |
 | :--- | :--- | :--- |
-| **1. 增量盘面与快讯拉取** | 并发获取腾讯实时盘口、最新交易所公告、个股资讯、最新财联社电报及 Google Search 实时联网求证（保留原文溯源链接）。 | 自动核算较推演基准价的累计偏离 `pct_since_pred`，确定性识别是否跌破预设支撑位、突破压力位或出现单日 `±5%` 剧烈异动。 |
-| **2. 本地账本 `T+1` 交收重放** | `compute_t1_position_snapshot` 按交易日期重放 `INIT / BUY / SELL / DIVIDEND / BONUS` 全部流水。 | 精确拆分当前总持仓为今日可卖股数 `sellable_shares` 与今日新买入锁定的 `t1_locked_shares`。 |
-| **3. 客观摘要与个人仓位物理分离** | 由轻量模型（默认 `gemini-4-neon` 或 `deepseek-chat`）对照原推演 `position_advice` 预案分支做纪律巡检。 | 主摘要 `summary` 严禁写入用户持股数或成本价，确保盘面偏差评估纯粹客观；个人仓位执行建议仅允许写入 `action_detail`。 |
-| **4. 七档纪律动作确定性状态机** | `_build_disciplined_action_guide` 将输出规整为 7 类标准动作码：`HOLD_WAIT`、`EMPTY_WAIT`、`WATCH_BUY`、`PARTIAL_TAKE_PROFIT`、`DEFENSIVE_TRIM`、`T1_LOCKED_HOLD`、`PAUSE_AND_REVISE`。 | • 凡遇 `BLACK_SWAN`、触发 `recommend_revision` 或原评级为 `关灯预警 / 关灯吃面` 时，代码层**强制拦截一切 `WATCH_BUY`（禁买护栏）**；<br>• 空仓（`shares == 0`）强制拦截卖出/减仓码；持有仓位但受 `T+1` 锁定（`sellable_shares == 0`）时，当日卖出建议自动转为 `T1_LOCKED_HOLD`。 |
-| **5. 同周版本栈演进（`v2+`）** | 若盘中突发重大基本面变故，可通过「更新推演」或「深度修正」在同一自然周卷宗下生成 `v2 / v3`。 | 完整保留周初 `v1` 原判不被覆盖，供周末复盘逐版对照「初判胜率 vs 改判净增益」。 |
+| **1. 增量盘口与强制联网求证** | 并发拉取腾讯实时 `OHLC`/换手/成交额、周内逐日 K 线、最新公告/资讯/电报，并强制执行至少 `1` 次实时联网求证（自动过滤前周陈旧旧闻）。 | 精确核算较推演基准价偏离 `pct_since_pred`，识别盘中刺破或收盘跌破支撑位、突破压力位及单日 `±5%` 异动。 |
+| **2. 含 `15:00` 盘后跨日滚动的 `T+1` 重放** | `compute_t1_position_snapshot` 重放全部交易流水；当日 `15:00` 收盘后自动切换至下一交易日 `T+1` 可卖口径。 | 精确拆分 `sellable_shares` 与 `t1_locked_shares`，并向巡检模型同步推演后新增买卖净变动。 |
+| **3. 三态激活分支与承重支柱健康度核验** | 轻量模型判定当前盘面所处 `active_regime`（`上行突破 / 基准运行 / 下行破位`），并对承重支柱逐一评定 `pillar_health`（`INTACT 完好 / CHALLENGED 承压 / BROKEN 击穿`）。 | • 主摘要 `summary` 严禁泄露个人持股数或成本价；<br>• **支柱击穿熔断护栏**：即便股价尚在区间内，只要任一核心承重支柱（原 `SURVIVED/WEAKENED`）被突发事件击穿（`BROKEN`），Python 代码层**强制升级 `recommend_revision = True` 与 `WARNING` 预警**，提示立即重跑更新三态概率。 |
+| **4. 七档纪律动作状态机与同周版本栈（`v2+`）** | `_build_disciplined_action_guide` 规整为 `HOLD_WAIT / EMPTY_WAIT / WATCH_BUY / PARTIAL_TAKE_PROFIT / DEFENSIVE_TRIM / T1_LOCKED_HOLD / PAUSE_AND_REVISE`。 | 黑天鹅/建议重跑/看空评级下强制禁买；空仓禁卖；`T+1` 锁仓自动转 `T1_LOCKED_HOLD`。深度修正（`run_midweek_revision`）完整保留三态 `scenarios` 与 `v1` 初判锚点。 |
 
-#### 3. 周末开卷实证复盘与记忆自我净化（`周末复盘` · `src/tracking/review.py`）
+#### 3. 周末开卷 Brier 概率校准、压测混淆矩阵复盘与记忆自我净化（`周末复盘` · `src/tracking/review.py`）
 
-严格受周五 `15:00` 收盘门禁（`ensure_natural_week_closed`）保护——未收盘前点击将在卡片内温和提示「尚未收盘」，收盘后对本周 `v1 → v2 → …` 全版本链执行**单次统一开卷复盘**（右上角支持切换 `对比 | v1 | v2…` 视角）：
+严格受周五 `15:00` 收盘门禁（`ensure_natural_week_closed`）保护，收盘后对本周 `v1 → v2 → …` 全版本链执行**单次统一开卷复盘**（支持 `对比 | v1 | v2…` 视角切换）：
 
 | 复盘维度 | Python 确定性量化核算 | 复盘教练（`weekly_review`）开卷归因与净化 |
 | :--- | :--- | :--- |
-| **1. 自然周边界与盘中锚点对齐** | 严格以目标自然周周五 `until_date` 截断周 K 线（杜绝长假后跨周 K 线渗入）；盘中（`09:30–15:00`）生成的版本自动取当时实时快照价为基准，盘后/周末版本取前一收盘价为基准；各版本按自身剩余窗口独立计分。 | 同时核算 **`v1` 初判命中率** 与 **终审版执行命中率**，客观评定周中改判属于 `纠偏有效`、`改判带偏`、`维持命中` 抑或 `未能挽回`。 |
-| **2. 对标指数超额 Alpha 与自适应 ATR 阈值** | 按板块自动匹配基准指数（`688* → 科创50`、`300/301* → 创业板指`、`60* → 上证指数`、`00* → 深证成指`），核算同期超额收益 `alpha_pct`，并按个股自身 $\text{ATR}_{14}\sqrt{t/5}$ 动态标定方向与震荡容差带。 | 结合周内补抓的真实公告与催化事实（`collect_intraweek_facts`），剥离本周涨跌究竟源于 **大盘/板块系统性 Beta**、**周内突发新事件** 还是 **周初多空逻辑兑现**，严禁无视周内新公告强套周初旧论点。 |
-| **3. 周内路径与预案可交易性（`path_audit`）** | 按逐日 `OHLC` 高低点先后顺序核验支撑/压力位触达路径，精准识别 `STOPPED_OUT_WHIPSAW`（周中先破支撑打止损、周五又拉回命中）、`TARGET_REACHED` 或 `BROKEN_DOWN`。 | 检视原预案支撑位是否设在正常日内 ATR 噪音带内导致被洗盘扫损，或冲高触及压力位时是否提供了从容兑现窗口。 |
-| **4. 历史记忆反向证伪与去方向化沉淀** | 启动时自动休眠超 `30/60` 日半衰期而未获再验证的旧记忆（`expire_stale_memories_in_conn`）；将 `OBSERVATION` 单周观察默认休眠隔离（`active = 0`）；单股激活上限 `6` 条、全局 `5` 条自动滚动归档，并对周内快讯做数字敏感去重（不同数字披露绝不误合）。 | • **反向淘汰审计（`memory_audits`）**：逐条考核已激活旧记忆在本周实盘的表现——再次应验标 `VALIDATED`（验证次数 `+1` 并续期 60 日），被实盘证伪标 `FALSIFIED` 或窗口期满标 `EXPIRED`（**立即自动停用淘汰**）；<br>• **盲区核查项提炼（`lessons`：`0~2` 条，宁缺毋滥）**：仅允许沉淀无方向性的《防漏查指标清单 / 止损带宽校准》，且**仅注入后续裁判席防漏查，绝不进入首轮多空事实池**。 |
+| **1. 三态多分类 Brier 概率校准分（`evaluate_popperian_calibration`）** | 对照实盘周涨跌幅判定最终兑现分支（`上行突破 / 基准运行 / 下行破位`），按严格评分规则核算 **三态 Brier 校准分** $\text{BS} = \sum_{k} (p_k - y_k)^2 \in [0, 2]$（`0` 为完美校准，越低代表概率分布越诚实精准）与数学期望误差 $R_{\text{actual}} - E[R]$，计入全局战绩看板 `平均 Brier 校准分`。 | 评定概率分布属于 `主剧本精准兑现`、`备选分支兑现` 抑或 `低概率尾部意外`，同时对比 `v1` 初判与周中改判的净增益（`纠偏有效` vs. `改判带偏`）。 |
+| **2. 压力测试四象限混淆矩阵（`stress_audit`）** | 将每根支柱的事前压测印章（`SURVIVED / WEAKENED / FALSIFIED`）与周内实盘量价及新增公告对表，输出 `立论 / 压测 / 终裁评分`。 | 逐支柱归入 **`真金火炼（TRUE_SURVIVAL）`**、**`精准排雷（TRUE_KILL）`**、**`过度防卫误杀（FALSE_KILL）`** 或 **`漏检暗礁（MISSED_BLINDSPOT）`**，既嘉奖排雷，亦追责“无脑唱空误杀主升浪”。 |
+| **3. 基准超额 Alpha、自适应 ATR 与盘中洗盘路径审计** | 自动匹配板块基准指数核算超额 `alpha_pct`，按 $\text{ATR}_{14}\sqrt{t/5}$ 动态标定命中阈值，并按逐日 `OHLC` 检测 `STOPPED_OUT_WHIPSAW`（先破支撑扫损后拉回）。 | 结合周内补抓公告与联网求证（`collect_intraweek_facts`），剥离大盘 Beta、周内突发新事件与周初逻辑兑现。 |
+| **4. 历史记忆反向证伪淘汰与去方向化沉淀** | 自动休眠超 `30/60` 日半衰期旧记忆，隔离单样本 `OBSERVATION` 观察（`active = 0`），单股激活上限 `6` 条、全局 `5` 条。 | 通过 `memory_audits` 续期应验规则（`VALIDATED`）、立即淘汰被实盘证伪规则（`FALSIFIED`），并提炼 `0~2` 条无方向防漏查项（**仅注入后续 `regime_arbiter` 终裁防漏查，绝不污染立论与压测事实池**）。 |
 
 ---
 
-### 三、十角色提示词体系与在线热修改机制
+### 三、八角色提示词体系与在线热修改工作台
 
-系统内全部 AI 角色提示词统一注册于 [src/prompts_registry.py](src/prompts_registry.py) 与 [src/debate/prompts.py](src/debate/prompts.py)，采用 **「可编辑角色指令层 + 锁定结构契约层」** 双层设计：
-- 点击界面右上角 **`ⓘ`（架构说明与提示词配置）** 图标，即可在线审阅、修改任意角色的指令并持久化至本地 SQLite（支持单项恢复默认或全部恢复默认，方便开源用户按自身交易体系调校）；
-- Python 底层自动拼接 45 源无损卷宗前缀与末尾 JSON 输出契约，确保自定义提示词不会破坏前缀缓存命中率与前端结构化渲染。
+系统内全部活跃 AI 角色提示词统一注册于 [src/prompts_registry.py](src/prompts_registry.py) 与 [src/debate/prompts.py](src/debate/prompts.py)，采用 **「可编辑角色指令层 + 锁定环境与 JSON 契约层」** 双层设计：
+- 点击界面右上角 **`ⓘ`（架构说明与提示词配置）** 图标，即可在线审阅、热修改全部 8 大 V3 角色的指令并持久化至本地 SQLite（支持单角色恢复默认或一键全部重置；旧版已退役角色键自动静默忽略，零报错兼容）；
+- Python 底层自动拼接 45 源无损卷宗共享前缀与末尾锁定 JSON Schema，确保用户自定义提示词绝不破坏隐式前缀缓存与前端报刊排版渲染。
 
-| 序号 | 角色标识 (`key`) | 所属环节 | 默认模型槽位 | 上下文可见域与隔离边界 | 核心职责纪律与锁定输出字段 |
+| 序号 | 角色标识 (`key`) | 所属节点 | 默认模型与思考配置 | 上下文可见域与隔离边界 | 核心职责纪律与锁定输出契约 |
 | :---: | :--- | :--- | :--- | :--- | :--- |
-| **0** | `_GEMINI_SEARCH_SYSTEM` *(内置检索员)* | 联网补盲 | `gemini-4-neon` (`google_search`) | 标的代码名称 + 45 源已知公告与疑点摘要 | **原生溯源增量检索**：通过简短自然语言核实前置 + ```` ```json ```` 代码块保留 Google `groundingChunks` 并按同域名多 chunk 轮转回填；自主锁定 1~2 个核心定价变量检索交易所互动平台、权威财经与海外产业链 → `items[{title, date, site, domain, snippet, url, bucket}]`。 |
-| **1** | `bull_r1` | 立论 | `gemini-4-carbon` | **仅** 45 源与 `[G#]` 共享无损前缀 *(盲测：屏蔽空方、持仓、记忆)* | **多方首轮独立立论**：提炼 `3~5` 条附带精确 `[ID]`/URL 引证的看多因果论据；严禁拿除权前未复权旧价充当上涨空间；基本面/资金面孱弱时须诚实调低信心分，并坦承自身 `weak_link` → `{stance_strength, core_thesis, points, weak_link, search_highlights}`。 |
-| **2** | `bear_r1` | 立论 | `gemini-4-carbon` | **仅** 45 源与 `[G#]` 共享无损前缀 *(盲测：屏蔽多方、持仓、记忆)* | **空方首轮反共识风控**：跳出卖方唱多惯性，重点排查技术超买、主力与散户小单背离、应收/商誉/现金流隐患、EPS 下修、解禁减持质押及期指贴水，坦承最易踏空环节 → `{stance_strength, core_thesis, points, weak_link, search_highlights}`。 |
-| **3** | `judge_r1` | 一审 | `gemini-4-carbon` | 共享前缀 + 多空一轮报告 + Python 编号对账单 + 无方向防漏查清单 | **一审分歧凝练与质证**：**严禁提前给出涨跌定性**；质疑数据前须核对原编号正文以防误杀真数据；提炼 `consensus_facts` 与 `key_disputes`，向多空分别下发必答质证问题，并按需开具 `0~3` 条外部核查词 `followup_queries`（已覆盖则填 `[]`）。 |
-| **4** | `dispute_fact_check` | 一审 | `gemini-4-carbon` | 共享前缀 + 一审争议焦点 + 多空主张 + 二轮追证结果 | **中立争议事实审计**：零立场、不预测涨跌；逐条对照无损总表与公告调研原文复核原编号内数字、单位数量级与除权口径是否被曲解或说反，无法查证处如实记入 `unverified_gaps` → `{overall_verification, dispute_verifications}`。 |
-| **5** | `bull_r2` | 辩论 | `gemini-4-carbon` | 共享前缀 + 空方一轮全文 + 裁判质证单 + 中立审计结论 + 追证材料 | **多方二轮交叉反驳**：首次直面空方论点；逐条正面回答裁判必答题（禁抄一轮旧文），精准拆解空方最具杀伤力的 `2~3` 条风险假设，对被审计证伪处诚实记入 `concessions` → `{rebuttals, answers_to_judge, concessions, updated_confidence, closing_statement}`。 |
-| **6** | `bear_r2` | 辩论 | `gemini-4-carbon` | 共享前缀 + 多方一轮全文 + 裁判质证单 + 中立审计结论 + 追证材料 | **空方二轮交叉反驳**：首次直面多方论点；逐条回应裁判质证，精准刺破多方 `2~3` 条乐观假设（预期透支、量能匮乏、周期错配或除权瑕疵），对已解除之风险诚实让步 → `{rebuttals, answers_to_judge, concessions, updated_confidence, closing_statement}`。 |
-| **7** | `judge_r2` | 终审 | `gemini-4-carbon` | 两轮完整交锋记录 + 一二轮对账单 + $\sqrt{t/5}$ 波幅带 + 防漏查清单 *(屏蔽持仓)* | **终审盲测落槌**：严禁模棱两可话术；对照环境层客观波幅带锁定五档 `lights_rating`（`吃大肉 / 小吃一口 / 震荡磨人 / 关灯预警 / 关灯吃面`）、方向、预期涨跌区间、支撑位、压力位、`3` 条量化 `invalidation_triggers`、`verdict_points` 及严格落在目标周内的 `key_watch_dates`。 |
-| **8** | `position_advice` | 结论 | `gemini-4-carbon` (`thinking_budget=1024`) | 已锁定的终审客观裁决 + 真实持股、均价与浮盈亏快照 | **解耦持仓应对预案**：绝不因迎合个人成本而篡改客观行情评级；按 `一句话干脆动作结论（18字内）：量化触发条件与仓位细则` 格式输出突破、破位、震荡及风控底线四情景预案。 |
-| **9** | `midweek_check` | 快检 | `gemini-4-neon` *(或 DeepSeek)* | 原推演结论与预案 + 实时盘口/新增公告/快讯 + `T+1` 可卖股数快照 | **周中轻量纪律巡检**：`summary` 仅客观陈述盘面与原推演偏差（严禁泄露个人持仓成本）；结合 `T+1` 可卖股数对照原预案分支输出 7 档纪律动作码与 `action_detail`。 |
-| **10** | `weekly_review` | 复盘 | `gemini-4-carbon` | `v1..vN` 全轨迹 + 真实逐日 K 线 + Alpha + ATR/路径核验 + 周内公告 + 激活旧记忆 | **周末开卷归因与记忆净化**：剥离大盘 Beta、周内突发事件与周初逻辑兑现；结合 `path_audit` 复盘盘中洗盘打止损风险；通过 `memory_audits` 证伪淘汰失效旧记忆，并按宁缺毋滥原则提炼 `0~2` 条无方向防漏查项（`lessons`）。 |
+| **0** | `_GEMINI_SEARCH_SYSTEM` *(内置检索员)* | 联网补盲 | `gemini-4-neon` (`google_search`, `tb=1024`) | 标的代码名称 + 45 源已知公告与疑点摘要 | **原生溯源增量检索**：通过简短自然语言前置 + ```` ```json ```` 代码块保留 Google `groundingChunks` 并支持同域名多 chunk 轮转回填；深挖互动平台、权威财经与海外产业链 → `items[{title, date, site, domain, snippet, url, bucket}]`。 |
+| **1** | `dossier_curation` | 节点 1 · 采集 | 轻量清洗模型 (`tb=512`, 0 改写) | 候选个股资讯 `[N]`、财联社电报 `[W]`、首轮检索 `[G]` + `custom_focus` | **无损卷宗整数下标策展**：仅输出保留项整数下标（`keep_news / keep_telegraph / keep_web`）剔除撞车通稿与无关杂讯，对保留原文执行 **0 字符删改**。 |
+| **2** | `thesis_architect` | 节点 2 · 立论 | 主推理模型 (`tb=8192`) | **仅** 45 源与 `[G#]` 共享无损前缀 *(严格盲测：屏蔽持仓与历史记忆)* | **首席全景立论架构师**：无预设立场通盘综合 45 源跨表数据，撰写报刊级 `thesis_narrative`（180~260 字，自然内嵌 `[Q..G#]` 标号）、`raw_data_sanity_check` 口径核对，以及 `4` 根附带大白话可证伪前提 `falsifiable_premise` 的承重支柱 `P1..P4`。 |
+| **3** | `stress_tester` | 节点 3 · 压测 | 主模型或异构模型 (`tb=-1` 无上限 SSE 流式 + 实时外搜) | 共享前缀 + 节点 2 立论草案 + Python 引证对账单 *(屏蔽持仓与记忆)* | **满血极限压力测试官**：执行方向对称的反事实事前压力测试，穿透样本截断、军工/周期会计口径失真、时间窗口错配与筹码流动性暗礁；按需联网搜证生成 `web_verifications`（配对 `[V1..Vk]`）；实事求是三档盖章 `SURVIVED / WEAKENED / FALSIFIED` 并揭示 `unpriced_tail_risks`。 |
+| **4** | `regime_arbiter` | 节点 4 · 终裁 | 主推理模型 (`tb=8192`) | 共享前缀 + 立论 + 压测 + `[V#]` + **Python 贝叶斯基准率锚** + 防漏查清单 *(屏蔽持仓)* | **贝叶斯三态情景与赔率终裁官**：在历史统计基准率上按压测存活证据做贝叶斯更新，输出连续无断层的 `BULL_BREAKOUT / BASE_REGIME / BEAR_BREAKDOWN` 三态剧本树（含一眼可辨的盘口 `trigger_condition`）、`arbiter_narrative`、`bayesian_shift_reason`、五档评级、支撑/压力位与 `3` 条认错红线。 |
+| **5** | `position_advice` | 节点 5 · 结论 | 主推理模型 (`tb=1024`) | 已锁定的终裁客观结论与三态赔率 + 真实持股、均价与浮盈亏快照 | **解耦 `T+1` 持仓风控顾问**：绝不因迎合个人成本而篡改客观行情判断；按 `一句话干脆动作结论（18字内）：量化触发条件与仓位细则` 输出突破、破位、震荡及风控底线四情景预案。 |
+| **6** | `midweek_check` | 周中快检 | 轻量联网模型 (`tb=2048` + `google_search`) | 原终裁三态剧本与承重支柱 + 实时 `OHLC`/新增公告/快讯 + `T+1` 可卖快照 | **周中分支巡检员**：判定当前落位分支 `active_regime` 与各支柱健康度 `pillar_health`（`INTACT / CHALLENGED / BROKEN`）；`summary` 严禁泄露个人持仓；结合 `T+1` 可卖股数映射 7 档纪律动作码。 |
+| **7** | `midweek_revision` | 深度修正 | 主推理模型 (`tb=8192` + 联网外搜) | 前序版本三态结论与支柱 + 周中破位/支柱击穿新证据 + 刷新数据包 *(屏蔽持仓)* | **周中三态概率修正终裁官**：审计前序版本哪些假设已验证或被击穿（`v1_audit`），面向本周剩余交易日重算三态概率分布、评级与支撑压力走廊（生成 `v2+`）。 |
+| **8** | `weekly_review` | 周末复盘 | 主推理模型 (无上限思考 + 联网求证) | `v1..vN` 全轨迹 + 真实逐日 K 线 + **三态 Brier 校准结果** + Alpha/ATR/路径审计 + 周内公告 + 激活旧记忆 | **周末概率校准与压测复盘教练**：评定 `thesis_score / stress_score / arbiter_score`，逐支柱输出 `stress_audit` 四象限复盘（`真金火炼 / 精准排雷 / 过度防卫误杀 / 漏检暗礁`），通过 `memory_audits` 证伪淘汰失效记忆并提炼 `0~2` 条无方向防漏查项。 |
 
 ---
 
 ### 四、四十五项官方一手数据源与编号体系全表
 
-全部 45 项数据源（33 项个股专属信源 + 12 项全市场共享信源）均直连公开免费金融接口（国内请求强制 `trust_env=False` 旁路代理，与 Gemini 代理物理隔离）或由本地确定性量化算法生成；12 项全市场数据共享本地 SQLite 10 分钟缓存（`data_cache`）。
+全部 45 项数据源（33 项个股专属信源 + 12 项全市场共享信源）均直连公开免费金融接口（国内请求强制 `trust_env=False` 旁路代理，与海外模型代理物理隔离）或由本地确定性量化算法生成；12 项全市场数据共享本地 SQLite 10 分钟缓存（`data_cache`）。
 
 #### 1. 证据编号前缀规范
 
 | 编号前缀 | 证据域 | 数据来源 | 引证与环境层核验规则 |
 | :---: | :--- | :--- | :--- |
 | `[Q#]` | 实时盘口与估值快照 | 腾讯行情 Level-1 批量接口 | 最新价、换手率、成交额、`PE(TTM)`、`PB`、总市值与流通市值 |
-| `[T#]` | 技术指标、筹码与周线分位 | 基于 260 日前复权 K 线本地核算 | `MA/MACD/RSI/KDJ/BOLL/ATR`、CYQ 90% 筹码区间、52 周 `P10/P50/P90` |
+| `[T#]` | 技术指标、筹码、周分位与贝叶斯先验 | 基于 260 日前复权 K 线本地核算 | `MA/MACD/RSI/KDJ/BOLL/ATR`、CYQ 90% 筹码区间、52 周 `P10/P50/P90` 及 `1..5` 日滚动实证基准率 |
 | `[F#]` | 基本面、历史估值分位与预期 | 东方财富数据中心 / F10 | 多期财报、500 日估值分位、同行相对强弱、EPS 修正动量、研报与调研问答原文 |
 | `[R#]` | 资产负债排雷与治理风险 | 东方财富数据中心 / F10 | 应收/商誉/合同负债同比、90 天解禁、股权质押、高管与 5%+ 股东增减持、财报预约日 |
 | `[C#]` | 微观资金流、股东与衍生品 | 东方财富 / 新浪财经自动容灾 | 5/10 日逐日主力与小单背离、个股两融、股东户数、十大流通与机构、龙虎榜席位、大宗、可转债 |
 | `[A#]` / `[N#]` / `[W#]` | 公告、精选资讯与电报 | 东方财富公告 / 资讯 / 财联社 | 交易所结构化分类公告，以及经轻量模型整数下标无损精选后的个股资讯与财联社电报原文 |
 | `[M#]` | 全市场流动性、情绪与宏观 | 腾讯 / 新浪 / 东财 / 财联社多源容灾 | 全球指数、A50/汇率、两市量能广度、涨停情绪与昨涨停溢价、~496 行业资金流、期指基差、宏观利差 |
-| `[G#]` | 外部联网增量情报 | `GeminiSearchClient` *(或博查/Tavily/Serper)* | 显式附带 `(来源:site, 域名:domain, URL)` 真实溯源信息，由主推理模型自主衡量证据公信力 |
+| `[G#]` | 节点 1 首轮联网增量情报 | `GeminiSearchClient` *(或博查/Tavily/Serper)* | 显式附带 `(来源:site, 域名:domain, URL)` 真实溯源信息并入共享无损卷宗前缀 |
+| `[V#]` | 节点 3 压测实时联网反证（`压测新证`） | `stress_tester` 按需联网核验 | 压力测试官针对可疑前提实时搜证并自动配对真实 Grounding URL（`[V1]~[Vk]`），支持文内悬停预览与一键跳转台账 |
 
 #### 2. 个股专属一手信源清单（33 源）
 
@@ -480,7 +493,7 @@ Google AI Studio 并未提供按单次请求实时查询扣费金额的 REST 接
 
 <a id="pico-xr-zh"></a>
 
-除桌面与私有 Web 工作台外，本仓库在 `pico-xr/`（包名 `com.aenua.lightsout.xr`）中完整构建了面向 **PICO OS 6（Spatial SDK `6.3.4`，基于 PICO Space Pro 真机 90Hz 双目 VST 共享空间实证调校）** 的原生多窗口空间计算客户端。系统通过 **Chaquopy（Python 3.12）**（[src/xr_bridge.py](src/xr_bridge.py)）将根目录下的 45 源金融采集、`T+1` 账本与两轮盲测辩论内核 **100% 零分叉原样嵌入 Android `arm64-v8a` APK**，在真实物理房间中展开支持 **`1 ↔ 2 ↔ 5` 块行情看板内弧环绕分合、`0 ↔ 12` 只股票同屏纵向自适应扩容、40cm 触手可及的近场推演扑克牌、以及 45 源 `WorldAnchor` 空间持久化组件** 的全息投研座舱。
+除桌面与私有 Web 工作台外，本仓库在 `pico-xr/`（包名 `com.aenua.lightsout.xr`）中完整构建了面向 **PICO OS 6（Spatial SDK `6.3.4`，基于 PICO Space Pro 真机 90Hz 双目 VST 共享空间实证调校）** 的原生多窗口空间计算客户端。系统通过 **Chaquopy（Python 3.12）**（[src/xr_bridge.py](src/xr_bridge.py)）将根目录下的 45 源金融采集、`T+1` 账本与 `StressTest-Bayesian-V3` 四步压测及贝叶斯三态赔率内核 **100% 零分叉原样嵌入 Android `arm64-v8a` APK**，在真实物理房间中展开支持 **`1 ↔ 2 ↔ 5` 块行情看板内弧环绕分合、`0 ↔ 12` 只股票同屏纵向自适应扩容、40cm 触手可及的近场推演扑克牌、以及 45 源 `WorldAnchor` 空间持久化组件** 的全息投研座舱。
 
 #### 1. 深度透视：PICO OS 6 空间共享模式（Shared Space）双层异步渲染流水线
 
@@ -540,10 +553,10 @@ Set-Location .\pico-xr
 .\gradlew.bat :app:installDebug
 ```
 
-首次启动后点击右上角「⚙（模型和费用）」填写 API Key（保存时自动连通性校验）。默认统一 Gemini 架构仅需一枚 Gemini API Key 即可驱动全链路（`gemini-4-carbon` 负责两轮盲测辩论、中立争议审计、终审与周末复盘；`gemini-4-neon` 负责 Google 降噪外搜与周中 `T+1` 纪律快检），同时兼容 `DeepSeek`、`博查`、`Tavily`、`Serper` 及各类 OpenAI 兼容接口。
+首次启动后点击右上角「⚙（模型和费用）」填写 API Key（保存时自动连通性校验）。默认单 Key 极简模式仅需一枚 `Gemini`（或 `ChatGPT` / `Claude`）API Key 即可满血驱动 `StressTest-Bayesian-V3` 全链路（`gemini-4-carbon` 承担全景立论、无上限 SSE 极限压测、贝叶斯三态终裁与周末 Brier 校准复盘；`gemini-4-neon` 承担无损下标策展、Google 联网补盲与周中 `T+1` 分支巡检）。同时支持 `Claude`、`ChatGPT`、`Kimi`、`通义千问`、`DeepSeek`、`智谱 GLM`、`火山豆包` 多 Key 接入与**异构双模交叉压测**，并兼容 `博查`、`Tavily`、`Serper` 独立搜索源。
 
 ### 开源许可与免责声明
 
 - **许可协议**：本项目采用 **[Apache-2.0 + Commons Clause 商业限制附加条款](LICENSE)** 授权。个人自用（含自备 API Key 本地运行）、学习研究与非营利修改分享完全免费；未经著作权人（`Aenua`）事先书面授权，严禁将本软件或其衍生作品用于商业售卖、付费安装包分发、商业算力充值托管或捆绑付费社群/课程变现。
 
-> 本项目仅作个人交易逻辑留档、官方一手数据分析与多智能体对抗研究之用，不构成任何证券投资建议或收益承诺。市场有风险，决策须审慎，投资者应独立判断并自担全部风险。
+> 本项目仅作个人交易逻辑留档、官方一手数据分析与波普尔反事实压测/贝叶斯概率校准研究之用，不构成任何证券投资建议或收益承诺。市场有风险，决策须审慎，投资者应独立判断并自担全部风险。

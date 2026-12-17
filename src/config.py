@@ -253,6 +253,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "cloud_user_email": os.getenv("CLOUD_USER_EMAIL", ""),
     "cloud_balance_credits": "0",
     "reasoning_provider": os.getenv("REASONING_PROVIDER", "gemini"),
+    "stress_tester_provider": os.getenv("STRESS_TESTER_PROVIDER", "same"),
     # 1. Gemini
     "gemini_api_key": os.getenv("GEMINI_API_KEY", ""),
     "gemini_model": os.getenv("GEMINI_MODEL", "gemini-4-carbon"),
@@ -366,6 +367,51 @@ def resolve_active_provider_id(raw: dict[str, Any]) -> str:
     return "gemini"
 
 
+def list_configured_provider_ids(raw: dict[str, Any]) -> list[str]:
+    """Return ordered list of provider IDs that currently have a non-empty API key configured."""
+    out: list[str] = []
+    for spec in PROVIDER_CATALOG:
+        pid = spec["id"]
+        key_val = str(raw.get(spec["api_key_field"]) or "").strip()
+        if not key_val and pid == "chatgpt":
+            key_val = str(raw.get("reasoning_api_key") or "").strip()
+        if key_val:
+            out.append(pid)
+    return out
+
+
+def resolve_stress_tester_provider_id(raw: dict[str, Any]) -> str:
+    """Resolve Step 2 Stress-Tester provider honoring 'never auto-downgrade Tier-1 to Tier-2'."""
+    compute_mode = str(raw.get("compute_mode") or "byok").strip().lower()
+    active_pid = resolve_active_provider_id(raw)
+    if compute_mode == "cloud":
+        return "gemini"
+
+    pref = str(raw.get("stress_tester_provider") or "same").strip().lower()
+    configured = list_configured_provider_ids(raw)
+    configured_set = set(configured)
+
+    if pref in {"", "same"}:
+        return active_pid
+
+    if pref == "auto":
+        active_tier = (PROVIDER_BY_ID.get(active_pid) or {}).get("tier", "primary")
+        primary_Pool = [p for p in configured if p != active_pid and (PROVIDER_BY_ID.get(p) or {}).get("tier") == "primary"]
+        if primary_Pool:
+            # Either cross-flagship (Tier-1 + Tier-1) OR flagship supervisor (Tier-2 primary + Tier-1 stress tester)
+            return primary_Pool[0]
+        if active_tier == "more":
+            more_pool = [p for p in configured if p != active_pid and (PROVIDER_BY_ID.get(p) or {}).get("tier") == "more"]
+            if more_pool:
+                return more_pool[0]
+        # Never auto-pick a Tier-2 model to audit a Tier-1 flagship!
+        return active_pid
+
+    if pref in PROVIDER_BY_ID and pref in configured_set:
+        return pref
+    return active_pid
+
+
 def sanitize_settings_for_client(raw: dict[str, str]) -> dict[str, Any]:
     """Return settings safe for UI rendering (secrets masked + presence booleans)."""
     result: dict[str, Any] = {}
@@ -377,4 +423,6 @@ def sanitize_settings_for_client(raw: dict[str, str]) -> dict[str, Any]:
         else:
             result[key] = val
     result["resolved_provider"] = resolve_active_provider_id(raw)
+    result["configured_providers"] = list_configured_provider_ids(raw)
+    result["resolved_stress_provider"] = resolve_stress_tester_provider_id(raw)
     return result

@@ -30,10 +30,18 @@ from src.llm.clients import (
 CN_TZ = timezone(timedelta(hours=8))
 
 _WEEKLY_REVIEW_JSON_BODY = """{
-  "bull_score": 0到100整数,
-  "bear_score": 0到100整数,
-  "judge_score": 0到100整数,
-  "review_markdown": "结构化中文复盘报告（Markdown，含：### 一、实盘与超额 Alpha 对照；### 二、周内路径与预案执行核验；### 三、多空论据与周中改判点评；### 四、核心驱动归因与改进）",
+  "bull_score": 0到100整数(V3架构下代表【立论架构师评分】；旧版代表多方评分),
+  "bear_score": 0到100整数(V3架构下代表【压力测试官评分】；旧版代表空方评分),
+  "judge_score": 0到100整数(V3架构下代表【贝叶斯终裁官评分】；旧版代表裁判评分),
+  "review_markdown": "结构化中文复盘报告（Markdown，含：### 一、实盘与超额 Alpha 对照；### 二、周内路径与预案执行核验；### 三、立论与压测混淆矩阵/多空点评；### 四、核心驱动归因与改进）",
+  "stress_audit": [
+    {
+      "pillar_id": "P1",
+      "stress_verdict": "SURVIVED | WEAKENED | FALSIFIED",
+      "outcome": "TRUE_SURVIVAL | TRUE_KILL | FALSE_KILL | MISSED_BLINDSPOT",
+      "note": "32字内实盘检验点评（旧版无压测支柱时返回空数组[]）"
+    }
+  ],
   "web_verifications": [
     {
       "date": "YYYY-MM-DD",
@@ -83,6 +91,7 @@ WEEKLY_REVIEW_SYSTEM = f"""你是【A股量化投研复盘教练】。
 - **主模型自主联网求证（Google Search）**：当开启联网工具时，请结合 `daily_price_tape` 中的单日异动（如大涨大跌、显著跑赢或跑输对标指数日）及 `week_window` 精确自然周日期区间，若现有 `intraweek_facts` 公告/资讯不足以解释真实异动动因，或需核实本周发生的行业政策、大宗/运价变化、互动平台回复及市场传闻，请直接主动发起多轮 Google Search 定向查证（避开周初推演前的旧闻与软文），并将核实到的硬事实填入 `web_verifications`；
 - **Alpha 与 Beta 剥离归因**：结合对标指数涨跌幅、已知周内公告与你自主联网查证到的新事实，区分本周涨跌究竟来自「大盘/板块系统性 Beta」、「周内突发新事件」，还是「周初多空预判的个股基本面/筹码逻辑兑现」；严禁无视周内新事件去强套周初旧论点！
 - **实盘路径与预案可交易性核验**：重点结合 `path_audit` 检查周内高低点触发顺序——是否存在「周五收盘虽看对，但周中先跌破支撑位把持仓洗盘打止损」或「冲高触及压力位提供有效兑现窗口」的情况；
+- **三态概率校准与压力测试官混淆矩阵审计（V3 推演专属 `stress_audit`）**：当 `prediction.architecture_ver == "stresstest_v3"` 时，结合 `popperian_calibration`（兑现分支 `realized_regime` 与 Brier 分）并逐一检验四支柱压测成色——压测预警成功避险标 `TRUE_KILL`（精准排雷）；压测过度保守误杀真实主线标 `FALSE_KILL`（过度防卫误杀）；支柱通过压测且实盘兑现标 `TRUE_SURVIVAL`（真金火炼）；支柱通过压测却实盘崩塌标 `MISSED_BLINDSPOT`（漏检暗礁）；
 - **旧记忆反向证伪淘汰审计（`memory_audits`）**：逐条核查 `existing_active_memories` 在本周实盘中的表现——若本周实盘再次证明该核查项有效则标 `VALIDATED`（系统自动续期）；若本周实盘直接证伪了该经验标 `FALSIFIED`、或该事件/财报窗口已过不再适用标 `EXPIRED`（系统将自动淘汰停用！）；若本周未涉及该场景标 `IRRELEVANT`；
 - **去方向结论化的盲区核查项提炼（`lessons`：0~2 条，宁缺毋滥！）**：
   - 严禁把单周偶然走势或日历巧合（如“周三冲高回落”“遇某均线必跌/必涨”）写成方向性结论，防止后续推演产生回音室偏见！
@@ -327,6 +336,99 @@ def evaluate_objective_hit(
         # SIDEWAYS hits if return stays within stock's ATR sideways band OR lands inside Judge's calibrated band
         direction_hit = 1 if (abs(actual_pct) <= sw_band or range_hit == 1) else 0
     return direction_hit, range_hit
+
+
+_REGIME_LABELS: dict[str, str] = {
+    "BULL_BREAKOUT": "上行突破分支",
+    "BASE_REGIME": "基准运行分支",
+    "BEAR_BREAKDOWN": "下行破位分支",
+}
+
+_STRESS_OUTCOME_LABELS: dict[str, str] = {
+    "TRUE_SURVIVAL": "真金火炼",
+    "TRUE_KILL": "精准排雷",
+    "FALSE_KILL": "过度防卫误杀",
+    "MISSED_BLINDSPOT": "漏检暗礁",
+}
+
+
+def evaluate_popperian_calibration(
+    pred: dict[str, Any],
+    actual_pct: float,
+) -> dict[str, Any] | None:
+    """Deterministically evaluate 3-Regime branch realization, multi-class Brier score, and E[R] error for V3 predictions."""
+    arb = pred.get("arbiter") if isinstance(pred.get("arbiter"), dict) and pred.get("arbiter") else (pred.get("judge_r2") or {})
+    if not isinstance(arb, dict):
+        return None
+    scenarios = [s for s in (arb.get("scenarios") or []) if isinstance(s, dict)]
+    if not scenarios:
+        return None
+
+    by_reg: dict[str, dict[str, Any]] = {}
+    for s in scenarios:
+        rk = str(s.get("regime") or "").strip().upper()
+        if rk in _REGIME_LABELS:
+            by_reg[rk] = s
+    if "BASE_REGIME" not in by_reg:
+        return None
+
+    probs: dict[str, float] = {}
+    total_p = 0.0
+    for rk in ("BULL_BREAKOUT", "BASE_REGIME", "BEAR_BREAKDOWN"):
+        raw_p = float((by_reg.get(rk) or {}).get("probability_pct") or 0.0)
+        probs[rk] = max(0.0, raw_p)
+        total_p += probs[rk]
+    if total_p <= 0:
+        probs = {"BULL_BREAKOUT": 25.0, "BASE_REGIME": 50.0, "BEAR_BREAKDOWN": 25.0}
+        total_p = 100.0
+    norm_probs = {rk: probs[rk] / total_p for rk in probs}
+
+    base_s = by_reg["BASE_REGIME"]
+    b_down = float(base_s.get("low_pct") if base_s.get("low_pct") is not None else (pred.get("expected_low_pct") or -1.5))
+    b_up = float(base_s.get("high_pct") if base_s.get("high_pct") is not None else (pred.get("expected_high_pct") or 1.5))
+    if b_down > b_up:
+        b_down, b_up = b_up, b_down
+
+    if actual_pct > b_up:
+        realized = "BULL_BREAKOUT"
+    elif actual_pct < b_down:
+        realized = "BEAR_BREAKDOWN"
+    else:
+        realized = "BASE_REGIME"
+
+    brier = sum((norm_probs[rk] - (1.0 if rk == realized else 0.0)) ** 2 for rk in ("BULL_BREAKOUT", "BASE_REGIME", "BEAR_BREAKDOWN"))
+    top_pred = max(norm_probs, key=lambda k: norm_probs[k])
+    realized_prob_pct = round(norm_probs[realized] * 100.0, 1)
+
+    if realized == top_pred or realized_prob_pct >= 45.0:
+        cal_tag = "HIGH_PROB_HIT"
+        cal_lbl = "主剧本精准兑现"
+    elif realized_prob_pct >= 20.0:
+        cal_tag = "SECONDARY_REGIME_MATERIALIZED"
+        cal_lbl = "备选分支兑现"
+    else:
+        cal_tag = "TAIL_SURPRISE"
+        cal_lbl = "低概率尾部意外"
+
+    payoff = arb.get("payoff_ledger") if isinstance(arb.get("payoff_ledger"), dict) else {}
+    er_raw = payoff.get("expected_return_pct")
+    er_pct = round(float(er_raw), 2) if er_raw is not None else None
+    er_err = round(float(actual_pct) - er_pct, 2) if er_pct is not None else None
+
+    return {
+        "realized_regime": realized,
+        "realized_regime_label": _REGIME_LABELS[realized],
+        "realized_branch_prob_pct": realized_prob_pct,
+        "top_predicted_regime": top_pred,
+        "top_predicted_prob_pct": round(norm_probs[top_pred] * 100.0, 1),
+        "boundary_down_pct": round(b_down, 2),
+        "boundary_up_pct": round(b_up, 2),
+        "brier_score": round(brier, 4),
+        "calibration_tag": cal_tag,
+        "calibration_label": cal_lbl,
+        "expected_return_pct": er_pct,
+        "er_error_pct": er_err,
+    }
 
 
 def evaluate_path_execution(
@@ -1089,6 +1191,7 @@ async def run_weekly_review(
         )
         vk_bars_for_path = sanitize_bars_for_intraday_pred(vk_bars, vk)
         vk_path = evaluate_path_execution(vk, vk_bars_for_path, vk_base)
+        vk_cal = evaluate_popperian_calibration(vk, vk_pct)
         per_version_eval[vid] = {
             "window_actual_pct": vk_pct,
             "window_benchmark_pct": vk_bench_pct,
@@ -1097,6 +1200,7 @@ async def run_weekly_review(
             "direction_hit": d_hit,
             "range_hit": r_hit,
             "path_audit": vk_path,
+            "popperian_calibration": vk_cal,
         }
 
     final_eval = per_version_eval[anchor_pred_id]
@@ -1149,6 +1253,7 @@ async def run_weekly_review(
                 "window_direction_hit": bool(ev["direction_hit"]),
                 "window_range_hit": bool(ev["range_hit"]),
                 "path_verdict": ev["path_audit"]["label"],
+                "popperian_calibration": ev.get("popperian_calibration"),
             }
         )
 
@@ -1221,6 +1326,7 @@ async def run_weekly_review(
             },
             "prediction": {
                 "version": final_pred["version"],
+                "architecture_ver": final_pred.get("architecture_ver") or "mad_v2",
                 "lights_rating": final_pred["lights_rating"],
                 "expected_direction": final_pred["expected_direction"],
                 "expected_low_pct": final_pred["expected_low_pct"],
@@ -1229,6 +1335,9 @@ async def run_weekly_review(
                 "support_price": final_pred["support_price"],
                 "resistance_price": final_pred["resistance_price"],
                 "invalidation_triggers": final_pred["invalidation_triggers"],
+                "thesis": final_pred.get("thesis"),
+                "stress_test": final_pred.get("stress_test"),
+                "arbiter": final_pred.get("arbiter"),
                 "bull_r1": final_pred.get("bull_r1"),
                 "bear_r1": final_pred.get("bear_r1"),
                 "bull_r2": final_pred.get("bull_r2"),
@@ -1236,6 +1345,7 @@ async def run_weekly_review(
                 "judge_r2": final_pred.get("judge_r2"),
                 "midweek_checks": final_pred.get("midweek_checks"),
             },
+            "popperian_calibration": final_eval.get("popperian_calibration"),
             "actual_week_result": {
                 **{k: v for k, v in actual.items() if k != "bars"},
                 "benchmark_name": bench_name,
@@ -1362,9 +1472,36 @@ async def run_weekly_review(
                 }
             )
 
-    bull_score = float(parsed.get("bull_score") or 50)
-    bear_score = float(parsed.get("bear_score") or 50)
-    judge_score = float(parsed.get("judge_score") or (75 if direction_hit else 40))
+    raw_bull_s = parsed.get("thesis_score") if parsed.get("thesis_score") is not None else parsed.get("bull_score")
+    raw_bear_s = parsed.get("stress_score") if parsed.get("stress_score") is not None else parsed.get("bear_score")
+    raw_judge_s = parsed.get("arbiter_score") if parsed.get("arbiter_score") is not None else parsed.get("judge_score")
+    bull_score = float(raw_bull_s if raw_bull_s is not None else 50)
+    bear_score = float(raw_bear_s if raw_bear_s is not None else 50)
+    judge_score = float(raw_judge_s if raw_judge_s is not None else (75 if direction_hit else 40))
+
+    stress_audit: list[dict[str, str]] = []
+    if isinstance(parsed.get("stress_audit"), list):
+        for sa in parsed["stress_audit"][:6]:
+            if not isinstance(sa, dict):
+                continue
+            pid = str(sa.get("pillar_id") or "").strip().upper()
+            if not pid:
+                continue
+            sv = str(sa.get("stress_verdict") or "SURVIVED").strip().upper()
+            if sv not in {"SURVIVED", "WEAKENED", "FALSIFIED"}:
+                sv = "WEAKENED"
+            oc = str(sa.get("outcome") or "TRUE_SURVIVAL").strip().upper()
+            if oc not in _STRESS_OUTCOME_LABELS:
+                oc = "TRUE_SURVIVAL" if sv == "SURVIVED" else "TRUE_KILL"
+            stress_audit.append(
+                {
+                    "pillar_id": pid,
+                    "stress_verdict": sv,
+                    "outcome": oc,
+                    "outcome_label": _STRESS_OUTCOME_LABELS[oc],
+                    "note": str(sa.get("note") or "").strip()[:100],
+                }
+            )
     review_md = str(parsed.get("review_markdown") or "")
     lessons = _normalize_and_filter_lessons(parsed.get("lessons"), ref_date_str=ref_day_for_ttl)
     ts = now_iso()
@@ -1411,6 +1548,7 @@ async def run_weekly_review(
             {
                 "id": vid,
                 "version": vk.get("version"),
+                "architecture_ver": vk.get("architecture_ver") or "mad_v2",
                 "created_at": str(vk.get("created_at") or "")[:16],
                 "lights_rating": vk.get("lights_rating"),
                 "expected_direction": vk.get("expected_direction"),
@@ -1427,10 +1565,22 @@ async def run_weekly_review(
                 "direction_hit": bool(ev["direction_hit"]),
                 "range_hit": bool(ev["range_hit"]),
                 "path_audit": ev["path_audit"],
+                "popperian_calibration": ev.get("popperian_calibration"),
             }
         )
 
+    final_arch_ver = str(final_pred.get("architecture_ver") or "mad_v2")
     analytics_payload = {
+        "architecture_ver": final_arch_ver,
+        "role_scores": {
+            "architecture_ver": final_arch_ver,
+            "thesis_score": bull_score,
+            "stress_score": bear_score,
+            "arbiter_score": judge_score,
+        },
+        "popperian_calibration": final_eval.get("popperian_calibration"),
+        "v1_popperian_calibration": v1_eval.get("popperian_calibration"),
+        "stress_audit": stress_audit,
         "benchmark_symbol": bench_code,
         "benchmark_name": bench_name,
         "benchmark_pct": benchmark_pct,
@@ -1698,7 +1848,7 @@ def get_review_scoreboard(db: Database, symbol: str | None = None, today_str: st
         if symbol:
             reviews = conn.execute(
                 """
-                SELECT wr.*, w.name AS stock_name, p.lights_rating, p.expected_direction,
+                SELECT wr.*, w.name AS stock_name, p.architecture_ver, p.lights_rating, p.expected_direction,
                        p.expected_low_pct, p.expected_high_pct, p.version
                 FROM weekly_reviews wr
                 LEFT JOIN watchlist w ON w.symbol = wr.symbol
@@ -1721,7 +1871,7 @@ def get_review_scoreboard(db: Database, symbol: str | None = None, today_str: st
         else:
             reviews = conn.execute(
                 """
-                SELECT wr.*, w.name AS stock_name, p.lights_rating, p.expected_direction,
+                SELECT wr.*, w.name AS stock_name, p.architecture_ver, p.lights_rating, p.expected_direction,
                        p.expected_low_pct, p.expected_high_pct, p.version
                 FROM weekly_reviews wr
                 LEFT JOIN watchlist w ON w.symbol = wr.symbol
@@ -1788,10 +1938,20 @@ def get_review_scoreboard(db: Database, symbol: str | None = None, today_str: st
         avg_bull = round(sum(float(r["bull_score"] or 0) for r in review_list) / total, 1)
         avg_bear = round(sum(float(r["bear_score"] or 0) for r in review_list) / total, 1)
         avg_judge = round(sum(float(r["judge_score"] or 0) for r in review_list) / total, 1)
+        brier_vals = [
+            float(cal["brier_score"])
+            for r in review_list
+            for cal in [((r.get("analytics") or {}).get("popperian_calibration"))]
+            if isinstance(cal, dict) and cal.get("brier_score") is not None
+        ]
+        avg_brier_score = round(sum(brier_vals) / len(brier_vals), 3) if brier_vals else None
+        calibrated_reviews_count = len(brier_vals)
     else:
         dir_hit_rate = range_hit_rate = v1_dir_hit_rate = v1_range_hit_rate = 0.0
         avg_bull = avg_bear = avg_judge = 0.0
         avg_alpha_pct = None
+        avg_brier_score = None
+        calibrated_reviews_count = 0
         revised_weeks = positive_revisions = negative_revisions = 0
 
     return {
@@ -1802,6 +1962,8 @@ def get_review_scoreboard(db: Database, symbol: str | None = None, today_str: st
             "v1_direction_hit_rate_pct": v1_dir_hit_rate,
             "v1_range_hit_rate_pct": v1_range_hit_rate,
             "avg_alpha_pct": avg_alpha_pct,
+            "avg_brier_score": avg_brier_score,
+            "calibrated_reviews_count": calibrated_reviews_count,
             "revised_weeks": revised_weeks,
             "positive_revisions": positive_revisions,
             "negative_revisions": negative_revisions,
@@ -1932,6 +2094,7 @@ async def repair_existing_reviews_deterministic(db: Database) -> dict[str, Any]:
             )
             vk_bars_for_path = sanitize_bars_for_intraday_pred(vk_bars, vk)
             vk_path = evaluate_path_execution(vk, vk_bars_for_path, vk_base)
+            vk_cal = evaluate_popperian_calibration(vk, vk_pct)
             per_version_eval[vid] = {
                 "window_actual_pct": vk_pct,
                 "window_benchmark_pct": vk_bench_pct,
@@ -1940,6 +2103,7 @@ async def repair_existing_reviews_deterministic(db: Database) -> dict[str, Any]:
                 "direction_hit": d_hit,
                 "range_hit": r_hit,
                 "path_audit": vk_path,
+                "popperian_calibration": vk_cal,
             }
 
         final_eval = per_version_eval[anchor_pred_id]
@@ -1976,6 +2140,7 @@ async def repair_existing_reviews_deterministic(db: Database) -> dict[str, Any]:
                 {
                     "id": vid,
                     "version": vk.get("version"),
+                    "architecture_ver": vk.get("architecture_ver") or "mad_v2",
                     "created_at": str(vk.get("created_at") or "")[:16],
                     "lights_rating": vk.get("lights_rating"),
                     "expected_direction": vk.get("expected_direction"),
@@ -1992,6 +2157,7 @@ async def repair_existing_reviews_deterministic(db: Database) -> dict[str, Any]:
                     "direction_hit": bool(ev["direction_hit"]),
                     "range_hit": bool(ev["range_hit"]),
                     "path_audit": ev["path_audit"],
+                    "popperian_calibration": ev.get("popperian_calibration"),
                 }
             )
 
@@ -2062,6 +2228,9 @@ async def repair_existing_reviews_deterministic(db: Database) -> dict[str, Any]:
 
         new_an = {
             **old_an,
+            "architecture_ver": final_pred.get("architecture_ver") or "mad_v2",
+            "popperian_calibration": final_eval.get("popperian_calibration"),
+            "v1_popperian_calibration": v1_eval.get("popperian_calibration"),
             "benchmark_symbol": bench_code,
             "benchmark_name": bench_name,
             "benchmark_pct": benchmark_pct,

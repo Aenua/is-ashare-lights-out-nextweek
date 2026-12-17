@@ -370,6 +370,47 @@ def compute_weekly_structure(bars: list[dict[str, Any]]) -> dict[str, Any]:
         elif vol_5d_pct_rank >= 85.0:
             vol_regime = "近一年显著放量"
 
+    # Precompute empirical Outside-View Bayesian base-rate priors for t = 1..5 remaining trading days (<0.4ms pure stdlib)
+    bayesian_priors: dict[str, dict[str, Any]] = {}
+    recent_closes = [c for c in d_closes[-252:] if c > 0]
+    base_atr1d = float(atr14_pct or 2.2)
+    for t_days in (1, 2, 3, 4, 5):
+        if len(recent_closes) < t_days + 20:
+            continue
+        atr_t = round(base_atr1d * math.sqrt(float(t_days)), 2)
+        min_floor = 1.15 if t_days == 1 else (1.55 if t_days <= 2 else 2.00)
+        theta_t = round(max(min_floor, 0.72 * atr_t), 2)
+        r_samples = [
+            ((recent_closes[i] - recent_closes[i - t_days]) / recent_closes[i - t_days]) * 100.0
+            for i in range(t_days, len(recent_closes))
+        ]
+        n_s = len(r_samples)
+        if n_s < 15:
+            continue
+        bull_s = [r for r in r_samples if r > theta_t]
+        base_s = [r for r in r_samples if -theta_t <= r <= theta_t]
+        bear_s = [r for r in r_samples if r < -theta_t]
+        p_bull = round(((len(bull_s) + 1.0) / (n_s + 3.0)) * 100.0, 1)
+        p_bear = round(((len(bear_s) + 1.0) / (n_s + 3.0)) * 100.0, 1)
+        p_base = round(100.0 - p_bull - p_bear, 1)
+        sr = sorted(r_samples)
+        bayesian_priors[str(t_days)] = {
+            "sample_count": n_s,
+            "horizon_days": t_days,
+            "scaled_atr_pct": atr_t,
+            "threshold_pct": theta_t,
+            "prior_bull_pct": p_bull,
+            "prior_base_pct": p_base,
+            "prior_bear_pct": p_bear,
+            "cond_bull_avg_pct": round(sum(bull_s) / len(bull_s), 2) if bull_s else round(theta_t * 1.5, 2),
+            "cond_base_avg_pct": round(sum(base_s) / len(base_s), 2) if base_s else 0.0,
+            "cond_bear_avg_pct": round(sum(bear_s) / len(bear_s), 2) if bear_s else round(-theta_t * 1.5, 2),
+            "win_rate_pct": round((sum(1 for r in r_samples if r > 0) / n_s) * 100.0, 1),
+            "p10_pct": _q(sr, 0.10),
+            "p50_pct": _q(sr, 0.50),
+            "p90_pct": _q(sr, 0.90),
+        }
+
     return {
         "status": "ok",
         "as_of_date": weekly[-1]["date"],
@@ -388,4 +429,5 @@ def compute_weekly_structure(bars: list[dict[str, Any]]) -> dict[str, Any]:
         "weekly_atr_est_pct": weekly_atr_est_pct,
         "vol_5d_pct_rank": vol_5d_pct_rank,
         "vol_regime": vol_regime,
+        "bayesian_priors": bayesian_priors,
     }

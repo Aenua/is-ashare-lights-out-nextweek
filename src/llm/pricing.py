@@ -302,20 +302,52 @@ def summarize_token_usage_record(
 
     search_info = data.get("search")
     if isinstance(search_info, dict):
-        s_calls = int(search_info.get("calls") or 0)
-        s_prov = str(search_info.get("provider") or "bocha").lower()
-        search["calls"] = s_calls
-        search["provider"] = s_prov
-        free_rem = (
-            (
-                GEMINI_SEARCH_MONTHLY_FREE_CALLS
-                if gemini_search_free_remaining is None
-                else max(0, int(gemini_search_free_remaining))
+        by_s_prov = search_info.get("by_provider")
+        if isinstance(by_s_prov, dict) and by_s_prov:
+            total_s_calls = 0
+            total_s_cost = 0.0
+            dom_prov = str(search_info.get("provider") or "gemini_search").lower()
+            dom_cnt = -1
+            for sp_raw, cnt_raw in by_s_prov.items():
+                sp = str(sp_raw or "bocha").lower()
+                sc = max(0, int(cnt_raw or 0))
+                if sc <= 0:
+                    continue
+                total_s_calls += sc
+                if sc > dom_cnt:
+                    dom_cnt = sc
+                    dom_prov = sp
+                free_rem = (
+                    (
+                        GEMINI_SEARCH_MONTHLY_FREE_CALLS
+                        if gemini_search_free_remaining is None
+                        else max(0, int(gemini_search_free_remaining))
+                    )
+                    if sp == "gemini_search"
+                    else 0
+                )
+                total_s_cost += estimate_search_cost_cny(sc, sp, free_allowance=free_rem)
+            search["calls"] = total_s_calls
+            search["provider"] = dom_prov
+            search["by_provider"] = {str(k).lower(): int(v) for k, v in by_s_prov.items() if int(v or 0) > 0}
+            search["cost_cny"] = round(total_s_cost, 5)
+        else:
+            s_calls = int(search_info.get("calls") or 0)
+            s_prov = str(search_info.get("provider") or "bocha").lower()
+            search["calls"] = s_calls
+            search["provider"] = s_prov
+            if s_calls > 0:
+                search["by_provider"] = {s_prov: s_calls}
+            free_rem = (
+                (
+                    GEMINI_SEARCH_MONTHLY_FREE_CALLS
+                    if gemini_search_free_remaining is None
+                    else max(0, int(gemini_search_free_remaining))
+                )
+                if s_prov == "gemini_search"
+                else 0
             )
-            if s_prov == "gemini_search"
-            else 0
-        )
-        search["cost_cny"] = estimate_search_cost_cny(s_calls, s_prov, free_allowance=free_rem)
+            search["cost_cny"] = estimate_search_cost_cny(s_calls, s_prov, free_allowance=free_rem)
 
     total_tokens = reasoning["total_tokens"] + cleaning["total_tokens"]
     total_cached = reasoning["cached_tokens"] + cleaning["cached_tokens"]
@@ -362,8 +394,9 @@ def aggregate_usage_summaries(rows: list[dict[str, Any]]) -> dict[str, Any]:
         pst_month = _resolve_pst_billing_month(r.get("created_at"))
         rem_before = monthly_free_rem.get(pst_month, GEMINI_SEARCH_MONTHLY_FREE_CALLS)
         s_rec = summarize_token_usage_record(r.get("token_usage_json"), gemini_search_free_remaining=rem_before)
-        if s_rec["search"]["provider"] == "gemini_search" and s_rec["search"]["calls"] > 0:
-            monthly_free_rem[pst_month] = max(0, rem_before - int(s_rec["search"]["calls"]))
+        gm_s_calls = int((s_rec["search"].get("by_provider") or {}).get("gemini_search") or 0)
+        if gm_s_calls > 0:
+            monthly_free_rem[pst_month] = max(0, rem_before - gm_s_calls)
         summarized_by_idx[rev_idx] = s_rec
 
     latest_row = rows[0]

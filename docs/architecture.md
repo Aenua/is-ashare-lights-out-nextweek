@@ -1,30 +1,38 @@
-# 系统架构设计（《大A下周关灯吗？》）
+# 系统架构设计（《大A下周关灯吗？》 · `StressTest-Bayesian-V3`）
 
-## 1. 产品定位与工程哲学
+## 1. 产品定位与两代「去脚手架技术债（De-Harnessing）」工程演进
 
-面向个人投资者的本地优先桌面客户端与私有 Web 投研工作台，用于 A 股自选股管理、持仓流水账本、**45 源官方一手数据采集（内置多级自动容灾）**与**两轮多智能体盲测对抗推演**，形成「自然周推演（`v1 → v2 → v3…`） → 周中 `T+1` 预案纪律快检 → 周末全轨迹复盘与记忆沉淀」的完整闭环。
+面向个人投资者的本地优先桌面客户端、私有 Web 投研工作台与 PICO OS 6 原生空间计算座舱，用于 A 股自选股管理、持仓流水账本、**45 源官方一手数据采集（内置多级自动容灾）**与**波普尔反事实极限压测 + 贝叶斯三态赔率推演**，形成「自然周五节点压测推演（`v1 → v2 → v3…`） → 周中 `T+1` 三态分支与支柱健康度巡检 → 周末 Brier 概率校准、压测混淆矩阵复盘与记忆净化」的完整闭环。
 
-在智能体工程架构上，本系统坚持**「物理与算术归 Python，语义判断归前沿大模型」**的去脚手架（De-Harnessed）原则：
-- **环境层纯物理与算术真值锚定**：Python 绝不用关键词正则裁剪新闻/检索相关性，不贴静态媒体分级标签，也不做正则硬风险扫词；Python 仅负责 100% 确定性的物理与算术边界——45 源无损底稿拼装、剩余交易日 $\sqrt{t/5}$ 波幅校准带计算、除权比例折算与 `>2.4x` 极端跨度价格预警、引证编号 `[ID]`/URL 集合存在性核查、终审支撑/压力位倒挂修复、A 股 `T+1` 可卖股数重放以及记忆 TTL 半衰期过期管理（`src/debate/verifiers.py`、`src/tracking/midweek.py`）。
-- **物理级上下文隔离与无损下标策展**：① 首轮多空并行盲测隔离（破除唱多语料与单上下文自洽偏误）；② 非结构化资讯 `[N]`、7x24 电报 `[W]` 与首轮检索 `[G1]~[Gn]` 由轻量模型仅输出整数下标做语义去重与相关性甄别（`curate_unstructured_dossier`，0 原文改写损耗），信源权威度由主推理模型直接基于原始 `site` 与真实 `URL/domain` 自主研判；③ 一审裁判严禁提前站队（防锚定偏差），经按需二次追证（`0~3` 路）与中立争议事实审计后，强制执行第 2 轮多空正面交叉反驳与坦承让步；④ 行情盲测裁决与个人持仓成本物理隔离（防回本锚定）。
-- **无损共享前缀与冗余消融**：废除阻塞式的 `fact_sheet` 轻量模型串行摘要（将全量 `[A/N/W/F]` 非结构化一手原文 100% 无损并入全员字节一致的 `systemInstruction`，跨 7 阶段吃满隐式前缀缓存）；当首轮 45 源卷宗与 `[G#]` 已覆盖外部事实时自动跳过二次外搜（0 次空搜）。
+在智能体工程架构上，本系统历经**两次系统性的「消除脚手架技术债（Harness Debt Elimination）」改版**，确立了**「物理与算术归 Python，因果洞察与极限证伪 100% 归前沿深度思考模型」**的现代范式：
+
+- **第一次 Harness Debt 改版（数据与环境层去拐杖化）**：
+  - 彻底废除阻塞式前置弱模型摘要（`fact_sheet` 预压缩）、僵化行业关键词搜索模板、静态媒体域名分级贴纸以及脆弱的硬风险/日历迷信正则补丁；
+  - 45 源结构化总表、公告与 2,000 字完整调研问答原文 100% 无损直喂主模型；非结构化资讯 `[N]`、7×24 电报 `[W]` 与首轮检索 `[G1..Gn]` 由轻量模型仅按**整数下标**去重精选（`curate_unstructured_dossier`，0 字符改写原文）。
+- **第二次 Harness Debt 改版（拓扑与概率校准层去拐杖化 · `StressTest-Bayesian-V3`）**：
+  - 在 `Gemini 4 Carbon`、`ChatGPT Astra 3`、`Claude Opus 4.7` 等前沿原生思考模型时代，早期强迫同一模型分饰多空两角吵两轮的「7 步戏剧化多空辩论（`mad_v2`）」本身已异化为最大的脚手架技术债——既诱导模型为迎合人设而选择性截断样本或机械套用失真静态估值（如无视军工/高端制造年末集中确收季节性仅凭静态 `PE-TTM` 喊空），又因 7 次串行调用与 `json_mode` 抑制了连续深度思考链，且缺乏外部视角历史基准率锚。
+  - V3 将 7 次盲审对话精简重构为共享同一字节级 `systemInstruction` 前缀缓存的 **3 次高密度认知跃迁**：
+    1. **节点 2 全景因果立论（`thesis_architect`）**：无预设立场、物理屏蔽个人持仓与历史记忆，通盘审视 45 源证据撰写报刊级主叙事，拆解 `4` 根附带可证伪前提（`falsifiable_premise`）的承重支柱（`P1..P4`）；
+    2. **节点 3 无上限满血极限压测（`stress_tester`，`thinking_budget = -1`）**：通过 `:streamGenerateContent?alt=sse` 流式保活释放无上限深度思考链 + 按需实时联网搜证（配对真实 URL 生成 `[V1..Vk]`），对主假设执行方向对称的反事实事前压力测试并三档盖章（`✓ 压测通过 SURVIVED` / `⚠ 承压预警 WEAKENED` / `✗ 压测未过 FALSIFIED`），支持多 Key 异构旗舰模型交叉盲审与故障零中断回退；
+    3. **节点 4 贝叶斯三态赔率终裁（`regime_arbiter`）**：以 Python `0 Token` 滚动历史基准率（`compute_bayesian_base_rate`）为外部视角先验锚，按支柱加权压测存活率完成贝叶斯更新，输出无缝衔接的三态概率剧本树（`上行突破 / 基准运行 / 下行破位`），由 `<1ms` Python 精算器（`compute_bayesian_payoff_ledger` + `reconcile_verdict_with_payoff`）锁定数学期望 $E[R]$ 与不对称赔率比，随后再进入**节点 5 解耦持仓预案（`position_advice`）**。
+  - **双轨无损兼容**：SQLite 数据库保留历史 `mad_v2` 六节点与新版 `stresstest_v3` 五节点双模读取、导出与复盘能力，零历史资产折损。
 
 ## 2. 技术栈与模块划分
 
-- **桌面、宽屏 Web 与移动端三态适配**：
+- **桌面、宽屏 Web、移动端与 PICO OS 6 空间计算四端同源**：
   - 桌面端：`PyWebView`（Windows 原生 Edge WebView2 无边框独立窗口）；
-  - 服务端：`FastAPI` + `Uvicorn`（支持子路径反向代理、`APP_DATA_DIR` / `APP_DB_PATH` 环境变量与 `requirements-server.txt` 轻量部署）；
-  - 前端（`src/app/static/`）：深色金融终端单页 UI，支持桌面宽屏居中（`1380px`）、移动端三级栈式导航与底部抽屉弹窗、HTML5 Canvas K 线/分时多点触控手势（十字线查价、平移、双指捏合缩放）、科创板按股计价 VWAP 校准、卡片压力/支撑直觉布局与全流程 Markdown 导出。
-- **存储层**：`SQLite`（自选、交易流水、推演卷宗、周中快检、复盘记忆与配置统一持久化于 `app.db`）。
+  - 服务端：`FastAPI` + `Uvicorn`（支持反向代理、`APP_DATA_DIR` / `APP_DB_PATH` 环境变量与 `requirements-server.txt` 轻量部署）；
+  - Web 前端（`src/app/static/`）：报刊级深色金融工作台，支持 V3 五节点（`1 采集 → 2 立论 → 3 压测 → 4 终裁 → 5 结论`）与历史 `mad_v2` 六节点自适应切换、`[Q/T/C/F/R/A/N/W/M/G/V#]` 悬停预览与一键溯源跳转、HTML5 Canvas K 线/分时多点触控及全流程 Markdown 导出；
+  - 空间计算端（`pico-xr/` + `src/xr_bridge.py`）：通过 Chaquopy（Python 3.12）零分叉内嵌同一 Python 内核，驱动 PICO OS 6 90Hz 多看板行情座舱与 40cm 近场五张推演扑克牌。
 - **数据层（`src/data/`）**：
-  - `market_intel.py`：并发直连采集 45 项官方免费信源（33 项个股专属 + 12 项全市场共享，10 分钟缓存），内建 7 模块 `push2` 自动容灾（腾讯 + 财联社 + 新浪 + 东财 F10）及除权折算标注、合同负债补齐、~496 板块精确匹配、陈旧记录时效折叠与无损原始资讯/电报候选提取。
-  - `kline.py`：腾讯 → 东财 → 新浪 3 级 K 线自动容灾与多周期/复权适配。
-- **模型层（`src/llm/`）**：
-  - `gemini-4-neon`（或可选博查/Tavily/Serper/DeepSeek）：承担原生 Google Search 降噪检索（首轮 3 路并行 + 二轮裁判按需 `0~3` 路并行）及周中 `T+1` 轻量快检。
-  - `gemini-4-carbon`（或 OpenAI 兼容推理模型）：承担全部 7 个盲审推理节点（`bull_r1/bear_r1`、`judge_r1`、`dispute_fact_check`、`bull_r2/bear_r2`、`judge_r2`）、解耦持仓应对预案（`position_advice`，`thinking_budget=1024`）与周末统一复盘。
-  - `pricing.py`：按模型档位与 `cachedContentTokenCount` 精确核算前缀缓存折后费用。
-- **辩论、环境校验与追踪引擎（`src/debate/`、`src/tracking/`）**：
-  - `verifiers.py`：0ms $\sqrt{t/5}$ 波幅校准锚点、未复权/极端跨度价格算术扫描、多空引证 `[ID]`/URL 存在性真值对账器、终审价位与区间一致性护栏。
-  - `engine.py`：自然周日历推算、轻量模型整数下标无损卷宗策展（`curate_unstructured_dossier`）、跨 7 盲审节点 100% 字节一致共享前缀、完整两轮交叉质证编排、同周版本链（`v1 → v2 → v3`）。
-  - `midweek.py`：结合实时行情/公告/新闻/电报、本地账本 `T+1` 可卖股数重放与原预案分支对照的 7 档纪律快检（内置破位/黑天鹅禁买与 `T+1` 锁仓硬护栏，且保持个人成本与后续盲测隔离）。
-  - `review.py` & `exporter.py`：周末真实周 K 线单次全轨迹复盘、经验记忆回流（`[MEM*]`）与动态连续章节 Markdown 导出。
+  - `market_intel.py` & `kline.py`：并发直连采集 45 项官方免费信源（国内强制 `trust_env=False` 物理隔离代理），内建多级容灾、除权前历史价格折算标注、合同负债补齐与 ~496 细分行业多维匹配。
+  - `indicators.py`：纯标准库核算 `MA/MACD/RSI/KDJ/BOLL/ATR14`、CYQ 筹码分布、52 周分位及 `1..5` 日滚动实证基准率（`bayesian_priors`）。
+- **模型与多模型分层层（`src/llm/`、`src/config.py`）**：
+  - 支持 8 大推理通道 BYOK 与多 Key 异构压测协同（`stress_tester_provider`）；
+  - 区分御三家旗舰（`TIER-01`：`Gemini / ChatGPT / Claude`）与二流模型（`TIER-02`：`Kimi / Qwen / DeepSeek / GLM / 豆包`），为 `TIER-02` 自动提供搜索-JSON 解耦降级、20% 经验贝叶斯收缩与无真实引证禁判 `FALSIFIED` 三重确定性护栏，并恪守 **“下位绝不自动审上位”** 协同法则；
+  - `pricing.py`：基于 `usageMetadata` 与 `groundingMetadata` 精确计量前缀缓存折扣、思考 Token 与分通道联网检索成本（`usage_events` 追加式账本）。
+- **压测、环境精算与全周期追踪引擎（`src/debate/`、`src/tracking/`）**：
+  - `verifiers.py`：`<1ms` $\sqrt{t/5}$ 波幅锚、`compute_bayesian_base_rate`、`audit_stage_citations`（支持 `[V1..Vk]`）、`compute_pillar_stress_survival`、`compute_bayesian_payoff_ledger` 与 `reconcile_verdict_with_payoff`；
+  - `engine.py`：自然周日历推算、无损下标策展、四步 V3 压测引擎编排与双轨持久化；
+  - `midweek.py`：实时 `T+1` 交收重放（含 `15:00` 盘后跨日滚动）、三态激活分支 `active_regime` 判定、承重支柱健康度 `pillar_health` 核验与 7 档纪律动作硬护栏；
+  - `review.py` & `exporter.py`：周五 `15:00` 收盘门禁、三分类 Brier 概率校准分、四象限压测混淆矩阵（`stress_audit`）、基准超额 Alpha、盘中止损洗盘路径审计（`path_audit`）、历史记忆反向证伪淘汰及双模 Markdown 导出。

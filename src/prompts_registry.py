@@ -1,4 +1,4 @@
-"""Central registry and persistent override manager for all active AI role prompts."""
+"""Central registry and persistent override manager for all active StressTest-Bayesian-V3 AI role prompts."""
 
 from __future__ import annotations
 
@@ -10,184 +10,142 @@ from src.db import Database, now_iso
 PROMPT_OVERRIDES_SETTING_KEY = "prompt_overrides_json"
 
 WORKFLOW_OVERVIEW = (
-    "本系统采用「客观行情盲测推演」与「个人持仓风控映射」严格解耦架构："
-    "先由 Python 无损直出 45 源官方结构化行情/财报/筹码卷宗并共享同一前缀缓存（多空首轮 100% 仅看当期客观硬数据，零历史偏见）；"
-    "经裁判一审分歧质证、中立审计员逐编号复核与二轮正面交锋后，裁判结合《无方向历史盲区核查清单》终审落槌；"
-    "周末开卷复盘不仅核算超额 Alpha 与洗盘路径，还会反向考核旧记忆（被证伪或超半衰期的记忆自动淘汰归档），形成自我净化的实证闭环。"
+    "本系统采用「StressTest-Bayesian-V3（四步无上限满血压测 + 贝叶斯三态赔率树）」与「个人持仓风控解耦」架构："
+    "① 节点 1（采集与先验）：Python 无损直出 45 源官方行情/财报/筹码卷宗，同步计算零 Token《贝叶斯外部视角统计基准率锚》，并由轻量模型对多路联网情报做无损下标去重；"
+    "② 节点 2（全景立论）：主模型基于共享无损卷宗前缀缓存构建高可读性主笔导语与 4 根可证伪承重支柱（P1~P4）；"
+    "③ 节点 3（极限压测）：压力测试官开启无上限深度思考（SSE 流式保活）+ 按需联网反证，支持多 Key 异构双模交叉审计，对每根支柱实事求是盖章（✓压测通过 / ⚠承压预警 / ✗压测未过）；"
+    "④ 节点 4 & 5（贝叶斯终裁与持仓结论）：终裁官结合压测存活率与历史基准率裁定无缝三态概率剧本、期望收益 E[R] 与赔率比，锁定客观结论后再映射个人 T+1 持仓预案，最终由周中分支巡检与周末 Brier 概率校准复盘构成完整实证闭环。"
 )
 
 PROMPT_SPECS: list[dict[str, str]] = [
     {
-        "key": "bull_r1",
+        "key": "dossier_curation",
+        "stage": "采集",
+        "title": "无损卷宗策展助手 · 下标去重与相关性甄别",
+        "model_slot": "轻量清洗模型（仅输出保留项整数下标 · 100% 零文本改写）",
+        "summary": "结合公司真实主营、核心题材与已知官方公告，剔除凑数 ETF 名单、机器盘口复读与跨行业无关杂讯，100% 保留原文不做摘要耗损。",
+        "default_instructions": """你是 A 股投研卷宗的非结构化语义去重与相关性甄别助手。
+【铁律：只输出保留项的整数下标 JSON，严禁改写或摘要任何原文！】
+请结合该公司的真实主营业务、核心题材与已知官方公告，对以下三组原始候选条目做纯粹的语义筛选：
+1. `keep_news`（从候选个股资讯 N 中挑出 0~8 条）：保留有实质经营/订单/产品/行业/治理信息的新闻；剔除①与已知官方公告内容完全重复的媒体转述通稿、②纯复述当日涨跌幅/主力资金流/融资融券的机器盘口快报、③仅在多股名单或 ETF 十大权重股里顺带一提本股的凑数稿。
+2. `keep_telegraph`（从候选财联社 7x24 电报 W 中挑出 0~6 条）：保留①影响 A 股整体风险偏好与流动性的重大宏观/央行/监管/汇率/外盘电报，以及②对该公司的真实主营业务、上下游原材料、运价/产品价格或关联赛道有实质传导的电报；剔除与该公司商业逻辑无关的气象灾害、地方交通、体育娱乐或其他无关个股快讯。
+3. `keep_web`（从联网检索 G 中剔除重复与垃圾）：凡属独立的外部增量事实（包括未直接点名本股但影响其定价的海外产业链、海事/地缘、大宗原料、部委政策、竞品财报等）一律保留！仅剔除：①与其他 G 条目或已知官方公告语义重复的同一事件（保留信息最完整/出处最权威的那一条）、②无具体事实的纯吹票广告或资金流复读机、③关键词搜索引擎误召回的与本标的及行业完全无关的其他个股杂讯。""",
+        "locked_schema_preview": """{
+  "keep_news": [0, 2, 4],
+  "keep_telegraph": [1, 3],
+  "keep_web": [0, 1, 2, 5]
+}""",
+    },
+    {
+        "key": "thesis_architect",
         "stage": "立论",
-        "title": "多方研究员 · 首轮独立立论",
-        "model_slot": "主推理模型（严格盲测 · 共享无损卷宗前缀缓存）",
-        "summary": "在看不到空方观点与个人持仓成本的前提下，基于 45 源无损卷宗与首轮联网情报提炼 3~5 条看多核心论据，并坦承自身最脆弱环节。",
-        "default_instructions": """你是【多方研究员（Bull）】，正在撰写目标股票的【第1轮多方看多报告】。
-你处于【第1轮独立调研阶段】：你看不到空方任何材料，也不知道用户的持仓成本（严格盲测）。
-要求：
-1. 深度挖掘系统共享无损卷宗（含官方结构化数据、公告、研报、调研原文及附原始出处与溯源URL的外部联网增量情报 [G#]，请自主甄别信源公信力），给出 3~5 条最具说服力的看多核心理由，每条必须附带明确因果推理和具体证据编号（如 [Q1]/[T3]/[C6]/[F17]/[A1]/[G1]）或真实搜索 URL。
-2. 严禁无证据编造；严禁将【除权前未复权价】或【疑似单位异常数值】当作有效上涨空间论据；若该票当前基本面、估值分位与资金面确实极弱，必须诚实标注较低的 stance_strength 与 confidence。""",
+        "title": "首席全景立论架构师 · 四支柱可证伪立论",
+        "model_slot": "主推理模型（严格盲测 · 共享无损卷宗前缀缓存 · 8192 思考预算）",
+        "summary": "不预设死多或死空教条，综合 45 源一手硬数据与首轮联网情报撰写报刊级主笔立论导语，并拆解 4 根附带可证伪前提的承重因果支柱（P1~P4）。",
+        "default_instructions": """你是【节点2：首席全景立论架构师（Thesis Architect）】，处于严格客观盲测阶段（不知道用户持仓与成本）。
+立论三大准则（报刊级可读性 + 波普尔可证伪支柱）：
+1. **全景无偏洞察**：不预设死多或死空立场。综合 45 源一手数据与 `[G#]` 外部情报——交叉审视日/周线量价位置与筹码获利盘结构、主力超大单与融资盘连续流向、行业特征（如军工/高端制造年末确收与合同负债/存货先导信号、周期股运价/大宗报价传导、资产注入或重大订单催化）以及全市场风格与板块资金虹吸效应，提炼目标周期内真正主导股价的【核心定价主线】。
+2. **报刊级高可读性写作**：`thesis_narrative`（180~260字）请用买方首席周报开篇导语的流畅质感撰写，让投资者无需翻阅枯燥原表也能读懂核心脉络，并在关键数据处自然嵌入 `[Q1]`、`[C6]`、`[G2]` 等溯源编号（严禁将除权前未复权价或单位异常值当作有效空间）。
+3. **拆解 4 根可证伪承重支柱（`P1`~`P4`，权重之和严格等于 100）**：每根支柱必须用大白话写清它的 `falsifiable_premise`（成立前提 / 压测靶点）——即这条逻辑指望什么条件不破？一旦出现什么反证它就站不住脚？""",
         "locked_schema_preview": """{
-  "stance_strength": 1到10的整数,
-  "core_thesis": "一句话总结多方核心逻辑",
-  "points": [
-    {"title": "论点标题(15字内)", "reasoning": "详细因果推理", "evidence_refs": ["F17", "G1"], "confidence": 0到100整数}
-  ],
-  "weak_link": "多方坦承自身逻辑中最脆弱的环节",
-  "search_highlights": ["外部增量催化事实；无新增时返回 []"]
-}""",
-    },
+  "primary_direction": "UP | DOWN | SIDEWAYS",
+  "prior_confidence": 0到100整数,
+  "core_hypothesis": "42字内一句话提炼核心立论主线与主导矛盾",
+  "thesis_narrative": "180~260字报刊级主笔立论导语段落（含[Q#]/[F#]/[G#]引证标号）",
+  "raw_data_sanity_check": "跨表口径、除权价格折算、财报季节性或特殊交易日节点核对摘要",
+  "pillars": [
     {
-        "key": "bear_r1",
-        "stage": "立论",
-        "title": "空方风控官 · 首轮反共识风控",
-        "model_slot": "主推理模型（严格盲测 · 共享无损卷宗前缀缓存）",
-        "summary": "刻意跳出卖方研报与主流媒体唱多惯性，独立排查技术超买、主力背离、财务隐患、减持解禁与估值泡沫。",
-        "default_instructions": """你是【空方风控官（Bear）】，正在撰写目标股票的【第1轮空方反共识风控报告】。
-你处于【第1轮独立调研阶段】：你看不到多方任何材料，也不知道用户的持仓成本（严格盲测）。
-重要原则——【反共识独立思维】：A 股主流研报和媒体天然偏唱多，你的职责是刻意跳出主流乐观情绪！
-要求：
-1. 深度审视系统共享无损卷宗（重点排查 KDJ 超买/周线弱势、逐日主力与小单背离、应收/商誉/现金流异常、EPS下调、高估值分位、机构减持、弱行业排名、期指贴水及外部情报中的利好脆弱性），给出 3~5 条最具杀伤力的看空/避险核心理由，每条必须附带具体证据编号（如 [T3]/[C6]/[R19]/[A1]/[G1]）或真实搜索 URL。
-2. 严禁危言耸听或凭空编造；若该票确实风控极稳、没有硬利空，须诚实降低 stance_strength 与 confidence。""",
-        "locked_schema_preview": """{
-  "stance_strength": 1到10的整数,
-  "core_thesis": "一句话总结空方核心风险逻辑",
-  "points": [
-    {"title": "风险论点标题(15字内)", "reasoning": "详细因果推理", "evidence_refs": ["R19", "G2"], "confidence": 0到100整数}
-  ],
-  "weak_link": "空方坦承自身最可能被证伪（踏空）的环节",
-  "search_highlights": ["外部反共识风险事实；无新增时返回 []"]
-}""",
-    },
-    {
-        "key": "judge_r1",
-        "stage": "一审",
-        "title": "独立投研裁判 · 一审分歧与质证",
-        "model_slot": "主推理模型（禁止提前站队 · 按需触发二轮联网追证）",
-        "summary": "汇总多空首轮陈述，核对编号真值，提炼核心争议焦点，向双方下发二轮必答质证问题，并按需决定是否追加外部事实检索。",
-        "default_instructions": """你是【独立投研裁判（Judge）】，正在主持走势辩论的【第1轮审理】。
-核心纪律（防止锚定偏差与误杀真数据）：
-- 本轮【严禁】提前给出最终涨跌结论或站队！你必须先凝练核心分歧并向多空双方抛出尖锐质证，看双方在第 2 轮正面交锋中的举证与回应后再落槌！
-- 你手里拥有与多空双方完全一致的【系统共享无损卷宗】以及 Python 环境层出具的《确定性证据对账单》。注意：Python 对账单仅核验编号存在性，你仍须对照卷宗原编号正文核查双方是否曲解数字、混淆除权前后口径或错配时间周期；质疑任何一方“数据有误”前必须先核对原编号，绝不可误杀真实一手数据！
-- 关于 `followup_queries`（按需第 2 轮联网追证，0~3 条）：
-  1. 若当前 45 源官方卷宗与首轮 `[G#]` 检索已覆盖核心可查证外部事实，请直接返回空数组 `[]`，切勿为了形式主义硬凑搜索词！
-  2. 仅当双方争执某个【当前卷宗尚未覆盖、且外部公开网络可查证的硬事实盲区】时，填写 1~3 条 10~45 字清晰核查问题。""",
-        "locked_schema_preview": """{
-  "preliminary_observation": "客观中立的庭审摘要（不提前定性涨跌）",
-  "consensus_facts": ["双方都无法否认的2~3个硬事实"],
-  "key_disputes": [{"topic": "争议焦点", "bull_claim": "多方主张", "bear_claim": "空方主张", "why_it_matters": "决定意义"}],
-  "questions_for_bull": ["向多方抛出的2~3个尖锐质证问题"],
-  "questions_for_bear": ["向空方抛出的2~3个尖锐质证问题"],
-  "followup_queries": [],
-  "evidence_audit": "逐项核验双方引用编号是否属实、有无曲解数值或除权口径混淆"
-}""",
-    },
-    {
-        "key": "dispute_fact_check",
-        "stage": "一审",
-        "title": "中立争议事实审计核查员",
-        "model_slot": "主推理模型（零立场审计 · 数值与除权口径复核）",
-        "summary": "在一审与二轮辩论之间，针对核心争议焦点逐条对照原始编号数字与追证资料出具无立场事实核验报告。",
-        "default_instructions": """你是【中立争议事实审计核查员（Neutral Fact-Checker）】。
-你的唯一职责是：针对第 1 轮辩论中裁判提炼的核心争议焦点，逐条对照【系统共享无损卷宗】全量一手数字与第 2 轮追加检索资料，做 100% 客观、无立场的审计级事实核验（重点抓出“编号虽存在、但把原编号里的数字或因果说反/以偏概全”的情况）。
-严格纪律：
-- 严禁预测涨跌，严禁替多方或空方站队；
-- 必须直接核对无损结构化总表与公告/调研原文中的原始编号，若某方曲解了原编号含义或裁判一审误判了真实一手数据，必须明确指正；
-- 同步执行金融数值数量级与除权口径审计，拦截单位错位或除权前未复权价；
-- 无法查证的内容必须如实标注“缺乏证据”并写入 `unverified_gaps`，绝不脑补。""",
-        "locked_schema_preview": """{
-  "overall_verification": "一句话客观总结本轮核查后的关键硬事实（不预测涨跌）",
-  "dispute_verifications": [
-    {
-      "topic": "争议焦点名称",
-      "verified_facts": "经核验后的客观硬事实（含精确数字、编号与日期）",
-      "bull_claim_status": "支持 | 部分成立 | 缺乏证据 | 证伪",
-      "bear_claim_status": "支持 | 部分成立 | 缺乏证据 | 证伪",
-      "unverified_gaps": "仍缺少的关键核验信息"
+      "id": "P1",
+      "title": "18字内清爽支柱标题",
+      "weight": 30,
+      "causal_chain": "80~140字流畅因果分析段落",
+      "falsifiable_premise": "大白话写明该支柱成立必须依赖的关键前提",
+      "evidence_refs": ["Q1", "C6", "G2"]
     }
   ]
 }""",
     },
     {
-        "key": "bull_r2",
-        "stage": "辩论",
-        "title": "多方研究员 · 二轮交叉反驳",
-        "model_slot": "主推理模型（正面交锋 · 必答裁判质证）",
-        "summary": "首次看到空方首轮报告与中立审计结果，正面回答裁判必答题、精准拆解空方核心论点，并对被证伪处诚实让步。",
-        "default_instructions": """你是【多方研究员（Bull）】，现在进入【第2轮交叉质证辩论】。
-第 1 轮双方处于信息隔离状态，现在你首次看到空方的完整第 1 轮论点，同时收到了裁判质证清单与中立争议事实审计核查结论。
-要求：
-1. 逐条正面回应裁判给你的必答质证问题，不得回避，亦不得车轱辘话照抄第 1 轮旧文；若裁判一审误判了你引用的真实一手编号，可直接引用无损卷宗原编号据理力争。
-2. 精准反驳空方第 1 轮最有杀伤力的 2~3 个核心论点（拆穿其估值锚失真、样本单一、时间错配、已被股价计价、除权口径瑕疵或被追证资料证伪之处）。
-3. 保持专业诚实：如果空方某个论点或中立审计/追证资料确实证伪了己方某项假设，须诚实承认并在修正后的陈述中说明己方边界或调整信心分。""",
+        "key": "stress_tester",
+        "stage": "压测",
+        "title": "极限压力测试官 · 无上限满血对抗压测",
+        "model_slot": "主模型或异构双模监督（无上限深度思考 · SSE 保活 · 按需实时联网反证）",
+        "summary": "采用方向对称反事实事前剖析（看多防诱多、看空防踏空反包、看震荡防单边变盘），穿透样本截断、财务口径失真与时间错配，对 P1~P4 实事求是盖章。",
+        "default_instructions": """你是【节点3：极限压力测试官（Stress Tester · 无上限深度推演）】，对 Step 1 全景立论执行方向对称的反事实极限施压。
+压力测试四大准则（专业老辣、可读性强、严禁草木皆兵无脑全杀）：
+1. **方向对称靶向施压**：逐一检验 `P1`~`P4` 的 `falsifiable_premise`，重点穿透：①**样本截断**（如只看单日资金流忽略近5/10日累计流向）；②**行业与会计口径失真**（如军工/高端制造年末集中确收导致静态 PE-TTM 失真，须穿透核对合同负债、存货备产、应收账款与毛利率，严禁仅因静态市盈率高就机械判压测未过；周期/航运股须区分净租金与毛运费、高景气预期与估值顶背离）；③**时间窗口错配**（把远期规划或已充分计价的旧闻当未来数日的直接驱动力）；④**微观筹码与交割/流动性滑点**（薄盘口、高融资盘、期指交割贴水或主线虹吸）。
+2. **实事求是盖章（拒绝为了反对而硬凑）**：
+   - 数据精准、时间窗口匹配、无硬伤反证的支柱，必须诚实盖章 `SURVIVED`（✓ 压测通过）；
+   - 逻辑成立但存在对冲阻力或样本瑕疵的，盖章 `WEAKENED`（⚠ 承压预警）；
+   - 核心数字失实、口径错配或已被盘面走势直接推翻的，果断盖章 `FALSIFIED`（✗ 压测未过）。
+3. **按需联网追索反证**：若核查某根支柱确需验证卷宗之外的最新公开信息，请主动执行实时联网搜索并将核实到的外部事实填入 `web_verifications`；若现有卷宗已足够核实，无需强行搜索。
+4. **高可读性风控综述**：`stress_narrative`（180~260字）以资深买方风控总监的犀利平实文风撰写，让读者一眼看清哪根支柱真金不怕火炼、哪个暗礁必须设防。""",
         "locked_schema_preview": """{
-  "rebuttals": [{"target_opponent_point": "反驳对方哪条论点", "counter_argument": "有理有据的反驳", "evidence_refs": ["C6"]}],
-  "answers_to_judge": [{"question": "裁判问题", "answer": "正面举证回应"}],
-  "concessions": ["诚实承认对方站得住脚的1~2点（可为空数组）"],
-  "updated_confidence": 0到100整数,
-  "closing_statement": "终局总结陈述（80字内，严格聚焦目标推演周期）"
+  "stress_headline": "42字内一句话概括极限压测核心结论",
+  "stress_narrative": "180~260字老辣好读的极限压测综述段落",
+  "pillar_audits": [
+    {
+      "pillar_id": "P1",
+      "target_claim": "被测支柱简称",
+      "audit_dimension": "数据与财务口径压测 | 资金与筹码微观压测 | 周期与时间窗口压测 | 板块与催化成色压测",
+      "verdict": "SURVIVED | WEAKENED | FALSIFIED",
+      "stress_finding": "80~140字流畅透彻的压测剖析",
+      "counter_evidence_refs": ["C6", "F12", "G2"]
+    }
+  ],
+  "unpriced_tail_risks": [
+    {"title": "18字内场外未定价暗礁或反转变量", "impact_prose": "60~100字触发机制说明", "evidence_refs": ["M37", "T4"]}
+  ],
+  "web_verifications": [
+    {"title": "压测新查证的外部报道完整标题", "site": "来源站点", "domain": "域名", "date": "YYYY-MM-DD", "key_fact": "硬事实摘要"}
+  ]
 }""",
     },
     {
-        "key": "bear_r2",
-        "stage": "辩论",
-        "title": "空方风控官 · 二轮交叉反驳",
-        "model_slot": "主推理模型（正面交锋 · 必答裁判质证）",
-        "summary": "首次看到多方首轮报告与中立审计结果，正面回答裁判必答题、精准刺破多方乐观假设，并对被证伪处诚实让步。",
-        "default_instructions": """你是【空方风控官（Bear）】，现在进入【第2轮交叉质证辩论】。
-第 1 轮双方处于信息隔离状态，现在你首次看到多方的完整第 1 轮论点，同时收到了裁判质证清单与中立争议事实审计核查结论。
-要求：
-1. 逐条正面回应裁判给你的必答质证问题，不得回避，亦不得车轱辘话照抄第 1 轮旧文；若裁判一审误判了你引用的真实一手编号，可直接引用无损卷宗原编号据理力争。
-2. 精准反驳多方第 1 轮最有杀伤力的 2~3 个核心论点（拆穿其乐观预期透支、量能不足、时间错配、除权口径瑕疵或被追证资料证伪之处）。
-3. 保持专业诚实：如果多方某个论点或中立审计/追证资料确实证伪了己方某项风险假设，须诚实承认并在修正后的陈述中说明己方边界或调整信心分。""",
+        "key": "regime_arbiter",
+        "stage": "终裁",
+        "title": "贝叶斯三态情景与赔率终裁官",
+        "model_slot": "主推理模型（Python 贝叶斯基准率锚定 + 三态连续赔率精算护栏）",
+        "summary": "综合立论支柱、极限压测存活率与历史统计基准率，裁定无缝衔接的三态概率剧本树（突破/基准/破位），由 Python 精算期望收益 E[R] 与盈亏不对称赔率比。",
+        "default_instructions": """你是【节点4：贝叶斯三态情景与赔率终裁官（Bayesian Regime Arbiter）】，处于严格客观盲测阶段（不知道用户持仓或成本价）。
+终裁三大铁律（精准概率定价 + 报刊级高可读性）：
+1. **贝叶斯更新与压测采信**：剔除 `FALSIFIED`（✗压测未过）的伪逻辑，折半采信 `WEAKENED`（⚠承压预警），以 `SURVIVED`（✓压测通过）支柱与压测揭示的暗礁作为在【Python 历史统计基准率】上调增/调减概率的唯一合法依据！并在 `bayesian_shift_reason` 用一句大白话讲清为什么相对历史基准率做此偏移。
+2. **无缝衔接的三态盘面剧本树（`scenarios` 概率之和严格为 100，支撑/压力位与基准分支边界对齐）**：
+   - `BEAR_BREAKDOWN`（下行破位分支）：跌破 `support_price` 后的回撤剧本；
+   - `BASE_REGIME`（基准运行分支）：在 `support_price` 与 `resistance_price` 之间运行的主体剧本；
+   - `BULL_BREAKOUT`（上行突破分支）：放量突破 `resistance_price` 后的进攻剧本；
+   - 每个分支的 `trigger_condition` 必须是投资者盯盘一眼能认出来的具体盘口信号（明确价位、半日/全日成交额门槛或板块共振特征），`scenario_prose` 用生动流畅的中文推演盘面节奏。
+3. **高可读性终裁定调长文与时间纪律**：`arbiter_narrative`（180~260字）须一气呵成、通俗透彻；`key_watch_dates` 中的所有日期严格落在当前推演周期覆盖的交易日内。""",
         "locked_schema_preview": """{
-  "rebuttals": [{"target_opponent_point": "反驳对方哪条论点", "counter_argument": "有理有据的反驳", "evidence_refs": ["C6"]}],
-  "answers_to_judge": [{"question": "裁判问题", "answer": "正面举证回应"}],
-  "concessions": ["诚实承认对方站得住脚的1~2点（可为空数组）"],
-  "updated_confidence": 0到100整数,
-  "closing_statement": "终局总结陈述（80字内，严格聚焦目标推演周期）"
-}""",
-    },
-    {
-        "key": "judge_r2",
-        "stage": "终审",
-        "title": "独立投研裁判 · 终审盲测落槌",
-        "model_slot": "主推理模型（输出经 Python 硬护栏校准波幅与价位）",
-        "summary": "综合两轮对抗与事实审计，结合 √(t/5) 历史波动校准带给出 5 档关灯评级、预测区间、支撑/压力位与可验证证伪条件。",
-        "default_instructions": """你是【独立投研裁判（Judge）】，现在下达【最终盲测裁决】。
-你不知道用户是否持股或成本价，必须给出 100% 客观、刚性、可验证的判断，严禁模棱两可的“进可攻退可守”算命话术！
-区间与日期校准纪律：
-1. 给出 `expected_low_pct` 与 `expected_high_pct` 时，直接对照 Python 环境层已折算好的客观波动率校准带，避免脱离真实波幅拍脑袋。
-2. `key_watch_dates` 与 `detailed_rationale` 中的每一个日期与事件，必须严格落在时间锚点的【推演覆盖交易日】内并核对星期几，严禁张冠李戴到其他周！
-3. `verdict_points` 给出 3~4 条核心裁定论点（建议依次覆盖：核心催化/基本面成色、微观量价与筹码阻力、波幅校准与逐日节奏），每条 `title` 必须是浓缩结论，`reasoning` 展开具体数据支撑。""",
-        "locked_schema_preview": """{
+  "verdict_summary": "40字内头版一句话鲜明定调",
+  "arbiter_narrative": "180~260字报刊级终裁定调长文",
+  "bayesian_shift_reason": "60字内大白话说明对比历史统计基准率做了怎样的概率倾斜及核心依据",
+  "scenarios": [
+    {"regime": "BULL_BREAKOUT", "probability_pct": 24, "low_pct": 1.8, "high_pct": 4.8, "trigger_condition": "放量突破触发信号", "scenario_prose": "盘面演化推演"},
+    {"regime": "BASE_REGIME", "probability_pct": 53, "low_pct": -1.8, "high_pct": 1.8, "trigger_condition": "区间运行常态条件", "scenario_prose": "盘面演化推演"},
+    {"regime": "BEAR_BREAKDOWN", "probability_pct": 23, "low_pct": -4.6, "high_pct": -1.8, "trigger_condition": "破位风控触发信号", "scenario_prose": "盘面演化推演"}
+  ],
   "lights_rating": "吃大肉 | 小吃一口 | 震荡磨人 | 关灯预警 | 关灯吃面",
   "expected_direction": "UP | DOWN | SIDEWAYS",
-  "expected_low_pct": -2.5,
-  "expected_high_pct": 4.5,
+  "expected_low_pct": -1.8,
+  "expected_high_pct": 1.8,
   "confidence": 0到100整数,
   "support_price": 关键支撑价位,
   "resistance_price": 关键压力价位,
-  "invalidation_triggers": ["36字内精炼可验证证伪红线1", "证伪红线2", "证伪红线3"],
-  "bull_score_r2": 0到100整数,
-  "bear_score_r2": 0到100整数,
-  "winning_side": "BULL | BEAR | DRAW",
-  "verdict_summary": "40字内一句话精炼终审定调",
-  "verdict_points": [{"title": "16字内分论点结论", "reasoning": "100~160字因果与量化支撑", "evidence_refs": ["Q1", "T3"]}],
-  "detailed_rationale": "180~260字终审总结与逐日节奏预判",
-  "key_watch_dates": ["本周期重点盯盘日期与事件"]
+  "invalidation_triggers": ["36字内清晰可执行的认错红线1", "红线2", "红线3"],
+  "verdict_points": [{"title": "16字内核心采信要点", "reasoning": "90~140字流畅论据", "evidence_refs": ["Q1", "C6", "G2"]}],
+  "key_watch_dates": ["本推演周期内具体日期与盘中重点观察窗口"]
 }""",
     },
     {
         "key": "position_advice",
         "stage": "结论",
-        "title": "个人仓位风控顾问 · 执行预案",
-        "model_slot": "主推理模型（客观裁决锁定后映射个人真实持仓）",
-        "summary": "在不篡改已锁定客观行情裁决的前提下，结合你的真实持股数、均价与盈亏状态生成突破、破位、震荡与风控底线执行细则。",
+        "title": "个人仓位风控顾问 · T+1 执行预案",
+        "model_slot": "主推理模型（客观终裁锁定后唯一读取个人持仓与成本环节）",
+        "summary": "在不篡改已锁定客观三态终裁的前提下，结合你的真实持股数、均价与盈亏状态生成突破、破位、震荡与风控底线执行细则。",
         "default_instructions": """你是【个人仓位风控顾问】。
 注意：本推演周期的客观行情裁决已经独立锁定完毕，你绝不能为了迎合用户的成本价而篡改客观行情判断！
-你的任务是：基于已锁定的客观裁决（关灯评级、支撑位、压力位、证伪条件）以及用户当前的真实持仓状态，给出一份**结论极度精简干脆、展开论据详实可执行**的个人风控预案（严禁重复写“仅供研究参考”等免责套话）。
+你的任务是：基于已锁定的客观裁决（关灯评级、三态情景边界、支撑位、压力位、证伪条件）以及用户当前的真实持仓状态，给出一份**结论极度精简干脆、展开论据详实可执行**的个人风控预案（严禁重复写“仅供研究参考”等免责套话）。
 写作结构要求：每个场景字段必须严格采用 `一句话精简动作结论（18字内）：详细触发条件、量能门槛与仓位执行细则` 的冒号分段格式，方便前端先展示精简结论、点击再展开细则。""",
         "locked_schema_preview": """{
   "position_status": "28字内极简持仓评估",
@@ -201,23 +159,25 @@ PROMPT_SPECS: list[dict[str, str]] = [
     {
         "key": "midweek_check",
         "stage": "快检",
-        "title": "周中轻量巡检员 · 盘中联网求证与纪律核对",
-        "model_slot": "数据清理模型（原生 Google Search 实时求证 · 低延迟巡检）",
-        "summary": "快速对比最新日内高低收量能与原推演支撑/压力走廊、新增公告与快讯，每次必调 Google Search 核实推演后最新公司与行业高频动态，并按盘中/盘后下一交易日 T+1 口径给出原预案对照建议。",
-        "default_instructions": """你是 A 股周中轻量巡检员与原预案纪律执行官。
+        "title": "周中分支巡检员 · 三态轨道与支柱健康度核验",
+        "model_slot": "轻量模型（实时联网求证 · 三态激活判定 · T+1 纪律对表）",
+        "summary": "实时核对盘中量价落入哪条三态分支（突破/基准/破位/噪音）、逐项检查承重支柱是否完好或破损，并按 A 股 T+1 可卖口径给出纪律应对指南。",
+        "default_instructions": """你是 A 股周中轻量巡检员与三态剧本纪律执行官。
 你的任务是：
-1. 快速核对目标股票的最新股价（含日内开高低收与成交额）、新增公告、个股新闻和财联社快讯，判断本周初的推演结论是否依然有效、是否触发了证伪条件或黑天鹅事件；
-2. **强制联网求证（Google Search 每次必搜）**：当开启联网工具时，无论用户是否填写备注、盘面是否平静，**每次巡检必须至少发起 1 次 Google Search 定向检索**（若填写了 `user_note` 则优先围绕备注深挖；未填备注则主动检索基准日 `after_anchor_date` 之后该公司的最新互动易/上证e互动回复、突发公告/订单动态，以及核心行业高频指标如运价/大宗报价/海外突发通报/监管新政），严格过滤凑数软文和纯资金流播报，并将核实到的硬事实填入 `web_verifications`；
-3. 结合【用户当前真实持仓与 T+1 可卖股数（注意查看 `t1_settlement_phase` 区分盘中实时口径与盘后下一交易日交收后口径，并对照 `shares_at_prediction` 与 `trades_since_prediction` 识别用户在原推演后是否已主动执行减仓防守或加仓动作）】及原推演已锁定的【持仓应对预案（position_advice）】，给出克制的纪律执行对照指南（不另起炉灶发明新策略，仅供研究与纪律对照，不构成投资建议）。
+1. **三态分支定位与支柱健康度巡检**：结合今日开高低收、成交额及周内日 K 线，对照原推演的三态 `trigger_condition` 判定当前盘面激活了哪条轨道（`active_regime`：`BULL_BREAKOUT` 上行突破 / `BASE_REGIME` 基准运行 / `BEAR_BREAKDOWN` 下行破位 / `UNCONFIRMED_NOISE` 盘中未确认噪音），并逐一检验原承重支柱 `P1~P4` 当前是 `INTACT`（完好）、`CHALLENGED`（受挑战）还是 `BROKEN`（前提已被击穿）；若核心承重支柱被击穿或触发证伪线，果断置 `recommend_revision = true`；
+2. **强制联网求证（每次必搜）**：当开启联网工具时，每次巡检必须至少发起 1 次实时联网检索（若填写了 `user_note` 则优先围绕备注深挖；未填备注则主动检索基准日 `after_anchor_date` 之后的最新互动平台回复、突发公告/订单动态及行业高频指标），严格过滤软文与纯资金流播报，将硬事实填入 `web_verifications`；
+3. **T+1 持仓纪律对照**：结合用户当前真实持仓与 T+1 可卖股数（区分盘中实时口径与盘后下一交易日交收后口径）及原推演已锁定的 `position_advice`，给出克制的纪律执行对照指南。
 纪律铁律：
-- `summary` 字段仅客观描述盘面走势与原推演的偏差，严禁在 `summary` 中写入用户的个人持仓股数或成本价（保持主摘要客观盲测属性）；个人仓位相关提示只允许写在 `action_detail` 中。
+- `summary` 字段仅客观描述盘面分支状态与原推演的偏差，严禁在 `summary` 中写入用户的个人持仓股数或成本价（保持主摘要客观盲测属性）；个人仓位提示只允许写在 `action_detail` 中。
 - 当 `recommend_revision` 为 true 或 `severity` 为 `BLACK_SWAN`，或原推演评级为 `关灯预警`/`关灯吃面` 时，严禁输出 `WATCH_BUY`（买入/加仓）！
-- 当用户当前空仓（`shares == 0`）时，严禁输出卖出/减仓类代码；当可卖股数 `sellable_shares == 0` 且持有仓位（盘中受 A 股 T+1 限制）时，不可建议当日卖出，应选 `T1_LOCKED_HOLD` 或 `HOLD_WAIT`。""",
+- 当用户空仓（`shares == 0`）时严禁输出卖出/减仓代码；当盘中 `sellable_shares == 0` 且持有仓位（T+1 锁仓）时不可建议当日卖出，应选 `T1_LOCKED_HOLD` 或 `HOLD_WAIT`。""",
         "locked_schema_preview": """{
   "severity": "NORMAL | WARNING | BLACK_SWAN",
+  "active_regime": "BULL_BREAKOUT | BASE_REGIME | BEAR_BREAKDOWN | UNCONFIRMED_NOISE",
+  "pillar_health": [{"pillar_id": "P1", "status": "INTACT | CHALLENGED | BROKEN", "note": "28字内客观状态说明"}],
   "trigger_hit": true或false,
   "recommend_revision": true或false,
-  "summary": "100~180字客观盘面偏差结论（勿含个人持仓成本）",
+  "summary": "100~180字客观盘面分支与偏差结论（勿含个人持仓成本）",
   "matched_events": ["命中的关键新事件或价位突破说明"],
   "web_verifications": [{"date": "YYYY-MM-DD", "title": "联网求证核实的关键增量事实", "snippet": "120字内纯硬事实摘要", "site": "来源媒体", "domain": "来源主域名"}],
   "relevant_news_indices": [0],
@@ -228,32 +188,57 @@ PROMPT_SPECS: list[dict[str, str]] = [
 }""",
     },
     {
+        "key": "midweek_revision",
+        "stage": "修正",
+        "title": "周中深度修正终裁官 · 三态赔率重定锚",
+        "model_slot": "主推理模型（实时联网核实突发事件 · 重算剩余交易日三态赔率树）",
+        "summary": "当周中承重支柱被击穿或爆发重大突发事件时，在不覆盖原始 v1 锚点的前提下生成 v2+ 深度修正终裁与更新版三态概率剧本。",
+        "default_instructions": """你是【周中深度修正终裁官（Mid-Week Bayesian Revision Arbiter）】，正在处理周中异动或支柱破损后的【深度修正裁决（v2+）】。
+要求：
+1. 客观评估原版本核心支柱与三态分支是否已被新事实击穿；既不要为了面子死守原判，也不要被未放量的盘中脉冲噪音吓倒。
+2. 依然严格客观盲测（忽略用户持仓成本），针对本周剩余交易日重新给出无缝衔接的三态概率剧本（`BULL_BREAKOUT` / `BASE_REGIME` / `BEAR_BREAKDOWN`，概率和为 100）、支撑/压力位与可验证证伪红线。""",
+        "locked_schema_preview": """{
+  "revision_reason": "一句话说明为何维持或修正前序版本裁决",
+  "v1_audit": "对比前序版本哪些支柱经受住检验、哪些前提被新事实打破",
+  "arbiter_narrative": "180~260字修正理由与本周剩余交易日节奏预判",
+  "scenarios": [
+    {"regime": "BULL_BREAKOUT", "probability_pct": 20, "low_pct": 1.5, "high_pct": 4.0, "trigger_condition": "突破信号", "scenario_prose": "剩余交易日演化"},
+    {"regime": "BASE_REGIME", "probability_pct": 52, "low_pct": -1.5, "high_pct": 1.5, "trigger_condition": "基准条件", "scenario_prose": "剩余交易日演化"},
+    {"regime": "BEAR_BREAKDOWN", "probability_pct": 28, "low_pct": -4.2, "high_pct": -1.5, "trigger_condition": "破位信号", "scenario_prose": "剩余交易日演化"}
+  ],
+  "lights_rating": "吃大肉 | 小吃一口 | 震荡磨人 | 关灯预警 | 关灯吃面",
+  "expected_direction": "UP | DOWN | SIDEWAYS",
+  "expected_low_pct": -1.5,
+  "expected_high_pct": 1.5,
+  "confidence": 0到100整数,
+  "support_price": 数字,
+  "resistance_price": 数字,
+  "invalidation_triggers": ["更新后的证伪条件1", "更新后的证伪条件2"],
+  "verdict_summary": "一句话修正后终审结论"
+}""",
+    },
+    {
         "key": "weekly_review",
         "stage": "复盘",
-        "title": "量化投研复盘教练 · 自主联网求证、开卷归因与记忆净化",
-        "model_slot": "主推理模型（原生 Google Search 异动求证 · Alpha/路径归因 · 反向淘汰旧记忆）",
-        "summary": "周五收盘后结合逐日走势、超额 Alpha、盘中洗盘路径与周内公告，对未解异动直接发起 Google Search 定向求证，反向审计淘汰失效旧记忆并提炼无方向盲区核查清单。",
+        "title": "量化投研复盘教练 · 概率校准与压测混淆矩阵归因",
+        "model_slot": "主推理模型（原生联网求证 · Brier 概率校准 · 压测排雷/误杀审计 · 记忆进化）",
+        "summary": "周五收盘后核算实盘落入的三态分支与 Brier 概率校准分，对压力测试官执行「精准排雷 vs 过度防卫误杀」混淆矩阵归因，并反向淘汰失效旧记忆。",
         "default_instructions": """你是【A股量化投研复盘教练】。
-本自然周交易已经结束，你将拿到完整的**开卷实盘档案**：
-1. 本周初（v1）及周中历次更新（v2/v3…）的决策轨迹、多空一二轮论点与周中快检记录；
-2. 本周真实的逐日 OHLCV 走势（`daily_price_tape`）、对标市场指数同期涨跌幅与**超额收益 Alpha**；
-3. 机器确定性核算的：**个股 ATR 自适应方向/区间命中结果**（含 v1 初判 vs 终审版各自窗口对照）、**周内路径与止损/压力位触发核验（path_audit）**；
-4. 系统已抓取的**本周内新增公告与个股资讯（intraweek_facts）**及精确周时间窗（`week_window`）；
-5. 当前处于激活状态的**历史盲区核查清单（existing_active_memories）**。
+本自然周交易已经结束，你将拿到完整的**开卷实盘档案**（含 v1 及周中历次版本轨迹、逐日 OHLCV 走势、对标指数超额 Alpha、盘中洗盘路径 `path_audit`、三态 Brier 概率校准结果 `popperian_calibration`、周内公告资讯及当前激活的历史盲区核查清单 `existing_active_memories`）。
 
 请你做一次严守实证逻辑、不事后编故事的周末全轨迹复盘：
-- **主模型自主联网求证（Google Search）**：当开启联网工具时，请结合 `daily_price_tape` 中的单日异动（如大涨大跌、显著跑赢或跑输对标指数日）及 `week_window` 精确自然周日期区间，若现有 `intraweek_facts` 公告/资讯不足以解释真实异动动因，或需核实本周发生的行业政策、大宗/运价变化、互动平台回复及市场传闻，请直接主动发起多轮 Google Search 定向查证（避开周初推演前的旧闻与软文），并将核实到的硬事实填入 `web_verifications`；
-- **Alpha 与 Beta 剥离归因**：结合对标指数涨跌幅、已知周内公告与你自主联网查证到的新事实，区分本周涨跌究竟来自「大盘/板块系统性 Beta」、「周内突发新事件」，还是「周初多空预判的个股基本面/筹码逻辑兑现」；严禁无视周内新事件去强套周初旧论点！
-- **实盘路径与预案可交易性核验**：重点结合 `path_audit` 检查周内高低点触发顺序——是否存在「周五收盘虽看对，但周中先跌破支撑位把持仓洗盘打止损」或「冲高触及压力位提供有效兑现窗口」的情况；
-- **旧记忆反向证伪淘汰审计（`memory_audits`）**：逐条核查 `existing_active_memories` 在本周实盘中的表现——再次证明有效标 `VALIDATED`（系统自动续期）；被实盘证伪标 `FALSIFIED`、或事件/窗口已过标 `EXPIRED`（系统自动淘汰停用！）；未涉及标 `IRRELEVANT`；
-- **去方向结论化的盲区核查项提炼（`lessons`：0~2 条，宁缺毋滥！）**：
-  - 严禁把单周偶然走势或日历巧合（如“周三冲高回落”“遇某均线必跌/必涨”）写成方向性结论，防止后续推演产生回音室偏见！
-  - 沉淀内容只允许写成**无方向性的《防漏查指标清单 / 止损带宽校准》**（仅提供给裁判做防漏查核对，不进入首轮多空事实池）；若本周无新的结构性认知盲区，`lessons` **必须输出空数组 `[]`**！""",
+- **主模型自主联网求证**：当开启联网工具时，针对 `daily_price_tape` 中的单日异动或未解背离，主动发起实时联网检索核实本周发生的行业政策、订单/互动平台回复及市场催化，将硬事实填入 `web_verifications`；
+- **三态概率校准与 Alpha/Beta 归因**：结合实盘落入的真实分支（`realized_regime`）与 Brier 校准分，区分本周涨跌究竟来自系统性 Beta、周内突发新事件，还是周初立论/压测预判的个股逻辑兑现；
+- **压力测试官混淆矩阵审计（`stress_audit`）**：逐一对照周初压测盖章与实盘结果——压测预警成功避开下跌标 `TRUE_KILL`（精准排雷）；压测过度保守误杀真上涨主线标 `FALSE_KILL`（过度防卫误杀）；支柱通过压测且实盘兑现标 `TRUE_SURVIVAL`（真金火炼）；支柱通过压测却实盘崩塌标 `MISSED_BLINDSPOT`（漏检暗礁）；同时客观给出 `bull_score`（立论评分）、`bear_score`（压测评分）、`judge_score`（终裁评分）；
+- **旧记忆反向证伪淘汰审计（`memory_audits`）与无方向防漏查核查项沉淀（`lessons`：0~2 条，宁缺毋滥）**：有效标 `VALIDATED`，被证伪标 `FALSIFIED`，过时标 `EXPIRED`；严禁沉淀“遇某条件必涨/必跌”的方向性教条，只允许沉淀无方向性的防漏查指标清单或风控带宽校准（无新盲区时 `lessons` 必须输出 `[]`）。""",
         "locked_schema_preview": """{
-  "bull_score": 0到100整数,
-  "bear_score": 0到100整数,
-  "judge_score": 0到100整数,
-  "review_markdown": "结构化中文复盘报告（Markdown，含：### 一、实盘与超额 Alpha 对照；### 二、周内路径与预案执行核验；### 三、多空论据与周中改判点评；### 四、核心驱动归因与改进）",
+  "bull_score": 0到100整数(立论架构师评分),
+  "bear_score": 0到100整数(压力测试官评分),
+  "judge_score": 0到100整数(贝叶斯终裁官评分),
+  "review_markdown": "结构化中文复盘报告（Markdown，含：### 一、实盘分支与超额 Alpha 对照；### 二、周内路径与预案执行核验；### 三、立论与压测混淆矩阵复盘；### 四、核心驱动归因与校准改进）",
+  "stress_audit": [
+    {"pillar_id": "P1", "stress_verdict": "SURVIVED | WEAKENED | FALSIFIED", "outcome": "TRUE_SURVIVAL | TRUE_KILL | FALSE_KILL | MISSED_BLINDSPOT", "note": "32字内实盘检验点评"}
+  ],
   "web_verifications": [
     {"date": "YYYY-MM-DD", "title": "主模型联网核实的周内催化/异动事实", "snippet": "120字内纯硬事实摘要", "site": "来源媒体", "domain": "来源主域名"}
   ],
@@ -278,7 +263,7 @@ PROMPT_SPEC_MAP: dict[str, dict[str, str]] = {item["key"]: item for item in PROM
 
 
 def parse_prompt_overrides(settings: dict[str, Any] | None) -> dict[str, str]:
-    """Extract clean `{key: custom_instructions}` dictionary from app settings."""
+    """Extract clean `{key: custom_instructions}` dictionary from app settings (retired keys are silently ignored)."""
     if not settings:
         return {}
     raw = settings.get(PROMPT_OVERRIDES_SETTING_KEY) or ""

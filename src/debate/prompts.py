@@ -818,3 +818,339 @@ def build_position_advice_prompts(
         f"【用户当前真实持仓】\n{json.dumps(position, ensure_ascii=False)}"
     )
     return system, user
+
+
+# ==============================================================================
+# StressTest-Bayesian-V3 Magazine-Grade Prompts (立论 -> 满血压测 -> 贝叶斯三态终裁)
+# ==============================================================================
+
+
+def build_thesis_architect_prompts(
+    packet: dict[str, Any],
+    fact_sheet: dict[str, Any],
+    week_label: str,
+    custom_focus: str = "",
+    time_ctx: dict[str, Any] | None = None,
+    shared_prefix: str = "",
+    r1_web_count: int = 0,
+    has_external_web: bool = False,
+    prompt_overrides: dict[str, str] | None = None,
+) -> tuple[str, str]:
+    """Step 1: Holistic Thesis Architect (unbiased cross-table synthesis + 4 falsifiable causal pillars)."""
+    from src.prompts_registry import get_custom_instruction
+
+    system = build_shared_system_prompt(
+        packet, fact_sheet, time_ctx=time_ctx, week_label=week_label, shared_prefix=shared_prefix
+    )
+    last_price = (packet.get("quote") or {}).get("price") or (packet.get("technicals") or {}).get("last_close") or "--"
+    rem_days = int((time_ctx or {}).get("remaining_trading_days") or 5)
+    vol_line = ((fact_sheet or {}).get("volatility_anchor") or {}).get("summary_line") or ""
+    stock_industry = (
+        str((packet.get("profile") or {}).get("industry") or "").strip()
+        or str((packet.get("consensus") or {}).get("industry_board") or "").strip()
+        or "A股标的"
+    )
+    focus_line = f"\n用户特别关注维度：{custom_focus.strip()}\n" if custom_focus and custom_focus.strip() else ""
+    has_web = bool(has_external_web or (r1_web_count and r1_web_count > 0))
+    g_span = f"[G1]~[G{r1_web_count}]" if r1_web_count and r1_web_count > 0 else "[G1]~[Gn]"
+    web_hint = (
+        f"（共享卷宗已收录首轮正交联网增量情报 {g_span}，请结合出处权威度直接交叉引用）"
+        if has_web
+        else "（本次无外部联网增量条目，请完全基于 45 源一手官方数据推理）"
+    )
+
+    custom_role = get_custom_instruction("thesis_architect", prompt_overrides)
+    if custom_role:
+        role_block = (
+            f"【当前角色与任务 · 节点2：首席全景立论架构师（Thesis Architect · {packet['name']}({packet['symbol']}) · {week_label}）】\n"
+            f"基准现价：{last_price} 元 | 覆盖剩余 {rem_days} 个交易日 | 客观波动锚：{vol_line}\n"
+            f"{custom_role}"
+        )
+    else:
+        role_block = f"""【当前角色与任务 · 节点2：首席全景立论架构师（Thesis Architect）】
+你正在对 {packet['name']}({packet['symbol']}，所属行业：{stock_industry}) 进行【全景立论】（推演窗口：`{week_label}`，覆盖剩余 `{rem_days}` 个交易日，基准现价：`{last_price}` 元；客观波动校准：{vol_line}）。{web_hint}
+
+立论三大准则（买方首席周报级可读性 + 波普尔可证伪承重支柱）：
+1. **全景无偏洞察**：不预设死多或死空立场，也不知道用户持仓成本（严格盲测）。请深度交叉审视 45 源全量表与 `[G#]` 情报——包括**日/周线量价位置与筹码套牢分布**、**主力超大单/小单与两融连续多日流向**、**行业财务特征（如军工/高端制造订单交付确收季节性、合同负债/存货先导指标、应收账款与现金流成色）**、**除权口径校准**、以及**全市场板块资金虹吸与期指基差生态**，提炼未来 `{rem_days}` 个交易日真正主导定价的【核心主线】。
+2. **报刊级高可读性写作**：`thesis_narrative`（180~260字）必须像顶级买方首席周报开篇导语一样流畅深刻、有血有肉、普通投资者与专业机构皆能顺畅阅读，在关键事实处自然嵌入 `[Q1]`、`[C6]`、`[G2]` 等溯源标号（严禁堆砌生硬机器代码黑话）。
+3. **拆解 4 根可证伪承重支柱（`P1`~`P4`，权重之和严格等于 100）**：每根支柱必须用大白话写清它的 **`falsifiable_premise`（成立前提 / 压测靶点）**——即这条逻辑指望什么条件不破？出现什么反证信号它就站不住脚？"""
+
+    user = f"""{role_block}{focus_line}
+
+请直接在 ```json ``` 代码块中输出如下合法 JSON 对象：
+```json
+{{
+  "primary_direction": "UP | DOWN | SIDEWAYS",
+  "prior_confidence": 0到100整数,
+  "core_hypothesis": "42字内一句话提炼核心立论主线与主导定价矛盾",
+  "thesis_narrative": "180~260字报刊级主笔立论导语段落（自然流畅，内嵌[Q#]/[F#]/[G#]引证标号）",
+  "raw_data_sanity_check": "跨表口径、除权价格折算、财报季节性或特殊交易日节点（如交割日/解禁日）核对摘要",
+  "pillars": [
+    {{
+      "id": "P1",
+      "title": "18字内清爽支柱标题",
+      "weight": 30,
+      "causal_chain": "80~140字流畅因果分析段落（客观数据锚点 -> 资金/预期传导 -> 对未来{rem_days}日盘面的具体影响）",
+      "falsifiable_premise": "大白话写明该支柱成立必须依赖的关键前提（供下一步压力测试官靶向检验）",
+      "evidence_refs": ["Q1", "C6", "G2"]
+    }}
+  ]
+}}
+```"""
+    return system, user
+
+
+def build_stress_tester_prompts(
+    packet: dict[str, Any],
+    fact_sheet: dict[str, Any],
+    thesis_data: dict[str, Any],
+    week_label: str,
+    thesis_cit_audit: dict[str, Any] | None = None,
+    time_ctx: dict[str, Any] | None = None,
+    shared_prefix: str = "",
+    allow_live_search: bool = True,
+    allow_web_search: bool | None = None,
+    is_tier2_model: bool = False,
+    prompt_overrides: dict[str, str] | None = None,
+) -> tuple[str, str]:
+    """Step 2: Full-Power Counterfactual Stress Tester (direction-symmetric pre-mortem + targeted web search)."""
+    from src.prompts_registry import get_custom_instruction
+
+    if allow_web_search is None:
+        allow_web_search = allow_live_search
+
+    system = build_shared_system_prompt(
+        packet, fact_sheet, time_ctx=time_ctx, week_label=week_label, shared_prefix=shared_prefix
+    )
+    rem_days = int((time_ctx or {}).get("remaining_trading_days") or 5)
+    end_date = (time_ctx or {}).get("end_date") or "本周期末"
+    p_dir = str((thesis_data or {}).get("primary_direction") or "SIDEWAYS").strip().upper()
+
+    if p_dir in {"UP", "BULLISH"}:
+        counterfactual_scene = (
+            f"假设时间快进到 `{end_date} 15:00` 收盘，按 Step 1 看多主线买入的资金遭遇严厉冲高回落或破位套牢！"
+            "请逆向排查诱多暗礁、上方套牢抛压、主力暗中派发或基本面预期透支。"
+        )
+    elif p_dir in {"DOWN", "BEARISH"}:
+        counterfactual_scene = (
+            f"假设时间快进到 `{end_date} 15:00` 收盘，按 Step 1 看空防守的资金惨遭主力放量反包逼空（卖在地板上严重踏空）！"
+            "请逆向排查下方筹码惜售极值、强支撑承接、先导订单/行业反转催化或空头回补导火索。"
+        )
+    else:
+        counterfactual_scene = (
+            f"假设时间快进到 `{end_date} 15:00` 收盘，Step 1 的区间震荡假设被彻底击穿，盘面爆发了剧烈的单边变盘（放量向上突破或向下破位踩踏）！"
+            "请逆向排查最可能打破脆弱平衡的隐蔽催化剂与薄盘临界点。"
+        )
+
+    search_instruction = (
+        "3. **按需精准联网追索反证（贵精不贵多）**：仅当验证某根支柱需确认卷宗外的 1~2 个关键公开事实盲区时，主动调用联网搜索，"
+        "并在 JSON 的 `web_verifications` 数组中如实记录查证到的具体报道/公告标题、站点名与核心事实（系统将自动配对真实溯源 URL 编号为 `[V1..Vk]`）；"
+        "若 45 源与 `[G#]` 已足够核实，则无需冗余搜索，`web_verifications` 返回 `[]`。若调用了搜索，先用 1~2 句简短正文注明检索出处，再输出 ```json ``` 代码块。"
+        if allow_web_search
+        else "3. **基于无损全量卷宗穿透核验**：请完全对照上方 45 源一手总表与 `[G#]` 情报做逐项数字与跨表口径核验，`web_verifications` 返回 `[]`。"
+    )
+    tier2_guard = (
+        "\n5. **严禁凭空否定铁律**：若判定某支柱为 `FALSIFIED`（✗压测未过），必须在 `counter_evidence_refs` 中列出至少 1 个直接证伪它的真实卷宗编号，否则最高只能判 `WEAKENED`！"
+        if is_tier2_model
+        else ""
+    )
+
+    custom_role = get_custom_instruction("stress_tester", prompt_overrides)
+    if custom_role:
+        role_block = (
+            f"【当前角色与任务 · 节点3：极限压力测试官（Stress Tester · {packet['name']}({packet['symbol']}) · {week_label}）】\n"
+            f"{counterfactual_scene}\n{custom_role}\n{search_instruction}{tier2_guard}"
+        )
+    else:
+        role_block = f"""【当前角色与任务 · 节点3：极限压力测试官（Stress Tester · 无上限深度推演）】
+{counterfactual_scene}
+
+压力测试四大准则（专业老辣、可读性强、严禁草木皆兵无脑全杀）：
+1. **方向对称靶向施压**：逐一检验 `P1`~`P4` 的 `falsifiable_premise`，重点穿透：①**样本截断**（如只看单日资金流忽略近5/10日累计流向）；②**行业与会计口径失真**（如军工/高端制造年末集中确收导致静态 PE-TTM 失真，须穿透核对合同负债、存货备产、应收账款与毛利率，**严禁仅因静态市盈率高就机械判压测未过**；航运/周期股须区分净租金与毛运费、高景气预期与估值顶背离）；③**时间窗口错配**（把远期规划或已充分计价的旧闻当未来 `{rem_days}` 天的直接驱动力）；④**微观筹码与交割/流动性滑点**（薄盘口、高融资盘、期指交割贴水或主线虹吸）。
+2. **实事求是盖章（拒绝为了反对而硬凑）**：
+   - 数据精准、时间窗口匹配、无硬伤反证的支柱，**必须诚实盖章 `SURVIVED`（✓ 压测通过）**；
+   - 逻辑成立但存在对冲阻力或样本瑕疵的，盖章 `WEAKENED`（⚠ 承压预警）；
+   - 核心数字失实、口径错配或已被盘面走势直接推翻的，果断盖章 `FALSIFIED`（✗ 压测未过）。
+{search_instruction}
+4. **高可读性风控综述**：`stress_narrative`（180~260字）请以资深买方风控总监的犀利平实文风撰写，让读者一眼看清哪根支柱真金不怕火炼、哪个暗礁必须设防。{tier2_guard}"""
+
+    verified_ids = (thesis_cit_audit or {}).get("verified_ids") or []
+    unverified_refs = (thesis_cit_audit or {}).get("unverified_refs") or []
+
+    user = f"""{role_block}
+
+【待压测的 Step 1 全景立论草案】
+{json.dumps(thesis_data, ensure_ascii=False)}
+
+【Python 环境层 Step-1 引用对账】
+已核验真实编号：{verified_ids}；未识别引用：{unverified_refs or '无'}
+
+请在 ```json ``` 代码块中严格输出如下合法 JSON 对象：
+```json
+{{
+  "stress_headline": "42字内一句话概括极限压测核心结论（点明主线成色与最大暗礁）",
+  "stress_narrative": "180~260字老辣好读的极限压测综述段落（拒绝生硬机器列表）",
+  "pillar_audits": [
+    {{
+      "pillar_id": "P1",
+      "target_claim": "被测支柱简称",
+      "audit_dimension": "数据与财务口径压测 | 资金与筹码微观压测 | 周期与时间窗口压测 | 板块与催化成色压测",
+      "verdict": "SURVIVED | WEAKENED | FALSIFIED",
+      "stress_finding": "80~140字流畅透彻的压测剖析（结合原表精确数字或新搜事实说理）",
+      "counter_evidence_refs": ["C6", "F12", "G2"]
+    }}
+  ],
+  "unpriced_tail_risks": [
+    {{
+      "title": "18字内场外未定价暗礁或反转变量",
+      "impact_prose": "60~100字大白话说明该变量在未来{rem_days}日如何触发及影响盘面",
+      "evidence_refs": ["M37", "T4"]
+    }}
+  ],
+  "web_verifications": [
+    {{
+      "title": "本次压测新查证的外部公告或权威报道完整标题（未执行外部搜索则整个数组留空 []）",
+      "site": "来源站点名称（如巨潮资讯网/财联社/新浪财经）",
+      "domain": "站点域名（如cninfo.com.cn）",
+      "date": "YYYY-MM-DD",
+      "key_fact": "一句话概括查证到的硬事实"
+    }}
+  ]
+}}
+```"""
+    return system, user
+
+
+def build_regime_arbiter_prompts(
+    packet: dict[str, Any],
+    fact_sheet: dict[str, Any],
+    thesis_data: dict[str, Any],
+    stress_data: dict[str, Any],
+    survival_data: dict[str, Any],
+    bayesian_prior: dict[str, Any],
+    week_label: str,
+    v_web_items: list[dict[str, str]] | None = None,
+    time_ctx: dict[str, Any] | None = None,
+    shared_prefix: str = "",
+    has_prior_version: bool = False,
+    prompt_overrides: dict[str, str] | None = None,
+) -> tuple[str, str]:
+    """Step 3: Bayesian 3-Regime Scenario & Payoff Arbiter (injects non-directional historical checklist here only)."""
+    from src.prompts_registry import get_custom_instruction
+
+    system = build_shared_system_prompt(
+        packet, fact_sheet, time_ctx=time_ctx, week_label=week_label, shared_prefix=shared_prefix
+    )
+    last_price = (packet.get("quote") or {}).get("price") or (packet.get("technicals") or {}).get("last_close") or "--"
+    rem_days = int((time_ctx or {}).get("remaining_trading_days") or 5)
+    vol_line = ((fact_sheet or {}).get("volatility_anchor") or {}).get("summary_line") or ""
+    checklist_block = format_judge_checklist_block(packet)
+
+    v_web_block = ""
+    if v_web_items:
+        v_lines = "\n".join(
+            f"- [V{i + 1}] ({w.get('date', '')}) {w.get('title', '')} — {w.get('snippet', '')}{_format_web_source_tail(w)}"
+            for i, w in enumerate(v_web_items)
+        )
+        v_web_block = f"\n\n【Step 2 压力测试官新增联网核验事实（可直接按 V1..V{len(v_web_items)} 引用）】\n{v_lines}"
+
+    prior_rule = (
+        "\n4. **同周版本演进审计**：本次属于同一自然周内的更新推演（`v2+`），请在 `prior_version_audit` 中明确对比本周前序版本（`v1` 及上一版），交代前几日实盘验证了哪条分支、击穿了哪项旧前提，以及本次如何修正三态概率。"
+        if has_prior_version
+        else ""
+    )
+    prior_field = (
+        '\n  "prior_version_audit": "对比本周前序版本：前几日实盘落入哪一分支、哪些旧前提被验证或打破、本次修正依据",'
+        if has_prior_version
+        else ""
+    )
+
+    custom_role = get_custom_instruction("regime_arbiter", prompt_overrides)
+    if custom_role:
+        role_block = (
+            f"【当前角色与任务 · 节点4：贝叶斯三态情景与赔率终裁官（Bayesian Regime Arbiter · {packet['name']}({packet['symbol']}) · {week_label}）】\n"
+            f"基准现价：{last_price} 元 | 覆盖剩余 {rem_days} 个交易日 | 客观波动锚：{vol_line}\n"
+            f"{custom_role}{prior_rule}"
+        )
+    else:
+        role_block = f"""【当前角色与任务 · 节点4：贝叶斯三态情景与赔率终裁官（Bayesian Regime Arbiter）】
+你现在综合【Step 1 全景立论】、【Step 2 极限压力测试】以及【Python 贝叶斯外部视角基准率锚】，对 {packet['name']}({packet['symbol']}) 下达**严格盲测终裁**（推演窗口：`{week_label}`，覆盖剩余 `{rem_days}` 个交易日，基准现价：`{last_price}` 元；客观波动校准：{vol_line}）。
+你不知道用户是否持股或成本价，必须给出 100% 客观、刚性、可验证的判断！
+
+终裁三大铁律（精准概率定价 + 报刊级高可读性）：
+1. **贝叶斯更新与压测采信**：剔除 `FALSIFIED`（✗压测未过）的伪逻辑，折半采信 `WEAKENED`（⚠承压预警），以 `SURVIVED`（✓压测通过）支柱与压测揭示的暗礁作为在【历史统计基准率】上调增/调减概率的唯一合法依据！并在 `bayesian_shift_reason` 用一句大白话讲清为什么相对历史基准率做此偏移。
+2. **无缝衔接的三态盘面剧本树（`scenarios` 概率之和严格为 100，支撑/压力位与基准分支边界对齐）**：
+   - `BEAR_BREAKDOWN`（下行破位分支）：跌破 `support_price` 后的回撤剧本；
+   - `BASE_REGIME`（基准运行分支）：在 `support_price` 与 `resistance_price` 之间运行的主体剧本；
+   - `BULL_BREAKOUT`（上行突破分支）：放量突破 `resistance_price` 后的进攻剧本；
+   - 每个分支的 `trigger_condition` 必须是投资者盯盘一眼能认出来的**具体盘口信号**（明确价位、半日/全日成交额门槛或板块共振特征），`scenario_prose` 用生动流畅的中文推演盘面节奏。
+3. **高可读性终裁定调长文与时间纪律**：`arbiter_narrative`（180~260字）须一气呵成、通俗透彻；`key_watch_dates` 中的所有日期严格落在 `{(time_ctx or {}).get('start_date', '')}` 至 `{(time_ctx or {}).get('end_date', '')}` 内。{prior_rule}"""
+
+    slim_stress = {k: v for k, v in (stress_data or {}).items() if k not in {"v_web_items", "citation_audit", "survival"}}
+    user = f"""{role_block}
+
+【Step 1 全景立论】
+{json.dumps(thesis_data, ensure_ascii=False)}
+
+【Step 2 极限压力测试报告】
+{json.dumps(slim_stress, ensure_ascii=False)}{v_web_block}
+
+{(survival_data or {}).get('prompt_summary', '')}
+
+{(bayesian_prior or {}).get('prompt_block', '')}{checklist_block}
+
+请在 ```json ``` 代码块中严格输出如下合法 JSON 对象：
+```json
+{{
+  "verdict_summary": "40字内头版一句话鲜明定调（直给核心结论，拒绝模棱两可废话）",
+  "arbiter_narrative": "180~260字报刊级终裁定调长文（交代立论与压测交锋后留下的真逻辑、以及三态定价主脉络）",
+  "bayesian_shift_reason": "60字内大白话说明对比历史统计基准率做了怎样的概率倾斜及核心依据",{prior_field}
+  "scenarios": [
+    {{
+      "regime": "BULL_BREAKOUT",
+      "probability_pct": 24,
+      "low_pct": 1.8,
+      "high_pct": 4.8,
+      "trigger_condition": "一眼可辨的放量突破价位/半日成交额/板块共振触发信号",
+      "scenario_prose": "70~110字流畅推演该分支触发后的资金接力与冲高节奏"
+    }},
+    {{
+      "regime": "BASE_REGIME",
+      "probability_pct": 53,
+      "low_pct": -1.8,
+      "high_pct": 1.8,
+      "trigger_condition": "量能维持存量区间、未有效突破阻力亦未失守支撑的常态条件",
+      "scenario_prose": "70~110字流畅推演多空换手、上下沿拉锯的盘面特征"
+    }},
+    {{
+      "regime": "BEAR_BREAKDOWN",
+      "probability_pct": 23,
+      "low_pct": -4.6,
+      "high_pct": -1.8,
+      "trigger_condition": "明确破位价位、薄盘滑点或板块退潮/融资盘止损触发信号",
+      "scenario_prose": "70~110字流畅推演破位后的抛压宣泄与下方寻底位置"
+    }}
+  ],
+  "lights_rating": "必须严格从以下5档选1个：吃大肉 | 小吃一口 | 震荡磨人 | 关灯预警 | 关灯吃面",
+  "expected_direction": "必须严格从以下3个选1个：UP | DOWN | SIDEWAYS",
+  "expected_low_pct": 数字(主预期区间下沿%),
+  "expected_high_pct": 数字(主预期区间上沿%),
+  "confidence": 0到100整数,
+  "support_price": 数字(关键支撑价位),
+  "resistance_price": 数字(关键压力价位),
+  "invalidation_triggers": [
+    "36字内清晰可执行的认错红线1",
+    "36字内清晰可执行的认错红线2",
+    "36字内清晰可执行的认错红线3"
+  ],
+  "verdict_points": [
+    {{
+      "title": "16字内核心采信要点",
+      "reasoning": "90~140字流畅论据（融合一手数字与压测结论）",
+      "evidence_refs": ["Q1", "C6", "G2"]
+    }}
+  ],
+  "key_watch_dates": ["本推演周期内具体日期与盘中重点观察窗口"]
+}}
+```"""
+    return system, user

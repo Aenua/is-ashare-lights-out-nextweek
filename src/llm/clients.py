@@ -28,7 +28,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from src.config import PROVIDER_BY_ID
+from src.config import PROVIDER_BY_ID, resolve_active_provider_id, resolve_stress_tester_provider_id
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +84,9 @@ async def _post_with_retry(
                 continue
             raise RuntimeError(f"{provider_label} 网络/超时错误（已重试 {max_attempts} 次）: {_format_exc(exc)}") from exc
     raise RuntimeError(f"{provider_label} 请求失败: {_format_exc(last_err) if last_err else 'unknown'}")
+
+
+_DEFAULT_POST_WITH_RETRY = _post_with_retry
 
 
 @dataclass
@@ -251,35 +254,166 @@ class GeminiClient:
         # Allow system proxy if user didn't specify a custom Gemini proxy
         return {"timeout": timeout, "trust_env": True}
 
-    async def generate(
+    async def _generate_sse(
         self,
-        system_prompt: str,
-        user_prompt: str,
-        temperature: float = 0.35,
-        use_google_search: bool = False,
-        json_mode: bool = False,
-        timeout: float = 180.0,
-        thinking_budget: int | None = None,
+        *,
+        body: dict[str, Any],
+        use_google_search: bool,
+        timeout: float,
     ) -> LLMResponse:
-        if not self.api_key:
-            raise ValueError("尚未配置 Gemini API Key，请前往「模型和费用」填写。")
+        """Stream via `:streamGenerateContent?alt=sse` so 20k+ uncapped thought chains never hit socket ReadTimeout."""
+        url = f"{self.base_url}/models/{self.model}:streamGenerateContent"
+        gen_cfg = body.get("generationConfig") or {}
+        if isinstance(gen_cfg.get("thinkingConfig"), dict):
+            gen_cfg["thinkingConfig"] = {**gen_cfg["thinkingConfig"], "includeThoughts": True}
 
+        answer_chunks: list[str] = []
+        grounding_sources: list[dict[str, str]] = []
+        seen_urls: set[str] = set()
+        web_queries: list[str] = []
+        usage: dict[str, Any] = {}
+
+        last_err: Exception | None = None
+        for attempt in range(1, 3):
+            answer_chunks.clear()
+            grounding_sources.clear()
+            seen_urls.clear()
+            web_queries.clear()
+            usage = {}
+            raw_lines: list[str] = []
+            try:
+                async with httpx.AsyncClient(**self._client_kwargs(timeout)) as http_cli:
+                    async with http_cli.stream(
+                        "POST",
+                        url,
+                        params={"key": self.api_key, "alt": "sse"},
+                        json=body,
+                    ) as resp:
+                        if resp.status_code in {404, 405} and attempt == 1:
+                            # Custom proxy doesn't implement :streamGenerateContent -> fall back to standard POST
+                            return await self._generate_standard_post(
+                                body=body, use_google_search=use_google_search, timeout=max(timeout, 240.0)
+                            )
+                        if resp.status_code == 400 and attempt == 1 and "thinkingConfig" in gen_cfg:
+                            err_txt = (await resp.aread()).decode("utf-8", errors="ignore")
+                            if "thinking" in err_txt.lower():
+                                gen_cfg["thinkingConfig"] = {"thinkingBudget": 16384}
+                                continue
+                            raise RuntimeError(f"Gemini API 错误 (400): {err_txt[:360]}")
+                        if resp.status_code in _RETRYABLE_STATUS_CODES and attempt < 2:
+                            await asyncio.sleep(3.0)
+                            continue
+                        if resp.status_code >= 400:
+                            err_txt = (await resp.aread()).decode("utf-8", errors="ignore")
+                            raise RuntimeError(f"Gemini API 错误 ({resp.status_code}): {err_txt[:360]}")
+
+                        saw_sse_event = False
+                        async for line in resp.aiter_lines():
+                            raw_lines.append(line)
+                            if not line.startswith("data: "):
+                                continue
+                            payload_str = line[6:].strip()
+                            if not payload_str or payload_str == "[DONE]":
+                                continue
+                            saw_sse_event = True
+                            self._consume_gemini_chunk(
+                                json.loads(payload_str),
+                                answer_chunks=answer_chunks,
+                                grounding_sources=grounding_sources,
+                                seen_urls=seen_urls,
+                                web_queries=web_queries,
+                                usage_holder=usage,
+                            )
+
+                        # Compatibility if a mock transport or proxy returned a single plain JSON payload
+                        if not saw_sse_event and raw_lines:
+                            joined = "\n".join(raw_lines).strip()
+                            if joined.startswith("{"):
+                                self._consume_gemini_chunk(
+                                    json.loads(joined),
+                                    answer_chunks=answer_chunks,
+                                    grounding_sources=grounding_sources,
+                                    seen_urls=seen_urls,
+                                    web_queries=web_queries,
+                                    usage_holder=usage,
+                                )
+                break
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                last_err = exc
+                if attempt < 2:
+                    await asyncio.sleep(2.5)
+                    continue
+                raise RuntimeError(f"Gemini SSE 网络/超时错误: {_format_exc(exc)}") from exc
+        else:
+            if last_err:
+                raise RuntimeError(f"Gemini SSE 请求失败: {_format_exc(last_err)}") from last_err
+
+        raw_pt = int(usage.get("promptTokenCount") or 0)
+        tool_pt = int(usage.get("toolUsePromptTokenCount") or 0)
+        prompt_t = raw_pt + tool_pt
+        thoughts_t = int(usage.get("thoughtsTokenCount") or 0)
+        cand_t = int(usage.get("candidatesTokenCount") or 0) + thoughts_t
+        total_t = int(usage.get("totalTokenCount") or (prompt_t + cand_t))
+        cached_t = int(usage.get("cachedContentTokenCount") or 0)
+        ws_reqs = 1 if (use_google_search and (web_queries or grounding_sources)) else 0
+        return LLMResponse(
+            text="".join(answer_chunks).strip(),
+            provider="gemini",
+            model=self.model,
+            prompt_tokens=prompt_t,
+            completion_tokens=cand_t,
+            total_tokens=total_t,
+            cached_tokens=cached_t,
+            thoughts_tokens=thoughts_t,
+            tool_prompt_tokens=tool_pt,
+            web_search_requests=ws_reqs,
+            grounding_sources=grounding_sources,
+        )
+
+    @staticmethod
+    def _consume_gemini_chunk(
+        obj: dict[str, Any],
+        *,
+        answer_chunks: list[str],
+        grounding_sources: list[dict[str, str]],
+        seen_urls: set[str],
+        web_queries: list[str],
+        usage_holder: dict[str, Any],
+    ) -> None:
+        if isinstance(obj.get("usageMetadata"), dict):
+            usage_holder.update(obj["usageMetadata"])
+        cands = obj.get("candidates") or []
+        if not cands:
+            return
+        cand = cands[0]
+        parts = ((cand.get("content") or {}).get("parts")) or []
+        non_thought = [p for p in parts if "text" in p and not p.get("thought")]
+        for p in non_thought:
+            answer_chunks.append(str(p.get("text") or ""))
+        gm = cand.get("groundingMetadata") or {}
+        for q in gm.get("webSearchQueries") or []:
+            qs = str(q).strip()
+            if qs and qs not in web_queries:
+                web_queries.append(qs)
+        for chunk in gm.get("groundingChunks") or []:
+            web = chunk.get("web") or {}
+            uri = str(web.get("uri") or "").strip()
+            title = str(web.get("title") or "").strip()
+            if uri and uri not in seen_urls:
+                seen_urls.add(uri)
+                grounding_sources.append({"title": title or uri, "url": uri})
+
+    async def _generate_standard_post(
+        self,
+        *,
+        body: dict[str, Any],
+        use_google_search: bool,
+        timeout: float,
+    ) -> LLMResponse:
         url = f"{self.base_url}/models/{self.model}:generateContent"
-        gen_cfg: dict[str, Any] = {"temperature": temperature}
-        if thinking_budget is not None:
-            gen_cfg["thinkingConfig"] = {"thinkingBudget": int(thinking_budget)}
-        body: dict[str, Any] = {
-            "systemInstruction": {"parts": [{"text": system_prompt}]},
-            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-            "generationConfig": gen_cfg,
-        }
-        # Note: Google Search grounding cannot always be combined with responseMimeType="application/json"
-        # on all Gemini models, so only enable responseMimeType when search tool is off.
-        if use_google_search and self.enable_search:
-            body["tools"] = [{"google_search": {}}]
-        elif json_mode:
-            body["generationConfig"]["responseMimeType"] = "application/json"
-
+        gen_cfg = body.get("generationConfig") or {}
+        if isinstance(gen_cfg.get("thinkingConfig"), dict):
+            gen_cfg["thinkingConfig"].pop("includeThoughts", None)
         resp = await _post_with_retry(
             url,
             client_kwargs=self._client_kwargs(timeout),
@@ -288,6 +422,19 @@ class GeminiClient:
             provider_label="Gemini API",
             max_attempts=3,
         )
+        if resp.status_code == 400 and "thinkingConfig" in gen_cfg and "thinking" in resp.text.lower():
+            if gen_cfg["thinkingConfig"].get("thinkingBudget") == -1:
+                gen_cfg["thinkingConfig"] = {"thinkingBudget": 16384}
+            else:
+                gen_cfg.pop("thinkingConfig", None)
+            resp = await _post_with_retry(
+                url,
+                client_kwargs=self._client_kwargs(timeout),
+                params={"key": self.api_key},
+                json_body=body,
+                provider_label="Gemini API",
+                max_attempts=2,
+            )
         if resp.status_code >= 400:
             raise RuntimeError(f"Gemini API 错误 ({resp.status_code}): {resp.text[:360]}")
         data = resp.json()
@@ -298,13 +445,11 @@ class GeminiClient:
 
         cand = candidates[0]
         parts = ((cand.get("content") or {}).get("parts")) or []
-        # Filter out Gemini thinking-model internal `thought: true` parts so JSON parsing stays clean
         answer_parts = [p for p in parts if "text" in p and not p.get("thought")]
         if not answer_parts:
             answer_parts = [p for p in parts if "text" in p]
         text = "\n".join(str(p.get("text") or "") for p in answer_parts).strip()
 
-        # Extract real web grounding citations & search query executions if Google Search was used
         grounding_sources: list[dict[str, str]] = []
         gm = cand.get("groundingMetadata") or {}
         web_search_queries = [
@@ -342,6 +487,38 @@ class GeminiClient:
             web_search_requests=ws_reqs,
             grounding_sources=grounding_sources,
         )
+
+    async def generate(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.35,
+        use_google_search: bool = False,
+        json_mode: bool = False,
+        timeout: float = 180.0,
+        thinking_budget: int | None = None,
+        stream_sse: bool = False,
+    ) -> LLMResponse:
+        if not self.api_key:
+            raise ValueError("尚未配置 Gemini API Key，请前往「模型和费用」填写。")
+
+        gen_cfg: dict[str, Any] = {"temperature": temperature}
+        if thinking_budget is not None:
+            gen_cfg["thinkingConfig"] = {"thinkingBudget": int(thinking_budget)}
+        body: dict[str, Any] = {
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+            "generationConfig": gen_cfg,
+        }
+        if use_google_search and self.enable_search:
+            body["tools"] = [{"google_search": {}}]
+        elif json_mode:
+            body["generationConfig"]["responseMimeType"] = "application/json"
+
+        use_sse = (stream_sse or thinking_budget == -1) and (_post_with_retry is _DEFAULT_POST_WITH_RETRY)
+        if use_sse:
+            return await self._generate_sse(body=body, use_google_search=use_google_search, timeout=timeout)
+        return await self._generate_standard_post(body=body, use_google_search=use_google_search, timeout=timeout)
 
     async def chat(
         self,
@@ -402,6 +579,8 @@ class CloudGatewayGeminiClient(GeminiClient):
         if not self.auth_token:
             raise ValueError("尚未登录官方云算力账号，请点击右上角「⚙ 设置」注册或登录。")
         url = f"{self.cloud_base_url}/v1/llm/generate"
+        # Protect cloud gateway's 235s reverse-proxy wall: map uncapped -1 with search to generous 16384 budget
+        eff_tb = 16384 if (thinking_budget == -1 and use_google_search) else thinking_budget
         payload = {
             "model": self.model,
             "system_prompt": system_prompt,
@@ -409,7 +588,7 @@ class CloudGatewayGeminiClient(GeminiClient):
             "temperature": temperature,
             "use_google_search": bool(use_google_search and self.enable_search),
             "json_mode": bool(json_mode),
-            "thinking_budget": thinking_budget,
+            "thinking_budget": eff_tb,
             "timeout": min(235.0, max(15.0, float(timeout))),
         }
         client_kwargs: dict[str, Any] = {"timeout": timeout, "trust_env": False}
@@ -946,6 +1125,8 @@ class OpenAIProviderClient(_BaseOpenAIChatMixin):
             }
             if not self.model.lower().startswith(("o1", "o3", "o4")):
                 r_body["temperature"] = temperature
+            if thinking_budget == -1:
+                r_body["reasoning"] = {"effort": "high"}
             resp = await _post_with_retry(
                 resp_url,
                 client_kwargs=self._client_kwargs(timeout),
@@ -954,8 +1135,12 @@ class OpenAIProviderClient(_BaseOpenAIChatMixin):
                 provider_label="ChatGPT Responses API",
                 max_attempts=2,
             )
-            if resp.status_code == 400 and "temperature" in resp.text.lower() and "temperature" in r_body:
+            if resp.status_code == 400 and (
+                ("temperature" in resp.text.lower() and "temperature" in r_body)
+                or ("reasoning" in resp.text.lower() and "reasoning" in r_body)
+            ):
                 r_body.pop("temperature", None)
+                r_body.pop("reasoning", None)
                 resp = await _post_with_retry(
                     resp_url,
                     client_kwargs=self._client_kwargs(timeout),
@@ -1045,7 +1230,7 @@ class ClaudeProviderClient(_BaseOpenAIChatMixin):
         do_search = bool(use_google_search and self.enable_search)
         body: dict[str, Any] = {
             "model": self.model,
-            "max_tokens": 8192,
+            "max_tokens": 16000 if thinking_budget == -1 else 8192,
             "temperature": temperature,
             "system": system_prompt,
             "messages": [{"role": "user", "content": user_prompt}],
@@ -2128,6 +2313,7 @@ class GeminiSearchClient:
                 use_google_search=True,
                 json_mode=False,
                 timeout=timeout,
+                thinking_budget=1024,
             )
             parsed = self._parse_items(resp, default_bucket="shared", limit=count)
             if parsed and resp.web_search_requests == 0:
@@ -2202,6 +2388,7 @@ class GeminiSearchClient:
                     use_google_search=True,
                     json_mode=False,
                     timeout=timeout,
+                    thinking_budget=1024,
                 )
                 for _, _, _, up in specs
             ),
@@ -2623,3 +2810,31 @@ def build_clients_from_settings(
         )
 
     return reasoning_client, cleaning_client, search_client
+
+
+def build_stress_tester_client_from_settings(
+    settings: dict[str, str],
+    primary_client: Any,
+) -> tuple[Any, str, bool]:
+    """Build Step 2 Stress-Tester client (same flagship by default, or configured heterogeneous provider in BYOK)."""
+    compute_mode = (settings.get("compute_mode") or "byok").strip().lower()
+    active_pid = resolve_active_provider_id(settings)
+    if compute_mode == "cloud":
+        return primary_client, "gemini", False
+
+    stress_pid = resolve_stress_tester_provider_id(settings)
+    if not stress_pid or stress_pid == active_pid or stress_pid not in PROVIDER_BY_ID:
+        return primary_client, active_pid, False
+
+    try:
+        stress_cli = _instantiate_provider_llm(
+            stress_pid,
+            settings,
+            role="reasoning",
+            enable_search=_is_provider_search_enabled(stress_pid, settings),
+        )
+        if not getattr(stress_cli, "api_key", ""):
+            return primary_client, active_pid, False
+        return stress_cli, stress_pid, True
+    except Exception:
+        return primary_client, active_pid, False

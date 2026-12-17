@@ -1,11 +1,11 @@
 ---
 name: is-ashare-lights-out-nextweek
 description: >-
-  Architectural blueprint, domain guardrails, prompt contracts, 45-source A-share
-  data pipeline, and full lifecycle specification (Deliberation / Mid-Week Check /
-  Weekend Review) for the "Is A-Share Lights-Out Next Week?" workbench. Read this
-  document before modifying, extending, auditing, or replicating any part of the
-  system with an AI agent.
+  Architectural blueprint, StressTest-Bayesian-V3 guardrails, prompt contracts,
+  45-source A-share data pipeline, multi-model tiering, and full lifecycle specification
+  (Deliberation / Mid-Week Check / Weekend Review) for the "Is A-Share Lights-Out Next Week?"
+  workbench. Read this document before modifying, extending, auditing, or replicating
+  any part of the system with an AI agent.
 ---
 
 # `is-ashare-lights-out-nextweek` — AI Agent Engineering Specification (`SKILL.md`)
@@ -24,17 +24,18 @@ Any AI agent modifying or porting this system **MUST preserve** the following 9 
    - **Never** introduce brittle Python keyword/substring relevance filters on web/news/telegraph items, static media-tier domain dictionaries (`[一般网媒]` stickers), regex risk-word/negation scanners, or calendar/dogma regex patches.
    - Python enforces **only** deterministic physical, mathematical, and institutional rules ($\sqrt{t/5}$ bands, pre-split exact ratios & `>2.4x` price outliers, `[ID]`/URL existence, `low <= high` / `support <= resistance`, `T+1` share settlement, numeric-set invariance when collapsing duplicate reposts, and TTL expiry). Semantic relevance, source authority, and risk severity belong exclusively to the LLMs (`curate_unstructured_dossier` selects `[N]/[W]/[G]` strictly by integer index with **zero text rewriting**).
 2. **Physical Isolation Between Market Blind-Test and Personal Cost Basis**:
-   - `bull_r1`, `bear_r1`, `judge_r1`, `dispute_fact_check`, `bull_r2`, `bear_r2`, and `judge_r2` **must never** receive user share counts, cost basis, or unrealized PnL.
-   - Personal holdings (`trades` table) are read **only** in `position_advice` (after `judge_r2` is locked) and in `midweek_check`'s `action_detail` (never in `midweek_check.summary`).
-3. **Zero Historical Memory Contamination in Round-1 Evidence**:
-   - Historical review lessons (`stock_memories`) **must never** be injected as `[MEM*]` items into `evidence_items` or the shared Round-1 dossier seen by `bull_r1` / `bear_r1`.
-   - Active memories exist strictly as a **non-directional blind-spot verification checklist** (`format_judge_checklist_block`) shown only to `judge_r1` and `judge_r2` to prevent confirmation-bias echo chambers.
+   - All 3 blind `stresstest_v3` stages (`thesis_architect`, `stress_tester`, `regime_arbiter` — as well as legacy `mad_v2` stages) **must never** receive user share counts, cost basis, or unrealized PnL.
+   - Personal holdings (`trades` table) are read **only** in `position_advice` (after `regime_arbiter` is locked) and in `midweek_check`'s `action_detail` (never in `midweek_check.summary`).
+3. **Zero Historical Memory Contamination in Thesis & Stress Stages**:
+   - Historical review lessons (`stock_memories`) **must never** be injected as `[MEM*]` items into `evidence_items` or shown to `thesis_architect` / `stress_tester`.
+   - Active memories exist strictly as a **non-directional blind-spot verification checklist** (`format_judge_checklist_block`) shown only to `regime_arbiter` (Step 3) to prevent confirmation-bias echo chambers.
 4. **Byte-Identical Lossless Shared Prefix (`100%` Implicit Prefix Caching)**:
    - Do **not** reintroduce a serial pre-debate `fact_sheet` LLM summarization step.
-   - `build_shared_dossier_prefix(...)` in `src/debate/prompts.py` constructs one byte-identical lossless prefix (45 structured & primary text feeds + `[G1]~[Gn]` web items + deterministic Python volatility/outlier audit) placed in `systemInstruction` across all 7 blind stages so Gemini 2.5/3/4 implicit prefix caching triggers at `90%` input-token discount.
-5. **Non-Anchoring First Hearing (`judge_r1`) & Unbiased Round-2 Grounding**:
-   - `judge_r1` is strictly prohibited from outputting a directional rating or premature winner. Its sole output is consensus facts, core disputes, mandatory cross-examination questions, and `0–3` on-demand external `followup_queries` (`[]` when existing 45-source + `[G#]` facts already cover the dispute).
-   - In `GeminiSearchClient` mode, preserve `judge_r1`'s natural-language `followup_queries` verbatim (never forcibly prepend the Chinese stock name onto global maritime/macro/supply-chain verification queries), expose explicit `(来源:site, 域名:domain, URL:...)` behind opaque Google grounding redirect URLs across all `[G#]` and `[追证#]` prompts, and always keep brief leading grounding prose + fenced ```` ```json ```` output whenever `use_google_search=True` (pure raw JSON causes Gemini's API to strip `groundingMetadata`).
+   - `build_shared_dossier_prefix(...)` in `src/debate/prompts.py` constructs one byte-identical lossless prefix (45 structured & primary text feeds + `[G1]~[Gn]` web items + deterministic Python volatility/outlier audit) placed in `systemInstruction` across all 3 blind stages (`thesis_architect`, `stress_tester`, `regime_arbiter`) so Gemini 2.5/3/4 implicit prefix caching triggers at `90%` input-token discount.
+5. **Uncapped Counterfactual Stress-Testing (`stress_tester`) & Bayesian Outside-View Anchoring**:
+   - Step 1 (`thesis_architect`) synthesizes all 45 feeds without forced bull/bear roleplay theater and extracts `4` falsifiable causal pillars (`P1..P4`, weights summing to `100`).
+   - Step 2 (`stress_tester`) runs uncapped deep thinking (`thinking_budget = -1`, streamed over SSE `:streamGenerateContent?alt=sse` with `includeThoughts: True` to prevent proxy timeouts on 20k+ thought chains) + on-demand live web search (`web_verifications` paired with `[V1..Vk]` URLs) to perform direction-symmetric counterfactual pre-mortem testing (`SURVIVED` / `WEAKENED` / `FALSIFIED`). Supports optional heterogeneous cross-model auditing (`stress_tester_provider`: `"same"` | `"auto"` | explicit provider, enforcing **"下位绝不自动审上位"** with automatic in-flight fallback to primary engine).
+   - Step 3 (`regime_arbiter`) anchors on `compute_bayesian_base_rate` (`0`-token Python empirical rolling-window base rates) and pillar survival to adjudicate a contiguous MECE 3-Regime Scenario Tree (`BULL_BREAKOUT`, `BASE_REGIME`, `BEAR_BREAKDOWN`), verified and reconciled in `<1ms` by `compute_bayesian_payoff_ledger` and `reconcile_verdict_with_payoff` (including `TIER-02` 20% Empirical Bayes shrinkage and citation-required falsification gates for second-tier BYOK models).
 6. **Network Proxy Isolation (`trust_env=False` on Domestic Feeds)**:
    - Domestic A-share data providers (Tencent, Eastmoney, Sina, Cailianpress, DeepSeek, Bocha) **must always** use `httpx.AsyncClient(..., trust_env=False)` so a local/system proxy configured for Google AI Studio (`gemini_proxy`) never hijacks or slows down domestic financial endpoints.
 7. **A-Share Market Rules (`RED = UP / GREEN = DOWN` & `T+1` Settlement)**:
@@ -88,35 +89,30 @@ Implemented in `infer_target_week_context` (`src/debate/engine.py`) and `build_d
   $$\text{HorizonATR\%} = \text{ATR}_{14}\% \times \sqrt{t} \equiv \text{WeeklyATR\%} \times \sqrt{\frac{t}{5}}$$
   Historical 52-week `P10 / P50 / P90` weekly returns are scaled by the same $\sqrt{t/5}$ factor so Judge R2 never projects a full 5-day swing onto a Thursday-evening 1-day (`t = 1`) run.
 
-### 3.2 Two-Round Deliberation Pipeline (`run_weekly_debate`)
+### 3.2 Four-Step StressTest-Bayesian-V3 Pipeline (`run_weekly_debate`, `architecture_ver = "stresstest_v3"`)
 
 ```text
-[Step 1] build_stock_evidence_packet (45 primary feeds, async concurrent, domestic direct)
-   │
-[Step 2] _run_round1_web_research + curate_unstructured_dossier (3-way parallel search + index-only LLM curation -> [N/W/G1..Gn])
-   │
-[Step 3] build_deterministic_dossier_audit (0ms Python √(t/5) volatility & ex-rights/outlier math scan)
-   │     + build_shared_dossier_prefix (100% lossless byte-identical systemInstruction)
+[Node 1: 采集] build_stock_evidence_packet (45 primary feeds, async concurrent, domestic direct)
+   │          + _run_round1_web_research + curate_unstructured_dossier (index-only LLM curation -> [N/W/G1..Gn])
+   │          + build_deterministic_dossier_audit + compute_bayesian_base_rate (0ms Python √(t/5) & empirical prior)
+   │          + build_shared_dossier_prefix (100% lossless byte-identical systemInstruction)
    ▼
-[Step 4] bull_r1  ‖  bear_r1   (parallel, isolated, blind to holdings & memories)
-   │
-   ├─► verify_claims_against_dossier (<1ms Python [ID]/URL/ungrounded-number audit)
+[Node 2: 立论] thesis_architect (unbiased 45-source synthesis -> thesis_narrative + 4 falsifiable pillars P1..P4)
+   │          ├─► audit_stage_citations (<1ms Python [ID]/ex-rights citation audit)
    ▼
-[Step 5] judge_r1 (non-anchoring cross-examination + Judge checklist -> disputes, questions, 0..3 queries)
-   │
-[Step 6] _run_round2_dispute_research (0 calls if followup_queries == [], else 1..3 parallel searches)
-   │     + dispute_fact_check (zero-stance raw-[ID] numerical & semantic verification)
+[Node 3: 压测] stress_tester (thinking_budget=-1 uncapped SSE streaming + on-demand live web search [V1..Vk])
+   │          ├─► direction-symmetric counterfactual pre-mortem (SURVIVED / WEAKENED / FALSIFIED + tail risks)
+   │          ├─► optional heterogeneous cross-model audit (with automatic fail-safe fallback & TIER-02 citation gate)
+   │          ├─► compute_pillar_stress_survival (<1ms weighted pillar survival %)
    ▼
-[Step 7] bull_r2  ‖  bear_r2   (first exposure to opponent R1; mandatory answers + rebuttals + concessions)
-   │
-   ├─► verify_claims_against_dossier (R2 citation audit)
+[Node 4: 终裁] regime_arbiter (Bayesian update from outside-view prior + Judge checklist, blind to holdings)
+   │          ├─► enforce_verdict_guardrails + compute_bayesian_payoff_ledger + reconcile_verdict_with_payoff
+   │          │   (contiguous MECE 3-Regime Scenario Tree, E[R], Payoff Asymmetry Ratio, TIER-02 20% Bayes shrinkage)
    ▼
-[Step 8] judge_r2 (final blind verdict) ─► enforce_verdict_guardrails (repairs inverted S/R or range)
-   │
-[Step 9] position_advice (reads SQLite `trades` ONLY now; maps verdict -> 4-branch personal playbook)
-   │
-[Step 10] Persist `predictions` (v1 or sibling v2+ linked by `parent_id = root_id`) + `usage_events`
+[Node 5: 结论] position_advice (reads SQLite `trades` ONLY now; maps locked verdict -> 4-branch T+1 playbook)
+   │          + Dual-track SQLite persistence (`thesis_json`, `stress_test_json`, `arbiter_json` + legacy mirrors)
 ```
+*(Historical `mad_v2` 6-node rows remain 100% readable across Web UI, Markdown exporter, weekend reviews, and PICO XR spatial cards.)*
 
 ### 3.3 Mid-Week `T+1` Discipline Check (`run_midweek_light_check`)
 
@@ -151,19 +147,17 @@ Implemented in `infer_target_week_context` (`src/debate/engine.py`) and `build_d
 
 Prompts are split so open-source users or external agents can modify analytical instructions without breaking JSON deserialization:
 
-- **Registered Prompt Keys (`PROMPT_SPECS`)**:
-  1. `bull_r1` — Round-1 independent bullish thesis (`立论`)
-  2. `bear_r1` — Round-1 counter-consensus risk thesis (`立论`)
-  3. `judge_r1` — Round-1 non-anchoring cross-examination (`一审`)
-  4. `dispute_fact_check` — Neutral raw-ID numerical & semantic fact-checker (`一审`)
-  5. `bull_r2` — Round-2 bullish cross-rebuttal & concessions (`辩论`)
-  6. `bear_r2` — Round-2 bearish cross-rebuttal & concessions (`辩论`)
-  7. `judge_r2` — Round-2 final blind adjudication (`终审`)
-  8. `position_advice` — Post-verdict personal contingency playbook (`结论`)
-  9. `midweek_check` — Intraday `T+1` discipline patrol (`快检`)
-  10. `weekly_review` — Open-book empirical attribution & memory purifier (`复盘`)
+- **Registered Prompt Keys (`PROMPT_SPECS` — 8 Active V3 Roles)**:
+  1. `dossier_curation` — Lossless integer-index deduplication & relevance curation (`采集`)
+  2. `thesis_architect` — Unbiased holistic causal thesis & 4 falsifiable pillars (`立论`)
+  3. `stress_tester` — Uncapped full-power counterfactual stress-tester (`压测`)
+  4. `regime_arbiter` — Bayesian 3-Regime scenario & payoff arbiter (`终裁`)
+  5. `position_advice` — Post-verdict personal `T+1` contingency playbook (`结论`)
+  6. `midweek_check` — Intraday 3-Regime & pillar-health `T+1` discipline patrol (`快检`)
+  7. `midweek_revision` — Mid-week deep 3-Regime probability revision (`修正`)
+  8. `weekly_review` — Open-book Brier calibration, stress confusion-matrix & memory purifier (`复盘`)
 - **Override API**:
-  - `GET /api/prompts` → returns `workflow_overview` + all 10 specs with `instructions`, `default_instructions`, `is_overridden`, and `locked_schema_preview`.
+  - `GET /api/prompts` → returns `workflow_overview` + all 8 active V3 specs with `current_instructions`, `default_instructions`, `is_customized`, and `locked_schema_preview` (any retired legacy keys in `prompt_overrides_json` are silently ignored).
   - `PUT /api/prompts` (`{"overrides": {key: custom_text}}`) → persists custom instructions in `app_settings` (`key = 'prompt_overrides_json'`); values identical to `default_instructions` are automatically pruned so future upstream default improvements still take effect.
   - `POST /api/prompts/reset` (`{"key": optional_key}`) → resets one role or all roles to official defaults.
 

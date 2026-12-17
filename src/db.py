@@ -47,8 +47,12 @@ CREATE TABLE IF NOT EXISTS predictions (
     version INTEGER NOT NULL DEFAULT 1,
     parent_id INTEGER,
     status TEXT NOT NULL DEFAULT 'COMPLETED',
+    architecture_ver TEXT NOT NULL DEFAULT 'mad_v2',
     model_config_json TEXT NOT NULL DEFAULT '{}',
     data_packet_json TEXT NOT NULL DEFAULT '{}',
+    thesis_json TEXT NOT NULL DEFAULT '{}',
+    stress_test_json TEXT NOT NULL DEFAULT '{}',
+    arbiter_json TEXT NOT NULL DEFAULT '{}',
     bull_r1_json TEXT NOT NULL DEFAULT '{}',
     bear_r1_json TEXT NOT NULL DEFAULT '{}',
     judge_r1_json TEXT NOT NULL DEFAULT '{}',
@@ -79,6 +83,8 @@ CREATE TABLE IF NOT EXISTS midweek_checks (
     pct_since_pred REAL,
     trigger_hit INTEGER NOT NULL DEFAULT 0,
     severity TEXT NOT NULL DEFAULT 'NORMAL',
+    active_regime TEXT NOT NULL DEFAULT '',
+    pillar_health_json TEXT NOT NULL DEFAULT '[]',
     summary TEXT NOT NULL DEFAULT '',
     raw_news_json TEXT NOT NULL DEFAULT '[]',
     revised_prediction_id INTEGER,
@@ -295,7 +301,29 @@ class Database:
         self._migrate_decouple_watchlist_fk()
         self._migrate_watchlist_sort_order()
         self._migrate_weekly_reviews_v2()
+        self._migrate_stresstest_v3()
         self.sync_unlogged_predictions_to_usage_events()
+
+    def _migrate_stresstest_v3(self) -> None:
+        """Non-destructively add StressTest-Bayesian-V3 dual-track columns while keeping all legacy MAD-v2 rows intact."""
+        with self.connect() as conn:
+            pred_cols = {row["name"] for row in conn.execute("PRAGMA table_info(predictions)").fetchall()}
+            for col_name, col_def in (
+                ("architecture_ver", "TEXT NOT NULL DEFAULT 'mad_v2'"),
+                ("thesis_json", "TEXT NOT NULL DEFAULT '{}'"),
+                ("stress_test_json", "TEXT NOT NULL DEFAULT '{}'"),
+                ("arbiter_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ):
+                if col_name not in pred_cols:
+                    conn.execute(f"ALTER TABLE predictions ADD COLUMN {col_name} {col_def}")
+
+            mw_cols = {row["name"] for row in conn.execute("PRAGMA table_info(midweek_checks)").fetchall()}
+            for col_name, col_def in (
+                ("active_regime", "TEXT NOT NULL DEFAULT ''"),
+                ("pillar_health_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ):
+                if col_name not in mw_cols:
+                    conn.execute(f"ALTER TABLE midweek_checks ADD COLUMN {col_name} {col_def}")
 
     def _migrate_weekly_reviews_v2(self) -> None:
         """Non-destructively add benchmark alpha, v1 hit, path analytics, and memory tier columns."""

@@ -350,13 +350,13 @@ def _tone_for_signed(val: float | int | None) -> str:
     return "neutral"
 
 
-def _fmt_num(val: Any, suffix: str = "", signed: bool = False) -> str:
+def _fmt_num(val: Any, suffix: str = "", signed: bool = False, digits: int = 2) -> str:
     if val in (None, "", "--"):
         return "--"
     try:
         f = float(val)
-        s = f"{f:+.2f}" if signed else f"{f:.2f}"
-        if s.endswith(".00"):
+        s = f"{f:+.{digits}f}" if signed else f"{f:.{digits}f}"
+        if digits == 2 and s.endswith(".00"):
             s = s[:-3]
         return f"{s}{suffix}"
     except (TypeError, ValueError):
@@ -889,34 +889,34 @@ def _build_near_stage_cards(db: Database, symbol: str, prediction_id: int | None
             "cards": [
                 {
                     "key": "BULL",
-                    "title": "多方立论",
+                    "title": "全景立论支柱",
                     "badge": "待推演",
                     "tone": "bull",
-                    "headline": "点击【开始推演】并发采集 45 源数据生成看多立论",
-                    "subline": "严格盲测隔离个人持仓成本",
+                    "headline": "点击【开始推演】并发采集 45 源数据构建 4 根可证伪承重支柱",
+                    "subline": "严格盲测隔离个人持仓成本 · 零 Token 贝叶斯基准率锚定",
                     "detail": {},
                 },
                 {
                     "key": "BEAR",
-                    "title": "空方风险",
+                    "title": "满血极限压测",
                     "badge": "待推演",
                     "tone": "bear",
-                    "headline": "反共识深挖财报暗雷、解禁减持与外部风险",
-                    "subline": "0ms Python 引用真实性核验",
+                    "headline": "无上限满血深度推演 + 方向对称反事实穿透样本与财务口径暗礁",
+                    "subline": "实事求是三档压测盖章（✓通过 / ⚠承压 / ✗未过）",
                     "detail": {},
                 },
                 {
                     "key": "VERDICT",
-                    "title": "裁判终审",
+                    "title": "三态终裁与赔率",
                     "badge": "未生成",
                     "tone": "neutral",
-                    "headline": f"{stock_name} ({code}) 本自然周尚未生成盲测裁决",
-                    "subline": "点击右侧或顶部【⚡ 推演】一键启动双轮对抗",
+                    "headline": f"{stock_name} ({code}) 本自然周尚未生成盲测终裁与三态赔率树",
+                    "subline": "点击右侧或顶部【⚡ 推演】一键启动四步压测推演",
                     "detail": {},
                 },
                 {
                     "key": "PLAYBOOK_T1",
-                    "title": "T+1 纪律与快检",
+                    "title": "T+1 纪律与巡检",
                     "badge": f"持仓 {int(t1_pos['shares'])}股" if t1_pos["shares"] > 0 else "当前空仓",
                     "tone": "warn" if t1_pos["t1_locked_shares"] > 0 else "neutral",
                     "headline": f"可卖 {int(t1_pos['sellable_shares'])} 股 · T+1锁仓 {int(t1_pos['t1_locked_shares'])} 股",
@@ -925,10 +925,10 @@ def _build_near_stage_cards(db: Database, symbol: str, prediction_id: int | None
                 },
                 {
                     "key": "REVIEW",
-                    "title": "周末开卷复盘",
+                    "title": "概率校准复盘",
                     "badge": f"盲点记忆 {len(mem_rows)}条",
                     "tone": "neutral",
-                    "headline": "自然周周五 15:00 收盘后开放客观命中与超额 Alpha 复盘",
+                    "headline": "自然周周五 15:00 收盘后开放 Brier 概率校准与压测混淆矩阵复盘",
                     "subline": "自动证伪淘汰失效经验",
                     "detail": {"review": None, "active_memories": mem_rows},
                 },
@@ -941,6 +941,10 @@ def _build_near_stage_cards(db: Database, symbol: str, prediction_id: int | None
     except KeyError:
         detail = get_prediction_detail(db, int(preds[0]["id"]))
 
+    is_v3 = str(detail.get("architecture_ver") or "") == "stresstest_v3"
+    thesis = detail.get("thesis") or {}
+    stress = detail.get("stress_test") or {}
+    arb = detail.get("arbiter") or detail.get("judge_r2") or {}
     bull_r1 = detail.get("bull_r1") or {}
     bear_r1 = detail.get("bear_r1") or {}
     judge_r1 = detail.get("judge_r1") or {}
@@ -954,10 +958,10 @@ def _build_near_stage_cards(db: Database, symbol: str, prediction_id: int | None
 
     bull_head = str(bull_r2.get("final_summary") or bull_r1.get("core_thesis") or bull_r1.get("summary") or "查看多方两轮立论与反驳").strip()
     bear_head = str(bear_r2.get("final_summary") or bear_r1.get("core_thesis") or bear_r1.get("summary") or "查看空方风险排查与质证").strip()
-    rating = str(detail.get("lights_rating") or judge_r2.get("lights_rating") or "留灯观望")
+    rating = str(detail.get("lights_rating") or arb.get("lights_rating") or "留灯观望")
     rating_tone = (
         "bull"
-        if rating in {"亮灯冲锋", "小吃一口"}
+        if rating in {"吃大肉", "亮灯冲锋", "小吃一口"}
         else ("bear" if rating in {"关灯吃面", "关灯预警"} else "neutral")
     )
     low_p = detail.get("expected_low_pct")
@@ -968,32 +972,104 @@ def _build_near_stage_cards(db: Database, symbol: str, prediction_id: int | None
     latest_mw = mw_checks[0] if mw_checks else None
     mw_ag = ((latest_mw or {}).get("action_guide") or {}) if isinstance(latest_mw, dict) else {}
 
-    cards = [
-        {
+    if is_v3:
+        survival = stress.get("survival") if isinstance(stress.get("survival"), dict) else {}
+        surv_pct = survival.get("weighted_survival_pct")
+        cnt = survival.get("counts") if isinstance(survival.get("counts"), dict) else {}
+        payoff = arb.get("payoff_ledger") if isinstance(arb.get("payoff_ledger"), dict) else {}
+        p_dir = str(thesis.get("primary_direction") or "SIDEWAYS").upper()
+        bull_card = {
+            "key": "BULL",
+            "title": "全景立论支柱",
+            "badge": f"初判 {p_dir} · {thesis.get('prior_confidence', '--')}%",
+            "tone": "bull" if p_dir == "UP" else ("bear" if p_dir == "DOWN" else "neutral"),
+            "headline": str(thesis.get("core_hypothesis") or bull_head)[:72],
+            "subline": f"承重支柱 {len(thesis.get('pillars') or [])} 根 · 共享45源无损卷宗",
+            "detail": {
+                "architecture_ver": "stresstest_v3",
+                "thesis": thesis,
+                "bull_r1": bull_r1,
+                "bull_r2": bull_r2,
+            },
+        }
+        surv_val = float(surv_pct) if surv_pct is not None else 50.0
+        bear_card = {
+            "key": "BEAR",
+            "title": "满血极限压测",
+            "badge": f"存活 {_fmt_num(surv_pct, '%', digits=0)}" if surv_pct is not None else "满血压测",
+            "tone": "bull" if surv_val >= 72.0 else ("bear" if surv_val < 45.0 else "warn"),
+            "headline": str(stress.get("stress_headline") or bear_head)[:72],
+            "subline": f"✓通过 {cnt.get('SURVIVED', 0)} · ⚠承压 {cnt.get('WEAKENED', 0)} · ✗未过 {cnt.get('FALSIFIED', 0)}",
+            "detail": {
+                "architecture_ver": "stresstest_v3",
+                "stress_test": stress,
+                "bear_r1": bear_r1,
+                "bear_r2": bear_r2,
+            },
+        }
+        verdict_head = (
+            f"期望 E[R] {_fmt_num(payoff.get('expected_return_pct'), '%', signed=True)} · "
+            f"赔率 {_fmt_num(payoff.get('payoff_asymmetry_ratio'), 'x')} · 区间 {rng_txt}"
+            if payoff.get("expected_return_pct") is not None
+            else f"预期区间 {rng_txt}（{detail.get('week_label') or ''}）"
+        )
+        verdict_card = {
+            "key": "VERDICT",
+            "title": "三态终裁与赔率",
+            "badge": f"{rating} · v{detail.get('version', 1)}",
+            "tone": rating_tone,
+            "headline": verdict_head[:72],
+            "subline": sr_txt,
+            "detail": {
+                "architecture_ver": "stresstest_v3",
+                "week_label": detail.get("week_label"),
+                "version": detail.get("version"),
+                "lights_rating": rating,
+                "expected_direction": detail.get("expected_direction"),
+                "expected_range_pct": [low_p, high_p],
+                "support_price": detail.get("support_price"),
+                "resistance_price": detail.get("resistance_price"),
+                "confidence": detail.get("confidence"),
+                "invalidation_triggers": detail.get("invalidation_triggers") or [],
+                "arbiter": arb,
+                "scenarios": arb.get("scenarios") or [],
+                "payoff_ledger": payoff,
+                "bayesian_prior": arb.get("bayesian_prior") or dp.get("bayesian_prior"),
+                "judge_r1": judge_r1,
+                "dispute_fact_check": dp.get("dispute_fact_check"),
+                "judge_r2": judge_r2,
+                "evidence_items": (dp.get("evidence_items") or [])[:45],
+                "r1_web_items": dp.get("r1_web_items") or [],
+                "v_web_items": dp.get("v_web_items") or [],
+                "r2_followup_items": dp.get("r2_followup_items") or [],
+            },
+        }
+    else:
+        bull_card = {
             "key": "BULL",
             "title": "多方立论",
             "badge": f"置信 {bull_r2.get('confidence') or bull_r1.get('confidence') or '--'}%",
             "tone": "bull",
             "headline": bull_head[:72],
-            "subline": f"R1 论据 {len(bull_r1.get('key_points') or bull_r1.get('arguments') or [])} 条 · R2 交叉回应",
+            "subline": f"R1 论据 {len(bull_r1.get('key_points') or bull_r1.get('points') or bull_r1.get('arguments') or [])} 条 · R2 交叉回应",
             "detail": {
                 "bull_r1": bull_r1,
                 "bull_r2": bull_r2,
             },
-        },
-        {
+        }
+        bear_card = {
             "key": "BEAR",
             "title": "空方风险",
             "badge": f"置信 {bear_r2.get('confidence') or bear_r1.get('confidence') or '--'}%",
             "tone": "bear",
             "headline": bear_head[:72],
-            "subline": f"风险点 {len(bear_r1.get('key_points') or bear_r1.get('risk_factors') or [])} 项 · 证伪防线",
+            "subline": f"风险点 {len(bear_r1.get('key_points') or bear_r1.get('points') or bear_r1.get('risk_factors') or [])} 项 · 证伪防线",
             "detail": {
                 "bear_r1": bear_r1,
                 "bear_r2": bear_r2,
             },
-        },
-        {
+        }
+        verdict_card = {
             "key": "VERDICT",
             "title": "裁判终审",
             "badge": f"{rating} · v{detail.get('version', 1)}",
@@ -1017,19 +1093,31 @@ def _build_near_stage_cards(db: Database, symbol: str, prediction_id: int | None
                 "r1_web_items": dp.get("r1_web_items") or [],
                 "r2_followup_items": dp.get("r2_followup_items") or [],
             },
-        },
+        }
+
+    mw_regime_tag = f" · 轨道 {latest_mw['active_regime']}" if (isinstance(latest_mw, dict) and latest_mw.get("active_regime")) else ""
+    rv_an = (review.get("analytics") or {}) if isinstance(review, dict) else {}
+    rv_cal = (rv_an.get("popperian_calibration") or {}) if isinstance(rv_an, dict) else {}
+    rv_brier_tail = f" · Brier {_fmt_num(rv_cal.get('brier_score'), digits=3)}" if rv_cal.get("brier_score") is not None else ""
+
+    cards = [
+        bull_card,
+        bear_card,
+        verdict_card,
         {
             "key": "PLAYBOOK_T1",
-            "title": "T+1 纪律与快检",
+            "title": "T+1 纪律与巡检" if is_v3 else "T+1 纪律与快检",
             "badge": mw_ag.get("label") or (f"持仓 {int(t1_pos['shares'])}股" if t1_pos["shares"] > 0 else "空仓预案"),
             "tone": mw_ag.get("tone") or ("warn" if t1_pos["t1_locked_shares"] > 0 else "neutral"),
             "headline": str(
                 mw_ag.get("detail")
+                or pos_adv.get("action_summary")
                 or pos_adv.get("core_strategy")
+                or pos_adv.get("position_status")
                 or pos_adv.get("current_position_assessment")
                 or "已生成四分支个人持仓应对预案"
             )[:72],
-            "subline": f"可卖 {int(t1_pos['sellable_shares'])} 股 / T+1锁定 {int(t1_pos['t1_locked_shares'])} 股 · 已快检 {len(mw_checks)} 次",
+            "subline": f"可卖 {int(t1_pos['sellable_shares'])} 股 / T+1锁定 {int(t1_pos['t1_locked_shares'])} 股 · 已快检 {len(mw_checks)} 次{mw_regime_tag}",
             "detail": {
                 "position": t1_pos,
                 "position_advice": pos_adv,
@@ -1038,9 +1126,9 @@ def _build_near_stage_cards(db: Database, symbol: str, prediction_id: int | None
         },
         {
             "key": "REVIEW",
-            "title": "周末开卷复盘",
+            "title": "概率校准复盘" if is_v3 else "周末开卷复盘",
             "badge": (
-                ("方向命中" if review.get("direction_hit") else "方向偏差")
+                (rv_cal.get("calibration_label") or ("方向命中" if review.get("direction_hit") else "方向偏差"))
                 if isinstance(review, dict)
                 else "待收盘复盘"
             ),
@@ -1050,12 +1138,16 @@ def _build_near_stage_cards(db: Database, symbol: str, prediction_id: int | None
                 else "neutral"
             ),
             "headline": (
-                f"实际涨跌 {_fmt_num(review.get('actual_pct'), '%', signed=True)} · 超额 Alpha {_fmt_num(review.get('alpha_pct'), '%', signed=True)}"
+                f"实际涨跌 {_fmt_num(review.get('actual_pct'), '%', signed=True)} · 超额 Alpha {_fmt_num(review.get('alpha_pct'), '%', signed=True)}{rv_brier_tail}"
                 if isinstance(review, dict)
                 else "周五 15:00 收盘后解锁实盘胜率归因与记忆自净化"
             ),
             "subline": (
-                f"裁判评分 {_fmt_num(review.get('judge_score'))} · 盲点清单 {len(mem_rows)} 条"
+                (
+                    f"立论 {_fmt_num(review.get('bull_score'), digits=0)} / 压测 {_fmt_num(review.get('bear_score'), digits=0)} / 终裁 {_fmt_num(review.get('judge_score'), digits=0)} · 盲点 {len(mem_rows)} 条"
+                    if is_v3
+                    else f"裁判评分 {_fmt_num(review.get('judge_score'))} · 盲点清单 {len(mem_rows)} 条"
+                )
                 if isinstance(review, dict)
                 else f"当前生效结构性盲点清单 {len(mem_rows)} 条"
             ),

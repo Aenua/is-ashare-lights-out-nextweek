@@ -1,8 +1,9 @@
-"""Orchestrator for the full-power 2-round 3-agent A-share weekly debate."""
+"""Orchestrator for the StressTest-Bayesian-V3 4-step A-share weekly reasoning engine."""
 
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import re
@@ -11,6 +12,7 @@ from typing import Any, Awaitable, Callable
 
 from urllib.parse import urlparse
 
+from src.config import PROVIDER_BY_ID
 from src.data.market_intel import build_stock_evidence_packet
 from src.data.symbols import normalize_a_share_symbol
 from src.db import Database, now_iso
@@ -21,12 +23,20 @@ from src.debate.prompts import (
     build_judge_r1_prompts,
     build_judge_r2_verdict_prompts,
     build_position_advice_prompts,
+    build_regime_arbiter_prompts,
     build_round2_rebuttal_prompts,
     build_shared_dossier_prefix,
+    build_stress_tester_prompts,
+    build_thesis_architect_prompts,
 )
 from src.debate.verifiers import (
+    audit_stage_citations,
     build_deterministic_dossier_audit,
+    compute_bayesian_base_rate,
+    compute_bayesian_payoff_ledger,
+    compute_pillar_stress_survival,
     enforce_verdict_guardrails,
+    reconcile_verdict_with_payoff,
     verify_claims_against_dossier,
 )
 from src.llm.clients import (
@@ -37,6 +47,7 @@ from src.llm.clients import (
     LLMResponse,
     _match_grounding_url,
     build_clients_from_settings,
+    build_stress_tester_client_from_settings,
     extract_json_object,
 )
 from src.portfolio import compute_position
@@ -48,10 +59,18 @@ ProgressCallback = Callable[[str, str, dict[str, Any] | None], Awaitable[None]]
 DEBATE_STEP_META: dict[str, tuple[int, str]] = {
     "run_started": (4, "启动推演"),
     "data_fetch": (12, "采集45源数据"),
-    "bocha_search": (20, "4维增量补盲"),
+    "bocha_search": (20, "多路增量补盲"),
     "bocha_r1_done": (28, "首轮检索完成"),
     "data_ready": (33, "原始数据就绪"),
-    "fact_sheet": (42, "环境确定性校验"),
+    "fact_sheet": (38, "环境确定性校验"),
+    "bayesian_prior": (42, "贝叶斯基准率锚"),
+    "thesis_start": (50, "全景因果立论"),
+    "thesis_done": (62, "立论支柱锁定"),
+    "stress_start": (68, "满血极限压测"),
+    "stress_done": (82, "压测盖章完成"),
+    "arbiter_start": (88, "贝叶斯三态终裁"),
+    "arbiter_done": (94, "赔率精算完成"),
+    # Legacy mad_v2 step keys preserved for historical run logs
     "round1_research": (54, "首轮多空调研"),
     "round1_done": (64, "首轮举证完成"),
     "judge_r1": (70, "裁判一审质证"),
@@ -61,7 +80,7 @@ DEBATE_STEP_META: dict[str, tuple[int, str]] = {
     "round2_debate": (89, "二轮交叉反击"),
     "round2_done": (93, "交锋结束"),
     "judge_r2": (95, "裁判终审裁决"),
-    "position_advice": (98, "生成持仓预案"),
+    "position_advice": (97, "生成持仓预案"),
     "done": (100, "推演完成"),
 }
 
@@ -296,6 +315,7 @@ class TokenTracker:
         self.calls: list[dict[str, Any]] = []
         self.search_calls: int = 0
         self.search_provider: str = (search_provider or "gemini_search").strip().lower()
+        self.search_by_provider: dict[str, int] = {}
 
     def add(self, stage: str, resp: LLMResponse) -> None:
         thoughts_t = int(getattr(resp, "thoughts_tokens", 0) or 0)
@@ -314,7 +334,7 @@ class TokenTracker:
                 "tool_prompt_tokens": tool_pt,
             }
         )
-        # Auto-attribute native web-search fees on direct LLM calls (e.g. fallback R1 or midweek_revision)
+        # Auto-attribute native web-search fees on direct LLM calls (e.g. Step 2 stress_tester or midweek_revision)
         if ws_reqs > 0 and stage not in {
             "gemini_search_r1",
             "gemini_search_r2",
@@ -326,9 +346,13 @@ class TokenTracker:
             self.add_search(ws_reqs, provider=sp_id)
 
     def add_search(self, calls: int = 1, provider: str = "bocha") -> None:
-        self.search_calls += max(0, int(calls))
+        n = max(0, int(calls))
+        self.search_calls += n
         if provider:
-            self.search_provider = provider
+            p_norm = str(provider).strip().lower()
+            self.search_provider = p_norm
+            if n > 0:
+                self.search_by_provider[p_norm] = self.search_by_provider.get(p_norm, 0) + n
 
     def summary(self) -> dict[str, Any]:
         by_provider: dict[str, dict[str, int]] = {}
@@ -356,13 +380,35 @@ class TokenTracker:
             "cached_tokens": sum(c.get("cached_tokens", 0) for c in self.calls),
             "thoughts_tokens": sum(c.get("thoughts_tokens", 0) for c in self.calls),
             "by_provider": by_provider,
-            "search": {"calls": self.search_calls, "provider": self.search_provider},
+            "search": {
+                "calls": self.search_calls,
+                "provider": self.search_provider,
+                "by_provider": dict(self.search_by_provider),
+            },
             "calls": self.calls,
         }
 
 
+def _client_accepts_kwarg(fn: Any, kw: str) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for p in sig.parameters.values():
+        if p.kind == inspect.Parameter.VAR_KEYWORD or p.name == kw:
+            return True
+    return False
+
+
+def _is_tier2_provider(provider_id: str) -> bool:
+    pid = str(provider_id or "").strip().lower()
+    if pid in {"deepseek", "openai_compat"}:
+        return True
+    return str(PROVIDER_BY_ID.get(pid, {}).get("tier") or "") == "more"
+
+
 async def _call_json_gemini(
-    client: GeminiClient,
+    client: Any,
     stage: str,
     system_prompt: str,
     user_prompt: str,
@@ -370,29 +416,52 @@ async def _call_json_gemini(
     use_google_search: bool = False,
     temperature: float = 0.3,
     thinking_budget: int | None = None,
+    json_mode: bool | None = None,
+    timeout: float | None = None,
+    allow_search_degrade: bool = False,
 ) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    eff_json_mode = (not use_google_search) if json_mode is None else bool(json_mode)
     gen_kwargs: dict[str, Any] = {
         "system_prompt": system_prompt,
         "user_prompt": user_prompt,
         "temperature": temperature,
         "use_google_search": use_google_search,
-        "json_mode": not use_google_search,
+        "json_mode": eff_json_mode,
     }
-    if thinking_budget is not None and isinstance(client, GeminiClient):
+    if thinking_budget is not None and _client_accepts_kwarg(client.generate, "thinking_budget"):
         gen_kwargs["thinking_budget"] = thinking_budget
-    resp = await client.generate(**gen_kwargs)
+    if timeout is not None and _client_accepts_kwarg(client.generate, "timeout"):
+        gen_kwargs["timeout"] = timeout
+
+    try:
+        resp = await client.generate(**gen_kwargs)
+    except Exception as exc:
+        if allow_search_degrade and use_google_search:
+            msg = str(exc)
+            if not any(code in msg for code in ("(401)", "(403)", "(429)")):
+                logger.warning("Stage %s live search failed on %s; retrying pure dossier mode: %s", stage, getattr(client, "model", ""), exc)
+                fallback_kwargs = dict(gen_kwargs)
+                fallback_kwargs["use_google_search"] = False
+                resp = await client.generate(**fallback_kwargs)
+            else:
+                raise
+        else:
+            raise
+
     tracker.add(stage, resp)
     try:
         parsed = extract_json_object(resp.text)
     except ValueError:
-        # One clean retry asking to format as pure JSON
-        fix_resp = await client.generate(
-            system_prompt="你是严格的 JSON 格式化器。将输入内容无损整理为一个合法 JSON 对象，不加任何解释。",
-            user_prompt=resp.text,
-            temperature=0.0,
-            use_google_search=False,
-            json_mode=True,
-        )
+        fix_kwargs: dict[str, Any] = {
+            "system_prompt": "你是严格的 JSON 格式化器。将输入内容无损整理为一个合法 JSON 对象，不加任何解释。",
+            "user_prompt": resp.text,
+            "temperature": 0.0,
+            "use_google_search": False,
+            "json_mode": True,
+        }
+        if _client_accepts_kwarg(client.generate, "thinking_budget"):
+            fix_kwargs["thinking_budget"] = 512
+        fix_resp = await client.generate(**fix_kwargs)
         tracker.add(f"{stage}_json_fix", fix_resp)
         parsed = extract_json_object(fix_resp.text)
     return parsed, resp.grounding_sources
@@ -466,8 +535,11 @@ async def curate_unstructured_dossier(
     tracker: TokenTracker | None = None,
     stage_name: str = "dossier_curation",
     custom_focus: str = "",
+    prompt_overrides: dict[str, str] | None = None,
 ) -> list[dict[str, str]]:
     """Semantically curate [N] news, [W] telegraph, and [G] web items by index using the fast LLM (zero text rewrite)."""
+    from src.prompts_registry import get_custom_instruction
+
     raw_news = list(packet.get("raw_stock_news") or [])
     raw_tels = list(packet.get("raw_telegraph") or [])
     web_list = list(r1_web_items or [])
@@ -529,9 +601,15 @@ async def curate_unstructured_dossier(
     if isinstance(cleaning_client, GeminiClient):
         chat_kwargs["thinking_budget"] = 512
 
+    custom_cur = get_custom_instruction("dossier_curation", prompt_overrides)
+    cur_sys = (
+        f"{custom_cur}\n严格只输出合法 JSON 对象：{{\"keep_news\": [整数下标...], \"keep_telegraph\": [整数下标...], \"keep_web\": [整数下标...]}}"
+        if custom_cur
+        else _DOSSIER_CURATOR_SYSTEM
+    )
     try:
         resp = await cleaning_client.chat(
-            system_prompt=_DOSSIER_CURATOR_SYSTEM,
+            system_prompt=cur_sys,
             user_prompt="\n\n".join(prompt_parts),
             temperature=0.0,
             json_mode=True,
@@ -951,18 +1029,100 @@ async def _call_json_deepseek(
     return extract_json_object(resp.text)
 
 
+def _build_stress_v_web_items(
+    stress_data: dict[str, Any],
+    extra_grounding_sources: list[dict[str, str]] | None,
+) -> list[dict[str, str]]:
+    """Pair Step 2 `web_verifications` with real grounding chunks into `[V1..Vk]` items (zero bare-domain noise)."""
+    gs_pool = [g for g in (extra_grounding_sources or []) if isinstance(g, dict) and str(g.get("url") or "").strip()]
+    raw_verifs = [v for v in (stress_data.get("web_verifications") or []) if isinstance(v, dict)]
+    v_items: list[dict[str, str]] = []
+    assigned_urls: set[str] = set()
+    seen_titles: set[str] = set()
+
+    for v in raw_verifs:
+        title = str(v.get("title") or "").strip()
+        if not title or "未执行外部搜索" in title or "留空" in title:
+            continue
+        u = str(v.get("url") or "").strip()
+        site = str(v.get("site") or "").strip()
+        domain = str(v.get("domain") or "").strip()
+        if not u and gs_pool:
+            matched_u = _match_grounding_url(site, gs_pool, domain=domain, prefer_unused=assigned_urls)
+            if matched_u:
+                u = matched_u
+        if not u and not gs_pool:
+            # Anti-hallucination gate: drop ungrounded claims when zero live web search occurred
+            continue
+        t_key = _normalize_title_key(title)
+        if t_key and t_key in seen_titles:
+            continue
+        if t_key:
+            seen_titles.add(t_key)
+        if u:
+            assigned_urls.add(u)
+        v_items.append(
+            {
+                "id": f"V{len(v_items) + 1}",
+                "title": title,
+                "site": site,
+                "domain": domain,
+                "date": str(v.get("date") or "").strip(),
+                "snippet": str(v.get("key_fact") or v.get("snippet") or "").strip(),
+                "url": u,
+                "dim_label": "压测核查",
+            }
+        )
+
+    has_structured = len(v_items) > 0
+    seen_bare_domains: set[str] = set()
+    for gs in gs_pool:
+        u = str(gs.get("url") or "").strip()
+        t = str(gs.get("title") or u).strip()
+        if not u or u in assigned_urls:
+            continue
+        is_bare_domain = bool(_BARE_DOMAIN_TITLE_RE.match(t)) or t == u
+        if has_structured and is_bare_domain:
+            continue
+        if is_bare_domain:
+            dom_k = t.lower()
+            if dom_k in seen_bare_domains:
+                continue
+            seen_bare_domains.add(dom_k)
+        t_key = _normalize_title_key(t)
+        if t_key and t_key in seen_titles and not _is_grounding_redirect_url(u):
+            continue
+        if t_key:
+            seen_titles.add(t_key)
+        assigned_urls.add(u)
+        v_items.append(
+            {
+                "id": f"V{len(v_items) + 1}",
+                "title": t,
+                "site": "",
+                "domain": "",
+                "date": "",
+                "snippet": "压测阶段实时联网溯源原文",
+                "url": u,
+                "dim_label": "压测溯源",
+            }
+        )
+    return v_items
+
+
 async def run_weekly_debate(
     db: Database,
     symbol: str,
     custom_focus: str = "",
     week_label: str = "",
     on_progress: ProgressCallback | None = None,
-    gemini_client: GeminiClient | None = None,
+    gemini_client: Any | None = None,
     deepseek_client: DeepSeekClient | None = None,
     bocha_client: BochaSearchClient | None = None,
     preloaded_packet: dict[str, Any] | None = None,
+    stress_client: Any | None = None,
 ) -> dict[str, Any]:
-    """Execute full 2-round 3-agent debate + decoupled position strategy and save to SQLite."""
+    """Execute the 4-step StressTest-Bayesian-V3 reasoning pipeline + decoupled position strategy and persist to SQLite."""
     norm = normalize_a_share_symbol(symbol)
     code = norm.code
 
@@ -977,7 +1137,17 @@ async def run_weekly_debate(
         deepseek_client = deepseek_client or d_cli
         bocha_client = bocha_client or b_cli
 
-    # Ensure stock exists in watchlist and load user's current position (kept strictly isolated until Stage B!)
+    primary_pid = str(getattr(gemini_client, "provider_id", settings.get("reasoning_provider", "gemini")) or "gemini").strip().lower()
+    primary_is_tier2 = _is_tier2_provider(primary_pid)
+
+    if stress_client is not None:
+        stress_pid = str(getattr(stress_client, "provider_id", primary_pid) or primary_pid).strip().lower()
+        is_heterogeneous = stress_client is not gemini_client
+    else:
+        stress_client, stress_pid, is_heterogeneous = build_stress_tester_client_from_settings(settings, gemini_client)
+    stress_is_tier2 = _is_tier2_provider(stress_pid)
+
+    # Ensure stock exists in watchlist and load user's current position (kept strictly isolated until Step 4!)
     with db.connect() as conn:
         stock_row = conn.execute("SELECT * FROM watchlist WHERE symbol = ?", (code,)).fetchone()
         if not stock_row:
@@ -990,7 +1160,7 @@ async def run_weekly_debate(
 
     tracker = TokenTracker()
 
-    # Step 1: Deterministic A-share 45-source packet + optional Bocha parallel search
+    # Step 0: Deterministic A-share 45-source packet + Round-1 3-channel orthogonal search
     await emit("data_fetch", f"正在并发拉取 {stock_name}({code}) 45 项一手宏观、风格基差、估值分位、调研问答、财报风控与筹码数据...", None)
     if preloaded_packet is not None:
         packet = preloaded_packet
@@ -1018,9 +1188,9 @@ async def run_weekly_debate(
     with db.connect() as conn:
         same_week_rows = conn.execute(
             """
-            SELECT id, version, parent_id, week_label, lights_rating, expected_direction,
+            SELECT id, version, parent_id, week_label, architecture_ver, lights_rating, expected_direction,
                    expected_low_pct, expected_high_pct, support_price, resistance_price,
-                   invalidation_triggers_json, judge_r2_json, created_at
+                   invalidation_triggers_json, judge_r2_json, arbiter_json, stress_test_json, created_at
             FROM predictions
             WHERE symbol = ? AND week_label LIKE ?
             ORDER BY version ASC, id ASC
@@ -1035,7 +1205,7 @@ async def run_weekly_debate(
             same_ids = [int(r["id"]) for r in same_week_rows]
             placeholders = ",".join("?" for _ in same_ids)
             prior_checks_raw = conn.execute(
-                f"SELECT check_time, current_price, severity, trigger_hit, summary, raw_news_json "
+                f"SELECT check_time, current_price, severity, trigger_hit, active_regime, pillar_health_json, summary, raw_news_json "
                 f"FROM midweek_checks WHERE prediction_id IN ({placeholders}) ORDER BY id DESC LIMIT 5",
                 same_ids,
             ).fetchall()
@@ -1047,20 +1217,29 @@ async def run_weekly_debate(
                     raw_meta = json.loads(pcd.pop("raw_news_json", "") or "{}")
                 except Exception:
                     raw_meta = {}
+                try:
+                    pcd["pillar_health"] = json.loads(pcd.pop("pillar_health_json", "") or "[]")
+                except Exception:
+                    pcd["pillar_health"] = []
                 pcd["recommend_revision"] = bool(raw_meta.get("recommend_revision"))
                 prior_checks.append(pcd)
 
             def _compact_ver(row_obj: Any) -> dict[str, Any]:
                 try:
-                    j2_old = json.loads(row_obj["judge_r2_json"] or "{}")
+                    j2_old = json.loads(row_obj["arbiter_json"] or row_obj["judge_r2_json"] or "{}")
                 except Exception:
                     j2_old = {}
+                try:
+                    st_old = json.loads(row_obj["stress_test_json"] or "{}")
+                except Exception:
+                    st_old = {}
                 try:
                     trigs = json.loads(row_obj["invalidation_triggers_json"] or "[]")
                 except Exception:
                     trigs = []
-                return {
+                comp: dict[str, Any] = {
                     "version": row_obj["version"],
+                    "architecture_ver": row_obj["architecture_ver"] or "mad_v2",
                     "created_at": str(row_obj["created_at"] or "")[:16],
                     "lights_rating": row_obj["lights_rating"],
                     "expected_direction": row_obj["expected_direction"],
@@ -1070,6 +1249,21 @@ async def run_weekly_debate(
                     "invalidation_triggers": trigs[:3],
                     "verdict_summary": str(j2_old.get("verdict_summary") or j2_old.get("revision_reason") or "")[:160],
                 }
+                if isinstance(j2_old.get("scenarios"), list) and j2_old["scenarios"]:
+                    comp["scenarios"] = [
+                        {
+                            "regime": s.get("regime"),
+                            "probability_pct": s.get("probability_pct"),
+                            "range_pct": [s.get("low_pct"), s.get("high_pct")],
+                            "trigger_condition": str(s.get("trigger_condition") or "")[:60],
+                        }
+                        for s in j2_old["scenarios"][:3]
+                        if isinstance(s, dict)
+                    ]
+                surv_pct = ((st_old.get("survival") or {}).get("weighted_survival_pct"))
+                if surv_pct is not None:
+                    comp["pillar_survival_pct"] = surv_pct
+                return comp
 
             prior_week_context = {
                 "iso_week": iso_week,
@@ -1082,8 +1276,6 @@ async def run_weekly_debate(
     bocha_shared: list[dict[str, str]] = []
     bocha_bull: list[dict[str, str]] = []
     bocha_bear: list[dict[str, str]] = []
-    seen_urls: set[str] = set()
-    seen_titles: set[str] = set()
     search_provider_name = (
         getattr(bocha_client, "search_provider_id", "")
         or (settings.get("search_provider") or "gemini_search")
@@ -1110,7 +1302,7 @@ async def run_weekly_debate(
             if it.get("source") == "em_announcements"
         ]
         known_search_ctx = _build_packet_search_context(packet)
-        bocha_shared, bocha_bull, bocha_bear, seen_urls, seen_titles, r1_calls, r1_qlogs = await _run_round1_web_research(
+        bocha_shared, bocha_bull, bocha_bear, _, _, r1_calls, r1_qlogs = await _run_round1_web_research(
             bocha_client,
             packet["name"],
             code,
@@ -1125,12 +1317,15 @@ async def run_weekly_debate(
         qlog_tail = f" | 明细：{'；'.join(r1_qlogs)}" if r1_qlogs else ""
         await emit(
             "bocha_r1_done",
-            f"第 1 轮增量检索完成（{r1_calls} 次）：收录 {total_r1_web} 篇（中性 {len(bocha_shared)} / 多方 {len(bocha_bull)} / 空方 {len(bocha_bear)}）{qlog_tail}",
+            f"首轮增量检索完成（{r1_calls} 次）：收录 {total_r1_web} 篇（中性 {len(bocha_shared)} / 催化 {len(bocha_bull)} / 风控 {len(bocha_bear)}）{qlog_tail}",
             None,
         )
 
-    # Unify ALL verified Round-1 web evidence into one lossless shared pool [G1..Gn],
-    # backfill real grounding URLs, and let the fast LLM semantically curate [N]/[W]/[G] by index (zero text loss!)
+    from src.prompts_registry import parse_prompt_overrides
+
+    prompt_overrides = parse_prompt_overrides(settings)
+
+    # Unify ALL verified Round-1 web evidence into one lossless shared pool [G1..Gn] and curate by index
     all_r1_web = _merge_r1_web_for_shared_dossier(bocha_shared, bocha_bull, bocha_bear)
     r1_grounding = list(getattr(bocha_client, "last_r1_grounding_sources", []) or [])
     if all_r1_web and r1_grounding:
@@ -1138,8 +1333,9 @@ async def run_weekly_debate(
     if (packet.get("raw_stock_news") or packet.get("raw_telegraph") or all_r1_web) and getattr(deepseek_client, "api_key", ""):
         await emit("bocha_r1_done", f"正在通过轻量模型 ({deepseek_client.model}) 对资讯/电报/检索做无损下标去重策展...", None)
     all_r1_web = await curate_unstructured_dossier(
-        deepseek_client, packet, all_r1_web, tracker=tracker, custom_focus=custom_focus
+        deepseek_client, packet, all_r1_web, tracker=tracker, custom_focus=custom_focus, prompt_overrides=prompt_overrides
     )
+    shared_r1_provenance = _collect_provenance_sources(all_r1_web, extra_grounding_sources=r1_grounding)
 
     failed_sources = [k for k, v in (packet.get("sources_status") or {}).items() if v == "failed"]
     degraded_note = (
@@ -1157,7 +1353,7 @@ async def run_weekly_debate(
         },
     )
 
-    # Step 2: 0ms Deterministic Environmental Audit (ablates blocking `fact_sheet` LLM summarization!)
+    # Deterministic Environmental Audit + 0-Token Python Bayesian Base-Rate Anchor
     fact_sheet = build_deterministic_dossier_audit(packet, time_ctx=time_ctx, r1_web_items=all_r1_web)
     vol_summary = ((fact_sheet.get("volatility_anchor") or {}).get("summary_line") or "").strip()
     await emit(
@@ -1166,10 +1362,16 @@ async def run_weekly_debate(
         None,
     )
 
-    # Byte-identical lossless dossier prefix shared by ALL blind stages (zero asymmetry + 100% implicit prefix caching!)
-    from src.prompts_registry import parse_prompt_overrides
+    bayesian_prior = compute_bayesian_base_rate(packet, time_ctx=time_ctx)
+    bayesian_prior_meta = {k: v for k, v in bayesian_prior.items() if k != "prompt_block"}
+    await emit(
+        "bayesian_prior",
+        f"零Token贝叶斯统计基准率已锚定（{bayesian_prior['source_mode']} · 阈值 ±{bayesian_prior['threshold_pct']:.2f}%）："
+        f"上行 {bayesian_prior['prior_bull_pct']:.1f}% / 基准 {bayesian_prior['prior_base_pct']:.1f}% / 下行 {bayesian_prior['prior_bear_pct']:.1f}%",
+        {"bayesian_prior": bayesian_prior_meta},
+    )
 
-    prompt_overrides = parse_prompt_overrides(settings)
+    # Byte-identical lossless dossier prefix shared across Steps 1-3 (zero asymmetry + implicit prefix caching!)
     shared_prefix = build_shared_dossier_prefix(
         packet,
         fact_sheet,
@@ -1179,199 +1381,338 @@ async def run_weekly_debate(
         r1_web_items=all_r1_web,
     )
 
-    # Step 3: Round 1 Bull & Bear parallel independent research (strictly blind to user position & each other!)
-    use_gemini_google = not bocha_client.enabled
-    has_r1_web = len(all_r1_web) > 0
+    # -------------------------------------------------------------------------
+    # STEP 1: 全景因果立论架构师 (thesis_architect, thinking_budget=8192, blind)
+    # -------------------------------------------------------------------------
+    use_fallback_r1_search = not bocha_client.enabled and bool(getattr(gemini_client, "enable_search", False))
     await emit(
-        "round1_research",
-        "第 1 轮：驱动多方 & 空方基于共享无损卷宗独立举证（对抗隔离 + 反共识推演）..."
-        if not use_gemini_google
-        else "第 1 轮：驱动多方 & 空方独立调研（对抗隔离 + 兜底联网搜索）...",
+        "thesis_start",
+        f"节点 2 [全景立论]：主推理模型 ({gemini_client.model}) 正在综合 45 源卷宗与 {len(all_r1_web)} 篇增量情报构建 4 根可证伪承重支柱...",
         None,
     )
-    bull_sys, bull_usr = build_bull_r1_prompts(
+    s1_sys, s1_usr = build_thesis_architect_prompts(
         packet,
         fact_sheet,
         target_week,
-        custom_focus,
-        None,
-        allow_google_search=use_gemini_google,
+        custom_focus=custom_focus,
         time_ctx=time_ctx,
         shared_prefix=shared_prefix,
-        has_external_web=has_r1_web,
+        r1_web_count=len(all_r1_web),
         prompt_overrides=prompt_overrides,
     )
-    bear_sys, bear_usr = build_bear_r1_prompts(
+    thesis_data, s1_extra_sources = await _call_json_gemini(
+        gemini_client,
+        "thesis_architect",
+        s1_sys,
+        s1_usr,
+        tracker,
+        use_google_search=use_fallback_r1_search,
+        temperature=0.25,
+        thinking_budget=8192,
+        json_mode=False,
+        allow_search_degrade=primary_is_tier2,
+    )
+    s1_cit = audit_stage_citations(
+        [p.get("evidence_refs") or [] for p in (thesis_data.get("pillars") or []) if isinstance(p, dict)],
+        packet,
+        r1_web_items=all_r1_web,
+    )
+    thesis_data["citation_audit"] = s1_cit
+    thesis_data["web_sources"] = list(s1_extra_sources or []) + shared_r1_provenance
+    await emit(
+        "thesis_done",
+        f"全景立论锁定：初判方向 {thesis_data.get('primary_direction', 'SIDEWAYS')}（先验把握度 {thesis_data.get('prior_confidence', '--')}%），"
+        f"已移交极限压力测试官逐项核验...",
+        {"thesis": thesis_data},
+    )
+
+    # -------------------------------------------------------------------------
+    # STEP 2: 满血极限压力测试官 (stress_tester, thinking_budget=-1 uncapped + live search)
+    # -------------------------------------------------------------------------
+    active_stress_cli = stress_client
+    active_stress_pid = stress_pid
+    active_stress_tier2 = stress_is_tier2
+    hetero_fallback_note = ""
+
+    stress_allow_search = bool(getattr(active_stress_cli, "enable_search", True))
+    collab_badge = (
+        f"异构双模交叉压测：{active_stress_cli.model} 审计 {gemini_client.model}"
+        if is_heterogeneous
+        else f"无上限满血深度压测：{active_stress_cli.model}"
+    )
+    await emit(
+        "stress_start",
+        f"节点 3 [极限压测]：启动压力测试官（{collab_badge} · SSE 流式保活 + 按需联网反证）...",
+        None,
+    )
+    s2_sys, s2_usr = build_stress_tester_prompts(
         packet,
         fact_sheet,
+        thesis_data,
         target_week,
-        custom_focus,
-        None,
-        allow_google_search=use_gemini_google,
+        thesis_cit_audit=s1_cit,
         time_ctx=time_ctx,
         shared_prefix=shared_prefix,
-        has_external_web=has_r1_web,
+        allow_live_search=stress_allow_search,
+        is_tier2_model=active_stress_tier2,
         prompt_overrides=prompt_overrides,
     )
+    try:
+        stress_data, s2_extra_gs = await _call_json_gemini(
+            active_stress_cli,
+            "stress_tester",
+            s2_sys,
+            s2_usr,
+            tracker,
+            use_google_search=stress_allow_search,
+            temperature=0.2,
+            thinking_budget=-1,
+            json_mode=False,
+            timeout=240.0,
+            allow_search_degrade=active_stress_tier2,
+        )
+    except Exception as exc:
+        if not is_heterogeneous:
+            raise
+        hetero_fallback_note = f"异构压测通道 ({active_stress_cli.model}) 暂不可用，已自动无缝回退至主模型 ({gemini_client.model}) 完成满血压测"
+        logger.warning("%s: %s", hetero_fallback_note, exc)
+        await emit("stress_start", f"⚠️ {hetero_fallback_note}...", None)
+        active_stress_cli = gemini_client
+        active_stress_pid = primary_pid
+        active_stress_tier2 = primary_is_tier2
+        is_heterogeneous = False
+        fb_allow_search = bool(getattr(gemini_client, "enable_search", True))
+        s2_sys, s2_usr = build_stress_tester_prompts(
+            packet,
+            fact_sheet,
+            thesis_data,
+            target_week,
+            thesis_cit_audit=s1_cit,
+            time_ctx=time_ctx,
+            shared_prefix=shared_prefix,
+            allow_live_search=fb_allow_search,
+            is_tier2_model=active_stress_tier2,
+            prompt_overrides=prompt_overrides,
+        )
+        stress_data, s2_extra_gs = await _call_json_gemini(
+            gemini_client,
+            "stress_tester",
+            s2_sys,
+            s2_usr,
+            tracker,
+            use_google_search=fb_allow_search,
+            temperature=0.2,
+            thinking_budget=-1,
+            json_mode=False,
+            timeout=240.0,
+            allow_search_degrade=active_stress_tier2,
+        )
 
-    (bull_r1, bull_sources), (bear_r1, bear_sources) = await asyncio.gather(
-        _call_json_gemini(
-            gemini_client, "bull_r1", bull_sys, bull_usr, tracker, use_google_search=use_gemini_google, temperature=0.35
-        ),
-        _call_json_gemini(
-            gemini_client, "bear_r1", bear_sys, bear_usr, tracker, use_google_search=use_gemini_google, temperature=0.35
-        ),
+    v_web_items = _build_stress_v_web_items(stress_data, s2_extra_gs)
+    s2_refs = [
+        a.get("counter_evidence_refs") or []
+        for a in (stress_data.get("pillar_audits") or [])
+        if isinstance(a, dict)
+    ] + [
+        tr.get("evidence_refs") or []
+        for tr in (stress_data.get("unpriced_tail_risks") or [])
+        if isinstance(tr, dict)
+    ]
+    s2_cit = audit_stage_citations(s2_refs, packet, r1_web_items=all_r1_web, v_web_items=v_web_items)
+
+    # TIER-02 Guardrail #3: Evidence-Required Falsification Gate (prevents ungrounded kills by second-tier models)
+    if active_stress_tier2:
+        verified_set = set(s2_cit.get("verified_ids") or [])
+        for a in stress_data.get("pillar_audits") or []:
+            if not isinstance(a, dict):
+                continue
+            if str(a.get("verdict") or "").strip().upper() == "FALSIFIED":
+                one_audit = audit_stage_citations([a.get("counter_evidence_refs") or []], packet, r1_web_items=all_r1_web, v_web_items=v_web_items)
+                if not (set(one_audit.get("verified_ids") or []) & verified_set):
+                    a["verdict"] = "WEAKENED"
+                    a["stress_finding"] = (
+                        str(a.get("stress_finding") or "").rstrip()
+                        + "（环境层保护：未检出有效卷宗/检索引用编号，已由压测未过校准为承压预警）"
+                    )
+
+    survival = compute_pillar_stress_survival(
+        thesis_data.get("pillars") or [],
+        stress_data.get("pillar_audits") or [],
+        primary_direction=str(thesis_data.get("primary_direction") or "SIDEWAYS"),
     )
-    shared_r1_provenance = _collect_provenance_sources(all_r1_web, extra_grounding_sources=r1_grounding)
-    bull_r1["web_sources"] = bull_sources + shared_r1_provenance
-    bear_r1["web_sources"] = bear_sources + shared_r1_provenance
-    # Code-level anti-hallucination gate: zero external web hits -> forcibly clear fake search_highlights!
-    if not bull_r1["web_sources"] and not has_r1_web:
-        bull_r1["search_highlights"] = []
-    if not bear_r1["web_sources"] and not has_r1_web:
-        bear_r1["search_highlights"] = []
+    stress_data["v_web_items"] = v_web_items
+    stress_data["web_sources"] = _collect_provenance_sources(v_web_items, extra_grounding_sources=s2_extra_gs, include_dim_label=True)
+    stress_data["citation_audit"] = s2_cit
+    stress_data["survival"] = survival
+    stress_data["stress_provider"] = active_stress_pid
+    stress_data["stress_model"] = getattr(active_stress_cli, "model", "")
+    stress_data["is_heterogeneous"] = is_heterogeneous
+    if hetero_fallback_note:
+        stress_data["fallback_note"] = hetero_fallback_note
 
-    # 0ms Deterministic Citation & Ex-Rights Verifier
-    r1_citation_audit = verify_claims_against_dossier(packet, all_r1_web, bull_r1, bear_r1)
-    await emit("round1_done", "第 1 轮多空独立举证与环境层编号对账完成，提交裁判一审质证...", {"bull_r1": bull_r1, "bear_r1": bear_r1})
+    cnt = survival["counts"]
+    await emit(
+        "stress_done",
+        f"极限压测完成：加权存活率 {survival['weighted_survival_pct']}% "
+        f"（✓通过 {cnt['SURVIVED']} / ⚠承压 {cnt['WEAKENED']} / ✗未过 {cnt['FALSIFIED']}，新增核验 {len(v_web_items)} 条），提交贝叶斯终裁...",
+        {"stress_test": stress_data},
+    )
 
-    # Step 4: Judge R1 Cross-Examination (strictly no premature verdict -> prevents anchoring bias!)
-    await emit("judge_r1", "第 1 轮裁判正在结合无损卷宗与环境层对账单核查证据并生成《争议焦点与质证清单》...", None)
-    j1_sys, j1_usr = build_judge_r1_prompts(
+    # -------------------------------------------------------------------------
+    # STEP 3: 贝叶斯三态情景与赔率终裁官 (regime_arbiter, thinking_budget=8192, blind)
+    # -------------------------------------------------------------------------
+    await emit(
+        "arbiter_start",
+        f"节点 4 [贝叶斯终裁]：正在结合压测存活率与历史统计基准率裁定三态概率剧本、期望收益 E[R] 与赔率比...",
+        None,
+    )
+    s3_sys, s3_usr = build_regime_arbiter_prompts(
         packet,
         fact_sheet,
-        bull_r1,
-        bear_r1,
+        thesis_data,
+        stress_data,
+        survival,
+        bayesian_prior,
         target_week,
+        v_web_items=v_web_items,
         time_ctx=time_ctx,
         shared_prefix=shared_prefix,
-        citation_audit=r1_citation_audit,
         has_prior_version=prior_week_context is not None,
         prompt_overrides=prompt_overrides,
     )
-    judge_r1, _ = await _call_json_gemini(gemini_client, "judge_r1", j1_sys, j1_usr, tracker, use_google_search=False, temperature=0.22)
-    judge_r1["env_citation_audit"] = r1_citation_audit
+    arbiter_raw, _ = await _call_json_gemini(
+        gemini_client,
+        "regime_arbiter",
+        s3_sys,
+        s3_usr,
+        tracker,
+        use_google_search=False,
+        temperature=0.2,
+        thinking_budget=8192,
+        json_mode=False,
+    )
 
-    # Step 4.5: On-demand Round-2 targeted verification searches (0 calls when no external blind spots remain!)
-    followup_web: list[dict[str, str]] = []
-    if bocha_client.enabled:
-        is_gemini_s = isinstance(bocha_client, GeminiSearchClient)
-        pending_r2_queries = _extract_dispute_queries(
-            packet["name"], code, judge_r1, preserve_natural_query=is_gemini_s
-        )
-        if not pending_r2_queries:
-            await emit("bocha_followup", "首轮 45 源卷宗与增量检索已覆盖核心外部事实，无需额外联网追证（0 次调用）。", None)
-        else:
-            s_lbl = getattr(bocha_client, "search_label", "Gemini Search")
-            r2_msg = (
-                f"第 2 轮定向追证：通过 {s_lbl} ({bocha_client.model}) 启动 {len(pending_r2_queries)} 路并行核查外部事实盲区..."
-                if is_gemini_s
-                else f"第 2 轮定向追证：按裁判检索词追加 {len(pending_r2_queries)} 次联网核查并过滤杂讯..."
-            )
-            await emit("bocha_followup", r2_msg, None)
-            followup_web, r2_calls, r2_qlogs = await _run_round2_dispute_research(
-                bocha_client, packet["name"], code, judge_r1, seen_urls, seen_titles, industry=stock_industry, tracker=tracker
-            )
-            if r2_calls > 0:
-                tracker.add_search(calls=r2_calls, provider=search_provider_name)
-            if r2_qlogs:
-                await emit("bocha_followup", f"第 2 轮追证明细：{'；'.join(r2_qlogs)}", None)
-            if not is_gemini_s and followup_web:
-                r2_ctx_pkt = {
-                    "symbol": code,
-                    "name": packet["name"],
-                    "evidence_items": [
-                        ev
-                        for ev in (packet.get("evidence_items") or [])
-                        if ev.get("source") in {"em_stock_info", "em_main_business", "em_core_themes", "em_announcements"}
-                    ],
-                }
-                followup_web = await curate_unstructured_dossier(
-                    deepseek_client, r2_ctx_pkt, followup_web, tracker=tracker, stage_name="r2_web_curation"
-                )
-            r2_grounding = list(getattr(bocha_client, "last_r2_grounding_sources", []) or [])
-            if followup_web or r2_grounding:
-                judge_r1["followup_web_sources"] = _collect_provenance_sources(
-                    followup_web, extra_grounding_sources=r2_grounding, include_dim_label=True
-                )
-
-    # Step 4.8: Neutral Dispute Fact-Checker (verifies numerical/semantic fidelity against lossless raw IDs & any R2 facts!)
-    await emit("fact_check", f"主推理模型（{gemini_client.model}）正在对照无损卷宗原编号对核心争议做中立事实审计...", None)
-    fc_sys, fc_usr = build_dispute_fact_check_prompts(
+    # Deterministic price/range/enum hard guardrails + MECE 3-Regime Bayesian Payoff Ledger
+    last_price = _safe_float((packet.get("quote") or {}).get("price") or (packet.get("technicals") or {}).get("last_close"))
+    arbiter_checked = enforce_verdict_guardrails(arbiter_raw, packet, time_ctx=time_ctx)
+    payoff_ledger = compute_bayesian_payoff_ledger(
+        arbiter_checked.get("scenarios") or [],
+        bayesian_prior,
+        last_price,
+        support_price=_safe_float(arbiter_checked.get("support_price")),
+        resistance_price=_safe_float(arbiter_checked.get("resistance_price")),
+        is_tier2_model=primary_is_tier2,
+    )
+    arbiter_checked["scenarios"] = payoff_ledger["scenarios"]
+    arbiter_data = reconcile_verdict_with_payoff(
+        arbiter_checked,
+        payoff_ledger,
+        last_price,
+        scaled_atr_pct=float(bayesian_prior.get("scaled_atr_pct") or 3.5),
+    )
+    arbiter_data["payoff_ledger"] = {k: v for k, v in payoff_ledger.items() if k != "scenarios"}
+    arbiter_data["bayesian_prior"] = bayesian_prior_meta
+    arbiter_data["pillar_survival_pct"] = survival["weighted_survival_pct"]
+    arbiter_data["citation_audit"] = audit_stage_citations(
+        [pt.get("evidence_refs") or [] for pt in (arbiter_data.get("verdict_points") or []) if isinstance(pt, dict)],
         packet,
-        fact_sheet,
-        judge_r1,
-        followup_web_items=followup_web,
-        time_ctx=time_ctx,
-        shared_prefix=shared_prefix,
-        citation_audit=r1_citation_audit,
-        prompt_overrides=prompt_overrides,
+        r1_web_items=all_r1_web,
+        v_web_items=v_web_items,
     )
-    dispute_fact_check, _ = await _call_json_gemini(
-        gemini_client, "dispute_fact_check", fc_sys, fc_usr, tracker, use_google_search=False, temperature=0.15
-    )
-    judge_r1["dispute_fact_check"] = dispute_fact_check
 
-    # Step 5: Mandatory Round-2 Adversarial Cross-Rebuttal (Bull & Bear confront each other's R1 thesis for the first time!)
-    debate_rounds = 2
-    fc_count = len(dispute_fact_check.get("dispute_verifications") or [])
     await emit(
-        "judge_r1_done",
-        f"裁判一审质证清单已下发（补充 {len(followup_web)} 篇追证资料，完成 {fc_count} 项中立争议审计），进入第 2 轮正面交锋...",
-        {"judge_r1": judge_r1},
+        "arbiter_done",
+        f"终裁落槌：{arbiter_data['lights_rating']}（期望收益 E[R] {payoff_ledger['expected_return_pct']:+.2f}% · 赔率比 {payoff_ledger['payoff_asymmetry_ratio']:.2f}x），进入持仓预案映射...",
+        {"arbiter": arbiter_data},
     )
-    await emit("round2_debate", "第 2 轮：多方 & 空方首次交叉审视对方论点，围绕裁判质证与中立审计展开正面反击...", None)
-    b2_sys, b2_usr = build_round2_rebuttal_prompts(
-        "bull", packet, fact_sheet, bull_r1, bear_r1, judge_r1, target_week, followup_web, dispute_fact_check,
-        time_ctx=time_ctx, shared_prefix=shared_prefix, citation_audit=r1_citation_audit,
-        prompt_overrides=prompt_overrides,
-    )
-    r2_sys, r2_usr = build_round2_rebuttal_prompts(
-        "bear", packet, fact_sheet, bear_r1, bull_r1, judge_r1, target_week, followup_web, dispute_fact_check,
-        time_ctx=time_ctx, shared_prefix=shared_prefix, citation_audit=r1_citation_audit,
-        prompt_overrides=prompt_overrides,
-    )
-    (bull_r2, _), (bear_r2, _) = await asyncio.gather(
-        _call_json_gemini(gemini_client, "bull_r2", b2_sys, b2_usr, tracker, use_google_search=False, temperature=0.3),
-        _call_json_gemini(gemini_client, "bear_r2", r2_sys, r2_usr, tracker, use_google_search=False, temperature=0.3),
-    )
-    r2_citation_audit = verify_claims_against_dossier(
-        packet, all_r1_web, bull_r2, bear_r2, followup_web_items=followup_web
-    )
-    judge_r1["env_citation_audit_r2"] = r2_citation_audit
-    await emit("round2_done", "第 2 轮交锋结束，裁判正在撰写最终盲测裁决书...", {"bull_r2": bull_r2, "bear_r2": bear_r2})
 
-    # Step 6: Judge R2 Final Blind Verdict
-    await emit("judge_r2", "裁判终审落槌：计算关灯评级、预期区间、支撑/压力位与证伪线...", None)
-    j2_sys, j2_usr = build_judge_r2_verdict_prompts(
-        packet, fact_sheet, bull_r1, bear_r1, judge_r1, bull_r2, bear_r2, target_week, followup_web, dispute_fact_check,
-        time_ctx=time_ctx, shared_prefix=shared_prefix, has_prior_version=prior_week_context is not None,
-        citation_audit=r2_citation_audit, prompt_overrides=prompt_overrides,
-    )
-    judge_r2, _ = await _call_json_gemini(gemini_client, "judge_r2", j2_sys, j2_usr, tracker, use_google_search=False, temperature=0.2)
-
-    # Post-verdict deterministic price/range/enum hard guardrails
-    judge_r2 = enforce_verdict_guardrails(judge_r2, packet, time_ctx=time_ctx)
-
-    # Step 7: Stage B Decoupled Position Strategy Mapper (capped thinking budget for snappy completion)
-    await emit("position_advice", "客观裁决已锁定！正在结合您的实际持仓与成本生成个性化应对预案...", None)
-    last_price = (packet.get("quote") or {}).get("price") or (packet.get("technicals") or {}).get("last_close")
+    # -------------------------------------------------------------------------
+    # STEP 4: 隔离仓位与 T+1 行动预案 (position_advice, thinking_budget=1024)
+    # -------------------------------------------------------------------------
+    await emit("position_advice", "客观裁决已锁定！正在结合您的实际持仓与成本生成个性化 T+1 应对预案...", None)
     pos_snapshot = compute_position(code, [dict(r) for r in trade_rows]).with_market_price(last_price)
     pos_snapshot["market_price"] = last_price
     pa_sys, pa_usr = build_position_advice_prompts(
-        packet, judge_r2, pos_snapshot, time_ctx=time_ctx, prompt_overrides=prompt_overrides
+        packet, arbiter_data, pos_snapshot, time_ctx=time_ctx, prompt_overrides=prompt_overrides
     )
     position_advice, _ = await _call_json_gemini(
-        gemini_client, "position_advice", pa_sys, pa_usr, tracker, use_google_search=False, temperature=0.2, thinking_budget=1024
+        gemini_client,
+        "position_advice",
+        pa_sys,
+        pa_usr,
+        tracker,
+        use_google_search=False,
+        temperature=0.2,
+        thinking_budget=1024,
     )
     position_advice["position_snapshot"] = pos_snapshot
 
-    # Persist complete prediction record to SQLite
+    # Dual-track compatibility mirrors for legacy consumers & PICO XR bridge
+    compat_bull_r1 = {
+        "architecture_ver": "stresstest_v3",
+        "stance_strength": max(1, min(10, int(round(float(thesis_data.get("prior_confidence") or 60) / 10.0)))),
+        "core_thesis": str(thesis_data.get("core_hypothesis") or ""),
+        "thesis_narrative": str(thesis_data.get("thesis_narrative") or ""),
+        "primary_direction": str(thesis_data.get("primary_direction") or "SIDEWAYS"),
+        "points": [
+            {
+                "id": str(p.get("id") or f"P{idx}"),
+                "title": str(p.get("title") or ""),
+                "weight": p.get("weight", 25),
+                "reasoning": str(p.get("causal_chain") or ""),
+                "falsifiable_premise": str(p.get("falsifiable_premise") or ""),
+                "evidence_refs": list(p.get("evidence_refs") or []),
+                "confidence": _safe_int(thesis_data.get("prior_confidence")) or 65,
+            }
+            for idx, p in enumerate(thesis_data.get("pillars") or [], start=1)
+            if isinstance(p, dict)
+        ],
+        "weak_link": "；".join(
+            str(p.get("falsifiable_premise") or "")
+            for p in (thesis_data.get("pillars") or [])[:2]
+            if isinstance(p, dict) and p.get("falsifiable_premise")
+        )[:180],
+        "web_sources": shared_r1_provenance,
+    }
+    compat_bear_r1 = {
+        "architecture_ver": "stresstest_v3",
+        "stance_strength": max(1, min(10, int(round((100.0 - float(survival.get("weighted_survival_pct") or 50.0)) / 10.0)))),
+        "core_thesis": str(stress_data.get("stress_headline") or ""),
+        "stress_narrative": str(stress_data.get("stress_narrative") or ""),
+        "points": [
+            {
+                "pillar_id": str(a.get("pillar_id") or ""),
+                "title": f"[{a.get('verdict', 'WEAKENED')}] {a.get('target_claim') or a.get('pillar_id') or ''}".strip(),
+                "verdict": str(a.get("verdict") or "WEAKENED"),
+                "audit_dimension": str(a.get("audit_dimension") or ""),
+                "reasoning": str(a.get("stress_finding") or ""),
+                "evidence_refs": list(a.get("counter_evidence_refs") or []),
+            }
+            for a in (stress_data.get("pillar_audits") or [])
+            if isinstance(a, dict)
+        ],
+        "unpriced_tail_risks": list(stress_data.get("unpriced_tail_risks") or []),
+        "weak_link": str(survival.get("human_interpretation") or ""),
+        "web_sources": list(stress_data.get("web_sources") or []),
+    }
+    compat_judge_r1 = {
+        "architecture_ver": "stresstest_v3",
+        "preliminary_observation": str(survival.get("human_interpretation") or ""),
+        "pillar_survival": survival,
+        "bayesian_prior": bayesian_prior_meta,
+        "env_citation_audit": s1_cit,
+        "env_citation_audit_stress": s2_cit,
+        "followup_web_sources": list(stress_data.get("web_sources") or []),
+    }
+
     ts = now_iso()
     token_usage = tracker.summary()
     model_cfg = {
-        "reasoning_provider": getattr(gemini_client, "provider_id", settings.get("reasoning_provider", "gemini")),
+        "reasoning_provider": primary_pid,
         "gemini_model": gemini_client.model,
+        "stress_tester_provider": active_stress_pid,
+        "stress_tester_model": getattr(active_stress_cli, "model", gemini_client.model),
+        "is_heterogeneous_stress": is_heterogeneous,
         "deepseek_model": deepseek_client.model,
         "cleaning_provider": getattr(deepseek_client, "provider_id", settings.get("cleaning_provider", "gemini")),
         "cleaning_model": deepseek_client.model,
@@ -1380,8 +1721,9 @@ async def run_weekly_debate(
         "google_search": bool(getattr(gemini_client, "enable_search", False)),
         "bocha_enabled": bocha_client.enabled,
         "custom_focus": custom_focus,
-        "debate_rounds": debate_rounds,
-        "architecture": "two_round_env_harness_v2",
+        "debate_rounds": 1,
+        "architecture": "stresstest_bayesian_v3",
+        "architecture_ver": "stresstest_v3",
     }
 
     stored_packet = {
@@ -1397,7 +1739,9 @@ async def run_weekly_debate(
         "total_source_count": packet.get("total_source_count"),
         "evidence_items": packet.get("evidence_items"),
         "r1_web_items": all_r1_web,
+        "v_web_items": v_web_items,
         "fact_sheet": fact_sheet,
+        "bayesian_prior": bayesian_prior_meta,
     }
 
     with db.connect() as conn:
@@ -1405,6 +1749,7 @@ async def run_weekly_debate(
             """
             INSERT INTO predictions (
                 symbol, week_label, version, parent_id, status,
+                architecture_ver, thesis_json, stress_test_json, arbiter_json,
                 model_config_json, data_packet_json,
                 bull_r1_json, bear_r1_json, judge_r1_json,
                 bull_r2_json, bear_r2_json, judge_r2_json,
@@ -1412,30 +1757,31 @@ async def run_weekly_debate(
                 lights_rating, expected_direction, expected_low_pct, expected_high_pct,
                 confidence, support_price, resistance_price,
                 invalidation_triggers_json, token_usage_json, created_at
-            ) VALUES (?, ?, ?, ?, 'COMPLETED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, 'COMPLETED', 'stresstest_v3', ?, ?, ?, ?, ?, ?, ?, ?, '{}', '{}', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 code,
                 target_week,
                 next_version,
                 root_id,
+                json.dumps(thesis_data, ensure_ascii=False),
+                json.dumps(stress_data, ensure_ascii=False),
+                json.dumps(arbiter_data, ensure_ascii=False),
                 json.dumps(model_cfg, ensure_ascii=False),
                 json.dumps(stored_packet, ensure_ascii=False),
-                json.dumps(bull_r1, ensure_ascii=False),
-                json.dumps(bear_r1, ensure_ascii=False),
-                json.dumps(judge_r1, ensure_ascii=False),
-                json.dumps(bull_r2, ensure_ascii=False),
-                json.dumps(bear_r2, ensure_ascii=False),
-                json.dumps(judge_r2, ensure_ascii=False),
+                json.dumps(compat_bull_r1, ensure_ascii=False),
+                json.dumps(compat_bear_r1, ensure_ascii=False),
+                json.dumps(compat_judge_r1, ensure_ascii=False),
+                json.dumps(arbiter_data, ensure_ascii=False),
                 json.dumps(position_advice, ensure_ascii=False),
-                str(judge_r2.get("lights_rating") or "震荡磨人"),
-                str(judge_r2.get("expected_direction") or "SIDEWAYS"),
-                _safe_float(judge_r2.get("expected_low_pct")),
-                _safe_float(judge_r2.get("expected_high_pct")),
-                _safe_int(judge_r2.get("confidence")),
-                _safe_float(judge_r2.get("support_price")),
-                _safe_float(judge_r2.get("resistance_price")),
-                json.dumps(judge_r2.get("invalidation_triggers") or [], ensure_ascii=False),
+                str(arbiter_data.get("lights_rating") or "震荡磨人"),
+                str(arbiter_data.get("expected_direction") or "SIDEWAYS"),
+                _safe_float(arbiter_data.get("expected_low_pct")),
+                _safe_float(arbiter_data.get("expected_high_pct")),
+                _safe_int(arbiter_data.get("confidence")),
+                _safe_float(arbiter_data.get("support_price")),
+                _safe_float(arbiter_data.get("resistance_price")),
+                json.dumps(arbiter_data.get("invalidation_triggers") or [], ensure_ascii=False),
                 json.dumps(token_usage, ensure_ascii=False),
                 ts,
             ),
@@ -1476,6 +1822,9 @@ def _deserialize_prediction_row(row: Any) -> dict[str, Any]:
     json_fields = [
         ("model_config_json", "model_config"),
         ("data_packet_json", "data_packet"),
+        ("thesis_json", "thesis"),
+        ("stress_test_json", "stress_test"),
+        ("arbiter_json", "arbiter"),
         ("bull_r1_json", "bull_r1"),
         ("bear_r1_json", "bear_r1"),
         ("judge_r1_json", "judge_r1"),
@@ -1493,6 +1842,7 @@ def _deserialize_prediction_row(row: Any) -> dict[str, Any]:
         "version": d["version"],
         "parent_id": d["parent_id"],
         "status": d["status"],
+        "architecture_ver": str(d.get("architecture_ver") or "mad_v2"),
         "lights_rating": d["lights_rating"],
         "expected_direction": d["expected_direction"],
         "expected_low_pct": d["expected_low_pct"],
@@ -1528,7 +1878,7 @@ def get_prediction_detail(db: Database, prediction_id: int) -> dict[str, Any]:
         iso_wk = extract_iso_week_key(row["week_label"])
         sibling_rows = conn.execute(
             """
-            SELECT id, version, parent_id, week_label, status, lights_rating, expected_direction,
+            SELECT id, version, parent_id, week_label, status, architecture_ver, lights_rating, expected_direction,
                    expected_low_pct, expected_high_pct, confidence, support_price, resistance_price, created_at
             FROM predictions
             WHERE symbol = ? AND (id = ? OR parent_id = ? OR week_label LIKE ?)
@@ -1564,6 +1914,16 @@ def get_prediction_detail(db: Database, prediction_id: int) -> dict[str, Any]:
             meta = json.loads(cd.get("raw_news_json") or "{}")
         except Exception:
             meta = {}
+        try:
+            ph_list = json.loads(cd.get("pillar_health_json") or "[]")
+            if not isinstance(ph_list, list):
+                ph_list = []
+        except Exception:
+            ph_list = []
+        if not ph_list and isinstance(meta.get("pillar_health"), list):
+            ph_list = meta["pillar_health"]
+        cd["active_regime"] = str(cd.get("active_regime") or meta.get("active_regime") or "").strip()
+        cd["pillar_health"] = ph_list
         cd["recommend_revision"] = bool(meta.get("recommend_revision"))
         cd["matched_events"] = meta.get("matched_events") or []
         cd["price_alerts"] = meta.get("price_alerts") or []
@@ -1596,9 +1956,9 @@ def list_predictions(db: Database, symbol: str | None = None, limit: int = 30) -
             rows = conn.execute(
                 """
                 SELECT p.id, p.symbol, w.name AS stock_name, p.week_label, p.version, p.parent_id,
-                       p.status, p.lights_rating, p.expected_direction, p.expected_low_pct,
+                       p.status, p.architecture_ver, p.lights_rating, p.expected_direction, p.expected_low_pct,
                        p.expected_high_pct, p.confidence, p.support_price, p.resistance_price,
-                       p.judge_r2_json, p.invalidation_triggers_json, p.created_at,
+                       p.arbiter_json, p.judge_r2_json, p.invalidation_triggers_json, p.created_at,
                        (SELECT COUNT(*) FROM midweek_checks mc WHERE mc.prediction_id = p.id) AS check_count,
                        (
                          SELECT COUNT(*)
@@ -1622,9 +1982,9 @@ def list_predictions(db: Database, symbol: str | None = None, limit: int = 30) -
             rows = conn.execute(
                 """
                 SELECT p.id, p.symbol, w.name AS stock_name, p.week_label, p.version, p.parent_id,
-                       p.status, p.lights_rating, p.expected_direction, p.expected_low_pct,
+                       p.status, p.architecture_ver, p.lights_rating, p.expected_direction, p.expected_low_pct,
                        p.expected_high_pct, p.confidence, p.support_price, p.resistance_price,
-                       p.judge_r2_json, p.invalidation_triggers_json, p.created_at,
+                       p.arbiter_json, p.judge_r2_json, p.invalidation_triggers_json, p.created_at,
                        (SELECT COUNT(*) FROM midweek_checks mc WHERE mc.prediction_id = p.id) AS check_count,
                        (
                          SELECT COUNT(*)
@@ -1647,10 +2007,11 @@ def list_predictions(db: Database, symbol: str | None = None, limit: int = 30) -
     items: list[dict[str, Any]] = []
     for r in rows:
         d = dict(r)
+        raw_arb = d.pop("arbiter_json", "") or ""
         raw_j2 = d.pop("judge_r2_json", "") or "{}"
         raw_trig = d.pop("invalidation_triggers_json", "") or "[]"
         try:
-            j2 = json.loads(raw_j2)
+            j2 = json.loads(raw_arb) if (raw_arb and raw_arb != "{}") else json.loads(raw_j2)
         except Exception:
             j2 = {}
         try:
@@ -1662,10 +2023,14 @@ def list_predictions(db: Database, symbol: str | None = None, limit: int = 30) -
         if not triggers and isinstance(j2.get("invalidation_triggers"), list):
             triggers = j2.get("invalidation_triggers") or []
         watch_dates = j2.get("key_watch_dates") if isinstance(j2.get("key_watch_dates"), list) else []
+        payoff = j2.get("payoff_ledger") if isinstance(j2.get("payoff_ledger"), dict) else {}
 
+        d["architecture_ver"] = str(d.get("architecture_ver") or "mad_v2")
         d["iso_week"] = extract_iso_week_key(d.get("week_label") or "")
         d["root_id"] = int(d.get("parent_id") or d["id"])
         d["verdict_summary"] = str(j2.get("verdict_summary") or j2.get("revision_reason") or "").strip()
+        d["expected_return_pct"] = _safe_float(payoff.get("expected_return_pct"))
+        d["payoff_asymmetry_ratio"] = _safe_float(payoff.get("payoff_asymmetry_ratio"))
         d["invalidation_triggers"] = [str(x).strip() for x in triggers if str(x).strip()]
         d["key_watch_dates"] = [str(x).strip() for x in watch_dates if str(x).strip()]
         items.append(d)
