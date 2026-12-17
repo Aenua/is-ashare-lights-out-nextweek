@@ -29,6 +29,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -1387,6 +1388,7 @@ fun CenterMarketScreen() {
     val targetPoseMap = remember(targetLayout) { targetLayout.poseMapWithRails() }
 
     val cachedBoardSnaps = remember { HashMap<String, MarketBoardState>() }
+    val boardSessions = remember { HashMap<String, BoardVisualSession>() }
     for (b in WorkbenchStore.state.value.marketBoards) {
         cachedBoardSnaps[b.boardId] = b
     }
@@ -1412,11 +1414,20 @@ fun CenterMarketScreen() {
         boardHeightsValById = knownBoardHeightsById,
     )
 
-    if (cachedBoardSnaps.size > 8) {
-        val keepIds = HashSet<String>(activeIds.size + glideController.mountedBoardSlots.size)
+    if (cachedBoardSnaps.size > 8 || boardSessions.size > 12) {
+        val keepIds = HashSet<String>(activeIds.size + glideController.mountedBoardSlots.size + 2)
         keepIds.addAll(activeIds)
-        glideController.mountedBoardSlots.forEach { keepIds.add(it.boardId) }
-        cachedBoardSnaps.keys.retainAll(keepIds)
+        keepIds.add(PLACEHOLDER_WARM_BOARD_ID)
+        glideController.mountedBoardSlots.forEach { slot ->
+            keepIds.add(slot.boardId)
+            slot.morphWideBoardId?.let { keepIds.add(it) }
+        }
+        if (cachedBoardSnaps.size > 8) {
+            cachedBoardSnaps.keys.retainAll(keepIds)
+        }
+        if (boardSessions.size > 12) {
+            boardSessions.keys.retainAll(keepIds)
+        }
     }
 
     val latestActiveIds by rememberUpdatedState(activeIds)
@@ -1440,7 +1451,6 @@ fun CenterMarketScreen() {
     val worldCenterAnchor = remember { NormalizedPoint3D(0.5f, 0.5f, 0f) }
     val glideState: State<Float> = glideController.rawClock
     val mountedSlots = glideController.mountedBoardSlots
-    val boardSessions = remember { HashMap<String, BoardVisualSession>() }
     val firstBoardLiveHeightVal = remember { mutableFloatStateOf(shell.firstBoardTargetHeightDp.value) }
 
     Box(
@@ -1714,6 +1724,9 @@ private fun PingPongMarketBoardSlot(
     }).coerceIn(SINGLE_STOCK_SHELL_HEIGHT, MAX_BOARD_SHELL_HEIGHT)
 
     val session = boardSessions.getOrPut(slot.boardId) { BoardVisualSession() }
+    val morphWideSession = slot.morphWideBoardId?.let { wid ->
+        boardSessions.getOrPut(wid) { BoardVisualSession() }
+    }
 
     LaunchedEffect(desiredOuterHeightDp, ownTargetHeightDp, slot.isDormantHidden, slot.mode) {
         val targetOuterH = desiredOuterHeightDp.value
@@ -1909,6 +1922,7 @@ private fun PingPongMarketBoardSlot(
             val panelFromPose = if (isShellVisible) slot.fromPose else STATIC_DORMANT_PARKED_POSE
             val panelToPose = if (isShellVisible) slot.toPose else STATIC_DORMANT_PARKED_POSE
             val isHostDormant = slot.isDormantHidden || (!shellShown[shellIdx] && !shellWarming[shellIdx])
+            val isSessionDriver = isShellVisible && !slot.isOutgoing && shellIdx == activeIdx
             val outerH = shellOuterDp[shellIdx].dp.coerceIn(SINGLE_STOCK_SHELL_HEIGHT, MAX_BOARD_SHELL_HEIGHT)
             val visualH = min(visualHeightAnim.value, shellOuterDp[shellIdx]).dp
                 .coerceIn(SINGLE_STOCK_SHELL_HEIGHT, MAX_BOARD_SHELL_HEIGHT)
@@ -1933,10 +1947,12 @@ private fun PingPongMarketBoardSlot(
                         hasMultipleBoards = slot.isMultiMode,
                         isOutgoing = slot.isOutgoing,
                         isDormantHidden = isHostDormant,
+                        isSessionDriver = isSessionDriver,
                         fixedBoardWidthDp = slot.fixedWidthDp,
                         outerEnvelopeHeightDp = outerH,
                         visualCardHeightDp = visualH,
                         boardSession = session,
+                        morphWideBoardSession = morphWideSession,
                         fallbackSnap = cachedBoardSnaps[slot.boardId],
                         morphWideBoardId = slot.morphWideBoardId,
                         morphWideFallbackSnap = slot.morphWideBoardId?.let { cachedBoardSnaps[it] },
@@ -2142,10 +2158,12 @@ private fun IsolatedMarketBoardHost(
     hasMultipleBoards: Boolean,
     isOutgoing: Boolean,
     isDormantHidden: Boolean = false,
+    isSessionDriver: Boolean = true,
     fixedBoardWidthDp: Dp,
     outerEnvelopeHeightDp: Dp,
     visualCardHeightDp: Dp,
     boardSession: BoardVisualSession? = null,
+    morphWideBoardSession: BoardVisualSession? = null,
     fallbackSnap: MarketBoardState?,
     morphWideBoardId: String? = null,
     morphWideFallbackSnap: MarketBoardState? = null,
@@ -2371,6 +2389,10 @@ private fun IsolatedMarketBoardHost(
                             .size(width = SINGLE_BOARD_WIDTH, height = wideCardHeightDp),
                         contentAlignment = Alignment.Center,
                     ) {
+                        val isWideSliceDormant = isDormantHidden || (
+                            transitionMode != PanelTransitionMode.SPLIT_WING_FROM_WIDE &&
+                                transitionMode != PanelTransitionMode.MERGE_WING_TO_WIDE
+                            )
                         MarketBoardCard(
                             board = activeMorphWide.board,
                             isBoardActive = false,
@@ -2382,7 +2404,10 @@ private fun IsolatedMarketBoardHost(
                             boardHeightDp = wideCardHeightDp,
                             hasMultipleBoards = false,
                             isFirstBoard = true,
-                            boardSession = null,
+                            boardSession = morphWideBoardSession,
+                            isDormant = isWideSliceDormant,
+                            isSessionDriver = false,
+                            suppressModeOverlays = true,
                         )
                     }
                     // Passive touch shield so background taps on the 780.dp card never fall through to the 1280.dp morph backdrop
@@ -2480,6 +2505,8 @@ private fun IsolatedMarketBoardHost(
                     hasMultipleBoards = hasMultipleBoards,
                     isFirstBoard = isFirstBoard,
                     boardSession = boardSession,
+                    isDormant = isDormantHidden,
+                    isSessionDriver = isSessionDriver,
                 )
             }
         }
@@ -2586,12 +2613,20 @@ private class BoardModeChoreographer(
         private set
     var singleRevealNonce by mutableIntStateOf(0)
         private set
+    var singleRevealStartUptimeMs: Long = 0L
+        private set
     var emptyRevealNonce by mutableIntStateOf(0)
+        private set
+    var emptyRevealStartUptimeMs: Long = 0L
         private set
     var holdSeq by mutableIntStateOf(0)
         private set
+    var holdStartUptimeMs: Long = 0L
+        private set
+    var holdDurationMs: Long = 0L
+        private set
 
-    fun sync(rawMode: String, currentSinglePanel: StockMarketPanel?) {
+    fun sync(rawMode: String, currentSinglePanel: StockMarketPanel?, nowUptimeMs: Long) {
         if (rawMode == "single" && currentSinglePanel != null) {
             retainedSinglePanel = currentSinglePanel
         } else if (rawMode == "multi" && currentSinglePanel != null && retainedSinglePanel == null) {
@@ -2607,6 +2642,8 @@ private class BoardModeChoreographer(
                 holdingEmptyToSingleOverlay = false
                 holdingSingleToMultiOverlay = false
                 holdingMultiExit = true
+                holdStartUptimeMs = nowUptimeMs
+                holdDurationMs = 560L
                 holdSeq++
             }
             prev == "single" && rawMode == "empty" && retainedSinglePanel != null -> {
@@ -2614,6 +2651,8 @@ private class BoardModeChoreographer(
                 holdingEmptyToSingleOverlay = false
                 holdingSingleToMultiOverlay = false
                 holdingSingleToEmptyExit = true
+                holdStartUptimeMs = nowUptimeMs
+                holdDurationMs = 330L
                 holdSeq++
             }
             prev == "empty" && rawMode == "single" -> {
@@ -2622,7 +2661,10 @@ private class BoardModeChoreographer(
                 holdingSingleToMultiOverlay = false
                 holdingEmptyToSingleOverlay = true
                 singleRevealFromEmpty = true
+                singleRevealStartUptimeMs = nowUptimeMs
                 singleRevealNonce++
+                holdStartUptimeMs = nowUptimeMs
+                holdDurationMs = 240L
                 holdSeq++
             }
             prev == "single" && rawMode == "multi" && retainedSinglePanel != null -> {
@@ -2630,6 +2672,8 @@ private class BoardModeChoreographer(
                 holdingSingleToEmptyExit = false
                 holdingEmptyToSingleOverlay = false
                 holdingSingleToMultiOverlay = true
+                holdStartUptimeMs = nowUptimeMs
+                holdDurationMs = 240L
                 holdSeq++
             }
             else -> {
@@ -2637,16 +2681,18 @@ private class BoardModeChoreographer(
                 holdingSingleToEmptyExit = false
                 holdingEmptyToSingleOverlay = false
                 holdingSingleToMultiOverlay = false
+                holdDurationMs = 0L
             }
         }
     }
 
-    fun finishHold(expectedSeq: Int) {
+    fun finishHold(expectedSeq: Int, nowUptimeMs: Long) {
         if (holdSeq != expectedSeq) return
         if (holdingMultiExit) {
             holdingMultiExit = false
             if (settledMode == "single") {
                 singleRevealFromEmpty = false
+                singleRevealStartUptimeMs = nowUptimeMs
                 singleRevealNonce++
             }
         }
@@ -2654,6 +2700,7 @@ private class BoardModeChoreographer(
             holdingSingleToEmptyExit = false
             retainedSinglePanel = null
             if (settledMode == "empty") {
+                emptyRevealStartUptimeMs = nowUptimeMs
                 emptyRevealNonce++
             }
         }
@@ -2697,6 +2744,9 @@ private fun MarketBoardCard(
     hasMultipleBoards: Boolean,
     isFirstBoard: Boolean,
     boardSession: BoardVisualSession? = null,
+    isDormant: Boolean = false,
+    isSessionDriver: Boolean = true,
+    suppressModeOverlays: Boolean = false,
 ) {
     val accentColor = marketScreenAccentColor(board.colorSlot)
     val shellBorderColor by animateColorAsState(
@@ -2761,7 +2811,6 @@ private fun MarketBoardCard(
                 )
 
                 val panels = board.marketPanels
-                boardSession?.syncSymbols(board.selectedSymbols, android.os.SystemClock.uptimeMillis())
                 val rawModeKey = when {
                     !initialized -> "loading"
                     board.selectedSymbols.isEmpty() -> "empty"
@@ -2774,29 +2823,35 @@ private fun MarketBoardCard(
                     ?: remember(board.boardId) {
                         BoardModeChoreographer(rawModeKey, panels.firstOrNull())
                     }
-                modeChoreographer.sync(rawModeKey, panels.firstOrNull())
+                // CRITICAL: Only the single foreground active shell (`isSessionDriver && !isDormant`) mutates
+                // `BoardVisualSession` / `BoardModeChoreographer`; dormant shells read ZERO `modeChoreographer`
+                // Snapshot states (`0` background Dialog wake-ups & `0` stale `"empty"` ping-pong resets!),
+                // while warming/overlap standby shells read the shared session without mutating it (Skill 3 §2.1).
+                val observeModeTransitions = !isDormant && !suppressModeOverlays
+                if (isSessionDriver && observeModeTransitions) {
+                    val nowMs = android.os.SystemClock.uptimeMillis()
+                    boardSession?.syncSymbols(board.selectedSymbols, nowMs)
+                    modeChoreographer.sync(rawModeKey, panels.firstOrNull(), nowMs)
+                }
 
-                val currentHoldSeq = modeChoreographer.holdSeq
+                val currentHoldSeq = if (isSessionDriver && observeModeTransitions) modeChoreographer.holdSeq else 0
                 LaunchedEffect(modeChoreographer, currentHoldSeq) {
                     if (currentHoldSeq == 0) return@LaunchedEffect
-                    when {
-                        modeChoreographer.holdingMultiExit -> {
-                            delay(560L)
-                            modeChoreographer.finishHold(currentHoldSeq)
+                    val totalDurMs = modeChoreographer.holdDurationMs
+                    if (totalDurMs > 0L) {
+                        val elapsedMs = (android.os.SystemClock.uptimeMillis() - modeChoreographer.holdStartUptimeMs)
+                            .coerceAtLeast(0L)
+                        val remainingMs = (totalDurMs - elapsedMs).coerceAtLeast(0L)
+                        if (remainingMs > 0L) {
+                            delay(remainingMs)
                         }
-                        modeChoreographer.holdingSingleToEmptyExit -> {
-                            delay(330L)
-                            modeChoreographer.finishHold(currentHoldSeq)
-                        }
-                        modeChoreographer.holdingEmptyToSingleOverlay ||
-                            modeChoreographer.holdingSingleToMultiOverlay -> {
-                            delay(240L)
-                            modeChoreographer.finishHold(currentHoldSeq)
-                        }
+                        modeChoreographer.finishHold(currentHoldSeq, android.os.SystemClock.uptimeMillis())
                     }
                 }
 
-                val effectiveModeKey = when {
+                val effectiveModeKey = if (!observeModeTransitions) {
+                    rawModeKey
+                } else when {
                     modeChoreographer.holdingMultiExit -> "multi"
                     modeChoreographer.holdingSingleToEmptyExit -> "single_exiting"
                     else -> rawModeKey
@@ -2819,14 +2874,27 @@ private fun MarketBoardCard(
                             }
                         }
                         "empty" -> {
-                            val emptyRevealAnim = remember(modeChoreographer.emptyRevealNonce) {
-                                Animatable(if (modeChoreographer.emptyRevealNonce > 0) 0f else 1f)
+                            val activeEmptyNonce = if (observeModeTransitions) modeChoreographer.emptyRevealNonce else 0
+                            val emptyRevealAnim = remember(activeEmptyNonce) {
+                                val elapsed = if (activeEmptyNonce > 0) {
+                                    (android.os.SystemClock.uptimeMillis() - modeChoreographer.emptyRevealStartUptimeMs)
+                                        .coerceAtLeast(0L)
+                                } else 1_000L
+                                val initVal = when {
+                                    activeEmptyNonce == 0 || elapsed >= 240L -> 1f
+                                    elapsed <= 0L -> 0f
+                                    else -> SoftSpatialRevealEasing.transform((elapsed.toFloat() / 240f).coerceIn(0f, 1f))
+                                }
+                                Animatable(initVal)
                             }
-                            LaunchedEffect(modeChoreographer.emptyRevealNonce) {
-                                if (emptyRevealAnim.value < 0.999f) {
+                            LaunchedEffect(activeEmptyNonce) {
+                                if (activeEmptyNonce > 0 && emptyRevealAnim.value < 0.999f) {
+                                    val elapsed = (android.os.SystemClock.uptimeMillis() - modeChoreographer.emptyRevealStartUptimeMs)
+                                        .coerceAtLeast(0L)
+                                    val remDur = (240 - elapsed.toInt()).coerceIn(16, 240)
                                     emptyRevealAnim.animateTo(
                                         targetValue = 1f,
-                                        animationSpec = tween(durationMillis = 240, easing = SoftSpatialRevealEasing),
+                                        animationSpec = tween(durationMillis = remDur, easing = SoftSpatialRevealEasing),
                                     )
                                 }
                             }
@@ -2847,14 +2915,29 @@ private fun MarketBoardCard(
                             }
                         }
                         "single_exiting" -> {
-                            val exitingPanel = modeChoreographer.retainedSinglePanel
+                            val exitingPanel = if (observeModeTransitions) modeChoreographer.retainedSinglePanel else null
                             if (exitingPanel != null) {
-                                val exitAnim = remember(modeChoreographer.holdSeq) { Animatable(1f) }
-                                LaunchedEffect(modeChoreographer.holdSeq) {
-                                    exitAnim.animateTo(
-                                        targetValue = 0f,
-                                        animationSpec = tween(durationMillis = 320, easing = SoftSpatialGlideEasing),
-                                    )
+                                val activeExitSeq = modeChoreographer.holdSeq
+                                val exitAnim = remember(activeExitSeq) {
+                                    val elapsed = (android.os.SystemClock.uptimeMillis() - modeChoreographer.holdStartUptimeMs)
+                                        .coerceAtLeast(0L)
+                                    val initVal = when {
+                                        elapsed <= 0L -> 1f
+                                        elapsed >= 320L -> 0f
+                                        else -> 1f - SoftSpatialGlideEasing.transform((elapsed.toFloat() / 320f).coerceIn(0f, 1f))
+                                    }
+                                    Animatable(initVal)
+                                }
+                                LaunchedEffect(activeExitSeq) {
+                                    if (exitAnim.value > 0.001f) {
+                                        val elapsed = (android.os.SystemClock.uptimeMillis() - modeChoreographer.holdStartUptimeMs)
+                                            .coerceAtLeast(0L)
+                                        val remDur = (320 - elapsed.toInt()).coerceIn(16, 320)
+                                        exitAnim.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = tween(durationMillis = remDur, easing = SoftSpatialGlideEasing),
+                                        )
+                                    }
                                 }
                                 Box(
                                     modifier = Modifier
@@ -2884,13 +2967,29 @@ private fun MarketBoardCard(
                             }
                         }
                         "single" -> {
-                            if (modeChoreographer.holdingEmptyToSingleOverlay) {
-                                val emptyFadeOut = remember(modeChoreographer.holdSeq) { Animatable(1f) }
-                                LaunchedEffect(modeChoreographer.holdSeq) {
-                                    emptyFadeOut.animateTo(
-                                        targetValue = 0f,
-                                        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
-                                    )
+                            val showEmptyOverlay = observeModeTransitions && modeChoreographer.holdingEmptyToSingleOverlay
+                            if (showEmptyOverlay) {
+                                val overlaySeq = modeChoreographer.holdSeq
+                                val emptyFadeOut = remember(overlaySeq) {
+                                    val elapsed = (android.os.SystemClock.uptimeMillis() - modeChoreographer.holdStartUptimeMs)
+                                        .coerceAtLeast(0L)
+                                    val initVal = when {
+                                        elapsed <= 0L -> 1f
+                                        elapsed >= 190L -> 0f
+                                        else -> 1f - FastOutSlowInEasing.transform((elapsed.toFloat() / 190f).coerceIn(0f, 1f))
+                                    }
+                                    Animatable(initVal)
+                                }
+                                LaunchedEffect(overlaySeq) {
+                                    if (emptyFadeOut.value > 0.001f) {
+                                        val elapsed = (android.os.SystemClock.uptimeMillis() - modeChoreographer.holdStartUptimeMs)
+                                            .coerceAtLeast(0L)
+                                        val remDur = (190 - elapsed.toInt()).coerceIn(16, 190)
+                                        emptyFadeOut.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = tween(durationMillis = remDur, easing = FastOutSlowInEasing),
+                                        )
+                                    }
                                 }
                                 Box(
                                     modifier = Modifier
@@ -2907,19 +3006,33 @@ private fun MarketBoardCard(
                             }
                             val singlePanel = panels.firstOrNull()
                             if (singlePanel != null) {
-                                val initialSingleAlpha = when {
-                                    modeChoreographer.singleRevealNonce == 0 -> 1f
-                                    modeChoreographer.singleRevealFromEmpty -> 0f
-                                    else -> 0.85f
+                                val activeSingleNonce = if (observeModeTransitions) modeChoreographer.singleRevealNonce else 0
+                                val fromEmpty = observeModeTransitions && modeChoreographer.singleRevealFromEmpty
+                                val singleSettleAnim = remember(activeSingleNonce) {
+                                    val baseStart = if (fromEmpty) 0f else 0.85f
+                                    val elapsed = if (activeSingleNonce > 0) {
+                                        (android.os.SystemClock.uptimeMillis() - modeChoreographer.singleRevealStartUptimeMs)
+                                            .coerceAtLeast(0L)
+                                    } else 1_000L
+                                    val initVal = when {
+                                        activeSingleNonce == 0 || elapsed >= 230L -> 1f
+                                        elapsed <= 0L -> baseStart
+                                        else -> lerpFloat(
+                                            baseStart,
+                                            1f,
+                                            SoftSpatialRevealEasing.transform((elapsed.toFloat() / 230f).coerceIn(0f, 1f)),
+                                        )
+                                    }
+                                    Animatable(initVal)
                                 }
-                                val singleSettleAnim = remember(modeChoreographer.singleRevealNonce) {
-                                    Animatable(initialSingleAlpha)
-                                }
-                                LaunchedEffect(modeChoreographer.singleRevealNonce) {
-                                    if (singleSettleAnim.value < 0.999f) {
+                                LaunchedEffect(activeSingleNonce) {
+                                    if (activeSingleNonce > 0 && singleSettleAnim.value < 0.999f) {
+                                        val elapsed = (android.os.SystemClock.uptimeMillis() - modeChoreographer.singleRevealStartUptimeMs)
+                                            .coerceAtLeast(0L)
+                                        val remDur = (230 - elapsed.toInt()).coerceIn(16, 230)
                                         singleSettleAnim.animateTo(
                                             targetValue = 1f,
-                                            animationSpec = tween(durationMillis = 230, easing = SoftSpatialRevealEasing),
+                                            animationSpec = tween(durationMillis = remDur, easing = SoftSpatialRevealEasing),
                                         )
                                     }
                                 }
@@ -2929,7 +3042,7 @@ private fun MarketBoardCard(
                                         .graphicsLayer {
                                             val v = singleSettleAnim.value
                                             alpha = v
-                                            if (modeChoreographer.singleRevealFromEmpty) {
+                                            if (fromEmpty && v < 0.999f) {
                                                 val sc = 0.988f + 0.012f * v
                                                 scaleX = sc
                                                 scaleY = sc
@@ -2952,14 +3065,30 @@ private fun MarketBoardCard(
                             }
                         }
                         else -> {
-                            val multiRevealAnim = remember(modeChoreographer.holdingSingleToMultiOverlay, modeChoreographer.holdSeq) {
-                                Animatable(if (modeChoreographer.holdingSingleToMultiOverlay) 0f else 1f)
+                            val showSingleOverlay = observeModeTransitions && modeChoreographer.holdingSingleToMultiOverlay
+                            val activeMultiHoldSeq = if (showSingleOverlay) modeChoreographer.holdSeq else 0
+                            val multiRevealAnim = remember(showSingleOverlay, activeMultiHoldSeq) {
+                                if (!showSingleOverlay) {
+                                    Animatable(1f)
+                                } else {
+                                    val elapsed = (android.os.SystemClock.uptimeMillis() - modeChoreographer.holdStartUptimeMs)
+                                        .coerceAtLeast(0L)
+                                    val initVal = when {
+                                        elapsed <= 0L -> 0f
+                                        elapsed >= 230L -> 1f
+                                        else -> SoftSpatialRevealEasing.transform((elapsed.toFloat() / 230f).coerceIn(0f, 1f))
+                                    }
+                                    Animatable(initVal)
+                                }
                             }
-                            LaunchedEffect(modeChoreographer.holdingSingleToMultiOverlay, modeChoreographer.holdSeq) {
-                                if (multiRevealAnim.value < 0.999f) {
+                            LaunchedEffect(showSingleOverlay, activeMultiHoldSeq) {
+                                if (showSingleOverlay && multiRevealAnim.value < 0.999f) {
+                                    val elapsed = (android.os.SystemClock.uptimeMillis() - modeChoreographer.holdStartUptimeMs)
+                                        .coerceAtLeast(0L)
+                                    val remDur = (230 - elapsed.toInt()).coerceIn(16, 230)
                                     multiRevealAnim.animateTo(
                                         targetValue = 1f,
-                                        animationSpec = tween(durationMillis = 230, easing = SoftSpatialRevealEasing),
+                                        animationSpec = tween(durationMillis = remDur, easing = SoftSpatialRevealEasing),
                                     )
                                 }
                             }
@@ -2977,21 +3106,37 @@ private fun MarketBoardCard(
                                     compactLayout = isCompactBoard,
                                     maxShellHeightDp = MAX_BOARD_SHELL_HEIGHT,
                                     boardSession = boardSession,
+                                    isDormant = isDormant,
+                                    isSessionDriver = isSessionDriver,
                                     onSelectPeriod = { WorkbenchStore.setChartPeriod(it, board.boardId) },
                                     onSelectAdjust = { WorkbenchStore.setChartAdjust(it, board.boardId) },
                                     onToggleMa = { WorkbenchStore.toggleMaVisible(it) },
                                     onRemoveSymbol = { WorkbenchStore.toggleMultiSelectStock(it) },
                                 )
                             }
-                            if (modeChoreographer.holdingSingleToMultiOverlay) {
+                            if (showSingleOverlay) {
                                 val outgoingSingle = modeChoreographer.retainedSinglePanel
                                 if (outgoingSingle != null) {
-                                    val singleFadeOut = remember(modeChoreographer.holdSeq) { Animatable(1f) }
-                                    LaunchedEffect(modeChoreographer.holdSeq) {
-                                        singleFadeOut.animateTo(
-                                            targetValue = 0f,
-                                            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
-                                        )
+                                    val singleFadeOut = remember(activeMultiHoldSeq) {
+                                        val elapsed = (android.os.SystemClock.uptimeMillis() - modeChoreographer.holdStartUptimeMs)
+                                            .coerceAtLeast(0L)
+                                        val initVal = when {
+                                            elapsed <= 0L -> 1f
+                                            elapsed >= 200L -> 0f
+                                            else -> 1f - FastOutSlowInEasing.transform((elapsed.toFloat() / 200f).coerceIn(0f, 1f))
+                                        }
+                                        Animatable(initVal)
+                                    }
+                                    LaunchedEffect(activeMultiHoldSeq) {
+                                        if (singleFadeOut.value > 0.001f) {
+                                            val elapsed = (android.os.SystemClock.uptimeMillis() - modeChoreographer.holdStartUptimeMs)
+                                                .coerceAtLeast(0L)
+                                            val remDur = (200 - elapsed.toInt()).coerceIn(16, 200)
+                                            singleFadeOut.animateTo(
+                                                targetValue = 0f,
+                                                animationSpec = tween(durationMillis = remDur, easing = FastOutSlowInEasing),
+                                            )
+                                        }
                                     }
                                     Box(
                                         modifier = Modifier
@@ -3752,11 +3897,20 @@ private fun MultiStockWorkspaceView(
     compactLayout: Boolean = false,
     maxShellHeightDp: androidx.compose.ui.unit.Dp,
     boardSession: BoardVisualSession? = null,
+    isDormant: Boolean = false,
+    isSessionDriver: Boolean = true,
     onSelectPeriod: (String) -> Unit,
     onSelectAdjust: (String) -> Unit,
     onToggleMa: (String) -> Unit,
     onRemoveSymbol: (String) -> Unit,
 ) {
+    val wasDormantRef = remember { booleanArrayOf(isDormant) }
+    val justWokeFromDormant = wasDormantRef[0] && !isDormant
+    wasDormantRef[0] = isDormant
+    var wakeGeneration by remember { mutableIntStateOf(0) }
+    if (justWokeFromDormant) {
+        wakeGeneration++
+    }
     val periodOptions = listOf("intraday" to "分时", "day" to "日线", "week" to "周线", "month" to "月线")
     val selectedPeriodIdx = periodOptions.indexOfFirst { it.first == chartPeriod }.coerceAtLeast(0)
     val bySymbol = remember(panels) { panels.associateBy { it.symbol } }
@@ -3863,11 +4017,15 @@ private fun MultiStockWorkspaceView(
     var sharedStartIdx by remember(periodIdentity) { mutableIntStateOf(resolvedDefaultRange.first) }
     var sharedEndIdx by remember(periodIdentity) { mutableIntStateOf(resolvedDefaultRange.second) }
 
-    // Synchronously align visible date/time range IN COMPOSITION whenever `masterKeys` changes so adding/removing
-    // cross-market stocks (e.g. HKEX 00752) NEVER causes a 1-frame K-line horizontal jump before LaunchedEffect!
+    // Synchronously align visible date/time range IN COMPOSITION whenever `masterKeys` changes OR a standby shell
+    // wakes from dormancy (`justWokeFromDormant`) so cross-market additions or stunt-double / 1<->2 swaps NEVER
+    // cause a 1-frame K-line horizontal jump before LaunchedEffect!
     val lastSyncedMasterKeysRef = remember(periodIdentity) { arrayOf<List<String>?>(masterKeys) }
-    if (lastSyncedMasterKeysRef[0] != masterKeys) {
+    if (lastSyncedMasterKeysRef[0] != masterKeys || justWokeFromDormant) {
         lastSyncedMasterKeysRef[0] = masterKeys
+        if (justWokeFromDormant) {
+            userCustomRangeKeys = boardSession?.customRangeByPeriod?.get(periodIdentity)
+        }
         if (masterKeys.size < 2) {
             sharedStartIdx = 0
             sharedEndIdx = max(0, masterKeys.size - 1)
@@ -3985,42 +4143,68 @@ private fun MultiStockWorkspaceView(
             }
         }
     }
-    val activeBySym = remember(orderedPanels) { orderedPanels.associateBy { it.symbol } }
-    val activeRankBySym = remember(orderedPanels) {
-        HashMap<String, Int>(orderedPanels.size * 2).apply {
-            orderedPanels.forEachIndexed { idx, p -> put(p.symbol, idx + 1) }
-        }
-    }
-    for (slot in renderedSlots) {
-        val livePanel = activeBySym[slot.symbol]
-        if (livePanel != null) {
-            if (slot.panel !== livePanel) slot.panel = livePanel
-            val nextRank = activeRankBySym[slot.symbol]
-            if (nextRank != null && slot.displayRank != nextRank) slot.displayRank = nextRank
-            if (slot.isExiting) slot.isExiting = false
-        } else if (!slot.isExiting) {
-            slot.isExiting = true
-        }
-    }
-    val existingSlotSyms = HashSet<String>(renderedSlots.size + 4).apply {
-        renderedSlots.forEach { add(it.symbol) }
-    }
-    orderedPanels.forEachIndexed { activeIdx, p ->
-        if (p.symbol !in existingSlotSyms) {
-            val prevSym = if (activeIdx > 0) orderedPanels[activeIdx - 1].symbol else null
-            val insertAfterIdx = if (prevSym != null) renderedSlots.indexOfFirst { it.symbol == prevSym } else -1
-            val entry = MultiStockSlotEntry(
-                symbol = p.symbol,
-                initialPanel = p,
-                initialRank = activeIdx + 1,
-                initiallyEntered = false,
-            )
-            if (insertAfterIdx >= 0 && insertAfterIdx + 1 <= renderedSlots.size) {
-                renderedSlots.add(insertAfterIdx + 1, entry)
-            } else {
-                renderedSlots.add(entry)
+    if (justWokeFromDormant || isDormant) {
+        val matchesExact = renderedSlots.size == orderedPanels.size &&
+            renderedSlots.indices.all { i ->
+                !renderedSlots[i].isExiting && renderedSlots[i].symbol == orderedPanels[i].symbol
             }
-            existingSlotSyms.add(p.symbol)
+        if (!matchesExact) {
+            renderedSlots.clear()
+            orderedPanels.forEachIndexed { idx, p ->
+                renderedSlots.add(
+                    MultiStockSlotEntry(
+                        symbol = p.symbol,
+                        initialPanel = p,
+                        initialRank = idx + 1,
+                        initiallyEntered = hasSymbolAlreadySettled(p.symbol, idx),
+                    )
+                )
+            }
+        } else {
+            orderedPanels.forEachIndexed { idx, p ->
+                val entry = renderedSlots[idx]
+                if (entry.panel !== p) entry.panel = p
+                if (entry.displayRank != idx + 1) entry.displayRank = idx + 1
+            }
+        }
+    } else {
+        val activeBySym = remember(orderedPanels) { orderedPanels.associateBy { it.symbol } }
+        val activeRankBySym = remember(orderedPanels) {
+            HashMap<String, Int>(orderedPanels.size * 2).apply {
+                orderedPanels.forEachIndexed { idx, p -> put(p.symbol, idx + 1) }
+            }
+        }
+        for (slot in renderedSlots) {
+            val livePanel = activeBySym[slot.symbol]
+            if (livePanel != null) {
+                if (slot.panel !== livePanel) slot.panel = livePanel
+                val nextRank = activeRankBySym[slot.symbol]
+                if (nextRank != null && slot.displayRank != nextRank) slot.displayRank = nextRank
+                if (slot.isExiting) slot.isExiting = false
+            } else if (!slot.isExiting) {
+                slot.isExiting = true
+            }
+        }
+        val existingSlotSyms = HashSet<String>(renderedSlots.size + 4).apply {
+            renderedSlots.forEach { add(it.symbol) }
+        }
+        orderedPanels.forEachIndexed { activeIdx, p ->
+            if (p.symbol !in existingSlotSyms) {
+                val prevSym = if (activeIdx > 0) orderedPanels[activeIdx - 1].symbol else null
+                val insertAfterIdx = if (prevSym != null) renderedSlots.indexOfFirst { it.symbol == prevSym } else -1
+                val entry = MultiStockSlotEntry(
+                    symbol = p.symbol,
+                    initialPanel = p,
+                    initialRank = activeIdx + 1,
+                    initiallyEntered = false,
+                )
+                if (insertAfterIdx >= 0 && insertAfterIdx + 1 <= renderedSlots.size) {
+                    renderedSlots.add(insertAfterIdx + 1, entry)
+                } else {
+                    renderedSlots.add(entry)
+                }
+                existingSlotSyms.add(p.symbol)
+            }
         }
     }
 
@@ -4074,21 +4258,27 @@ private fun MultiStockWorkspaceView(
         val totalRequiredHeightDp = MULTI_STOCK_CHROME_NO_BANNER +
             MULTI_STOCK_FIXED_CARD_HEIGHT * renderedSlotCount +
             MULTI_STOCK_CARD_GAP * (renderedSlotCount - 1).coerceAtLeast(0)
-        val multiScrollState = rememberScrollState(initial = boardSession?.lastScrollPx ?: 0)
         val allowVerticalScroll = totalRequiredHeightDp > maxShellHeightDp
+        val initialScrollPx = if (allowVerticalScroll) (boardSession?.lastScrollPx ?: 0) else 0
+        val multiScrollState = remember(wakeGeneration) { ScrollState(initial = initialScrollPx) }
         var prevPanelCount by remember { mutableIntStateOf(totalSelected) }
-        val densityVal = LocalDensity.current.density
-        LaunchedEffect(multiScrollState.value) {
-            boardSession?.lastScrollPx = multiScrollState.value
+        if (justWokeFromDormant || isDormant) {
+            prevPanelCount = totalSelected
         }
-        LaunchedEffect(allowVerticalScroll) {
-            if (!allowVerticalScroll && multiScrollState.value != 0) {
+        val densityVal = LocalDensity.current.density
+        LaunchedEffect(multiScrollState.value, isSessionDriver, isDormant) {
+            if (isSessionDriver && !isDormant) {
+                boardSession?.lastScrollPx = multiScrollState.value
+            }
+        }
+        LaunchedEffect(allowVerticalScroll, isDormant) {
+            if (!isDormant && !allowVerticalScroll && multiScrollState.value != 0) {
                 multiScrollState.scrollTo(0)
             }
         }
         // When adding a new stock beyond the max window height, gently glide existing stocks upward so the newly added stock appears at the bottom!
-        LaunchedEffect(totalSelected, allowVerticalScroll) {
-            if (totalSelected > prevPanelCount && allowVerticalScroll) {
+        LaunchedEffect(totalSelected, allowVerticalScroll, isSessionDriver, isDormant) {
+            if (isSessionDriver && !isDormant && totalSelected > prevPanelCount && allowVerticalScroll) {
                 delay(110L)
                 multiScrollState.animateScrollTo(
                     value = multiScrollState.maxValue,
