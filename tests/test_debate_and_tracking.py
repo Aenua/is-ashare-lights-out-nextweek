@@ -3449,5 +3449,145 @@ def test_stresstest_v3_bayesian_tier2_hetero_fallback_midweek_pillar_and_xr_proj
     assert xr_cards[2]["title"] == "三态终裁与赔率"
 
 
+def test_v3_audit_regressions_pillar_weights_grounding_and_revision(tmp_path: Path) -> None:
+    from src.debate.engine import _build_stress_v_web_items
+    from src.debate.exporter import render_prediction_markdown
+    from src.debate.verifiers import compute_pillar_stress_survival, normalize_pillar_weights
+    from src.tracking.midweek import run_midweek_revision
+
+    # 1) Database accepts plain `str` path without AttributeError on `.parent`
+    db = Database(str(tmp_path / "str_db_path.db"))
+    db.init_schema()
+    with db.connect() as conn:
+        conn.execute(
+            "INSERT INTO watchlist (symbol, name, market, created_at, updated_at) VALUES ('600519', '贵州茅台', 'sh', '2026-12-17', '2026-12-17')"
+        )
+
+    # 2) Fractional pillar weights [0.40, 0.30, 0.20, 0.10] preserve exact 40/30/20/10 proportions (never collapse to 25/25/25/25)
+    frac_pillars = [
+        {"id": "P1", "title": "批价企稳", "weight": 0.40},
+        {"id": "P2", "title": "机构底仓", "weight": 0.30},
+        {"id": "P3", "title": "节前备货", "weight": 0.20},
+        {"id": "P4", "title": "估值分位", "weight": 0.10},
+    ]
+    surv = compute_pillar_stress_survival(
+        frac_pillars,
+        [
+            {"pillar_id": "P1", "verdict": "SURVIVED"},
+            {"pillar_id": "P2", "verdict": "WEAKENED"},
+            {"pillar_id": "P3", "verdict": "FALSIFIED"},
+            {"pillar_id": "P4", "verdict": "SURVIVED"},
+        ],
+        primary_direction="UP",
+    )
+    assert [p["weight"] for p in frac_pillars] == [40, 30, 20, 10]
+    assert surv["weighted_survival_pct"] == 65.0
+    assert normalize_pillar_weights([{"weight": 33}, {"weight": 33}, {"weight": 33}]) == [34, 33, 33]
+
+    # 3) Step 2 grounding URL 1-to-1 fallback when report author domain differs from syndication grounding chunk domain
+    v_items = _build_stress_v_web_items(
+        {
+            "web_verifications": [
+                {
+                    "title": "Week 50 Tanker Market Report",
+                    "site": "Xclusiv Shipbrokers",
+                    "domain": "xclusiv.gr",
+                    "date": "2026-12-15",
+                    "key_fact": "BCTI rose 10% WoW to 2,880 pts.",
+                }
+            ]
+        },
+        [{"title": "hellenicshippingnews.com", "url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/xclusiv50"}],
+    )
+    assert len(v_items) == 1
+    assert v_items[0]["id"] == "V1"
+    assert v_items[0]["url"].endswith("/xclusiv50")
+
+    # 4) V3 run_weekly_debate -> run_midweek_revision preserves bayesian_prior, r1/v_web_items, and degrades cleanly on Tier-2 search failure
+    pkt = _mock_packet()
+    v1 = asyncio.run(
+        run_weekly_debate(
+            db=db,
+            symbol="600519",
+            week_label="2026-W51",
+            gemini_client=MockGemini(),
+            deepseek_client=MockDeepSeek(),
+            bocha_client=BochaSearchClient(""),
+            preloaded_packet=pkt,
+        )
+    )
+    _, md_v1 = render_prediction_markdown(v1)
+    assert "3000%" not in md_v1 and "2500%" not in md_v1
+
+    class Tier2RevisionDegradeStub:
+        provider_id = "deepseek"
+        model = "deepseek-v4-pro"
+        api_key = "mock-key"
+        enable_search = True
+
+        def __init__(self) -> None:
+            self.search_attempts: list[bool] = []
+
+        async def generate(
+            self,
+            system_prompt: str,
+            user_prompt: str,
+            temperature: float = 0.25,
+            use_google_search: bool = False,
+            json_mode: bool = False,
+            thinking_budget: int | None = None,
+        ) -> LLMResponse:
+            self.search_attempts.append(use_google_search)
+            if use_google_search:
+                raise RuntimeError("Tool web_search unsupported on custom gateway (400)")
+            if "个人仓位风控顾问" in system_prompt:
+                pa_obj = {
+                    "position_status": "空仓等待",
+                    "action_summary": "回踩支撑再观察",
+                    "if_breakout_resistance": "突破跟进：放量站稳再看。",
+                    "if_break_support": "跌破观望：破位不接飞刀。",
+                    "if_sideways": "区间观望：多看少动。",
+                    "risk_control_line": "风控底线：1450元。",
+                }
+                return LLMResponse(text=json.dumps(pa_obj, ensure_ascii=False), provider="deepseek", model=self.model, total_tokens=200)
+            rev_obj = {
+                "revision_reason": "周中复评维持区间震荡",
+                "v1_audit": "P1~P3 尚在预期轨道内",
+                "arbiter_narrative": "结合最新数据与基准率，维持区间运行判断。",
+                "scenarios": [
+                    {"regime": "BULL_BREAKOUT", "probability_pct": 22, "low_pct": 2.0, "high_pct": 4.8, "trigger_condition": "放量突破", "scenario_prose": "上冲"},
+                    {"regime": "BASE_REGIME", "probability_pct": 56, "low_pct": -1.8, "high_pct": 2.0, "trigger_condition": "窄幅运行", "scenario_prose": "震荡"},
+                    {"regime": "BEAR_BREAKDOWN", "probability_pct": 22, "low_pct": -4.5, "high_pct": -1.8, "trigger_condition": "缩量破位", "scenario_prose": "回踩"},
+                ],
+                "lights_rating": "震荡磨人",
+                "expected_direction": "SIDEWAYS",
+                "expected_low_pct": -1.8,
+                "expected_high_pct": 2.0,
+                "confidence": 66,
+                "support_price": 1480.0,
+                "resistance_price": 1540.0,
+                "invalidation_triggers": ["收盘破1475"],
+                "verdict_summary": "周中修正后维持区间震荡。",
+            }
+            return LLMResponse(text=json.dumps(rev_obj, ensure_ascii=False), provider="deepseek", model=self.model, total_tokens=600)
+
+    rev_stub = Tier2RevisionDegradeStub()
+    v2 = asyncio.run(
+        run_midweek_revision(
+            db=db,
+            prediction_id=v1["id"],
+            user_note="周中测试修正",
+            gemini_client=rev_stub,
+            preloaded_packet=pkt,
+        )
+    )
+    assert rev_stub.search_attempts[:2] == [True, False]
+    assert v2["version"] == 2
+    assert v2["architecture_ver"] == "stresstest_v3"
+    assert "bayesian_prior" in v2["data_packet"]
+    assert "fact_sheet" in v2["data_packet"]
+
+
+
 
 

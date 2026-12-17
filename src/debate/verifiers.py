@@ -542,6 +542,58 @@ def audit_stage_citations(
     }
 
 
+def normalize_pillar_weights(pillars: list[dict[str, Any]]) -> list[int]:
+    """Normalize pillar weights in-place to clean integer percentages summing to 100.
+
+    Handles both 0..100 integer weights (e.g. [35, 25, 20, 20]) and 0..1 fractional weights
+    (e.g. [0.35, 0.25, 0.20, 0.20]) without collapsing fractional inputs to equal weights.
+    """
+    valid_dicts = [p for p in (pillars or []) if isinstance(p, dict)]
+    n = len(valid_dicts)
+    if n == 0:
+        return []
+
+    raw_vals: list[float] = []
+    for p in valid_dicts:
+        v = _to_float(p.get("weight"))
+        raw_vals.append(float(v) if (v is not None and v > 0) else 0.0)
+
+    pos_vals = [v for v in raw_vals if v > 0]
+    if not pos_vals:
+        raw_vals = [100.0 / n] * n
+    else:
+        pos_sum = sum(pos_vals)
+        is_fractional = pos_sum <= 1.5 and all(v <= 1.0 for v in pos_vals)
+        scale = 100.0 if is_fractional else 1.0
+        fallback = (pos_sum * scale) / len(pos_vals)
+        raw_vals = [(v * scale if v > 0 else fallback) for v in raw_vals]
+
+    total_raw = sum(raw_vals)
+    if total_raw <= 0:
+        scaled = [100.0 / n] * n
+    else:
+        scaled = [(v / total_raw) * 100.0 for v in raw_vals]
+
+    ints = [max(1, int(round(x))) for x in scaled]
+    diff = 100 - sum(ints)
+    if diff != 0:
+        order = sorted(range(n), key=lambda i: scaled[i], reverse=(diff > 0))
+        idx_ptr = 0
+        while diff != 0 and idx_ptr < n * 4:
+            target_i = order[idx_ptr % n]
+            if diff > 0:
+                ints[target_i] += 1
+                diff -= 1
+            elif ints[target_i] > 1:
+                ints[target_i] -= 1
+                diff += 1
+            idx_ptr += 1
+
+    for p, w_int in zip(valid_dicts, ints):
+        p["weight"] = w_int
+    return ints
+
+
 def compute_pillar_stress_survival(
     pillars: list[dict[str, Any]],
     audits: list[dict[str, Any]],
@@ -552,6 +604,9 @@ def compute_pillar_stress_survival(
     for a in audits or []:
         if isinstance(a, dict) and a.get("pillar_id"):
             audit_by_id[str(a["pillar_id"]).strip().upper()] = a
+
+    norm_weights = normalize_pillar_weights(pillars)
+    weight_iter = iter(norm_weights)
 
     status_mult = {"SURVIVED": 1.0, "WEAKENED": 0.5, "FALSIFIED": 0.0}
     stamp_map = {
@@ -568,7 +623,7 @@ def compute_pillar_stress_survival(
         if not isinstance(p, dict):
             continue
         pid = str(p.get("id") or f"P{idx}").strip().upper()
-        w = max(1.0, float(_to_float(p.get("weight")) or 25.0))
+        w = float(next(weight_iter, 25))
         a = audit_by_id.get(pid) or (audits[idx - 1] if idx - 1 < len(audits or []) else {})
         st = str((a or {}).get("verdict") or "WEAKENED").strip().upper()
         if st not in status_mult:

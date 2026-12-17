@@ -329,8 +329,8 @@ DEFAULT_SETTINGS: dict[str, str] = {
 }
 
 
-def ensure_data_dir(db_path: Path | None = None) -> Path:
-    target = db_path or DB_PATH
+def ensure_data_dir(db_path: Path | str | None = None) -> Path:
+    target = Path(db_path) if db_path is not None else DB_PATH
     target.parent.mkdir(parents=True, exist_ok=True)
     return target
 

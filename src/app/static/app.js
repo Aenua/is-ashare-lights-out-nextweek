@@ -4549,7 +4549,7 @@ function splitRationaleIntoClaims(rawText) {
       .replace(/\*{1,2}/g, "")
       .trim();
 
-    const colonIdx = cleaned.search(/[：:]/);
+    const colonIdx = findSemanticColonIndex(cleaned);
     if (colonIdx >= 2 && colonIdx <= 28) {
       const claim = stripInlineRefBrackets(cleaned.slice(0, colonIdx)).replace(/^但/, "");
       const evidence = cleaned.slice(colonIdx + 1).trim();
@@ -4615,12 +4615,26 @@ function buildPlaybookScenarios(pa) {
     .filter(Boolean);
 }
 
+function findSemanticColonIndex(text) {
+  const s = String(text || "");
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "：") return i;
+    if (ch === ":") {
+      const prevIsDigit = i > 0 && s[i - 1] >= "0" && s[i - 1] <= "9";
+      const nextIsDigit = i + 1 < s.length && s[i + 1] >= "0" && s[i + 1] <= "9";
+      if (!(prevIsDigit && nextIsDigit)) return i;
+    }
+  }
+  return -1;
+}
+
 function parseInvalidationTriggerItem(rawTrigger, idx) {
   const text = stripDisclaimerNoise(rawTrigger);
-  const colonIdx = text.search(/[：:]/);
+  const colonIdx = findSemanticColonIndex(text);
   let rawBadge = "";
   let body = text;
-  if (colonIdx >= 2 && colonIdx <= 18 && colonIdx < text.length - 4) {
+  if (colonIdx >= 2 && colonIdx <= 24 && colonIdx < text.length - 4) {
     rawBadge = text.slice(0, colonIdx).trim();
     body = text.slice(colonIdx + 1).trim();
   }
@@ -4646,8 +4660,8 @@ function parseInvalidationTriggerItem(rawTrigger, idx) {
 
 function parseWatchDateItem(rawWatch, idx) {
   const text = stripDisclaimerNoise(rawWatch);
-  const colonIdx = text.search(/[：:]/);
-  if (colonIdx >= 4 && colonIdx <= 30 && colonIdx < text.length - 4) {
+  const colonIdx = findSemanticColonIndex(text);
+  if (colonIdx >= 2 && colonIdx <= 46 && colonIdx < text.length - 4) {
     let head = text.slice(0, colonIdx).trim().replace(/20\d{2}-/g, "");
     let sub = "";
     const pm = head.match(/^([^（(]+)[（(]([^）)]+)[）)]$/);
@@ -4656,6 +4670,14 @@ function parseWatchDateItem(rawWatch, idx) {
       sub = pm[2].trim();
     }
     return { mainLabel: head, subLabel: sub || "观察窗口", body: text.slice(colonIdx + 1).trim() };
+  }
+  const parenTail = text.match(/^([0-9/\-\s:周星期至~～]{4,28})[（(]([\s\S]+)[）)][。.]?$/);
+  if (parenTail && parenTail[2].trim().length >= 8) {
+    return {
+      mainLabel: parenTail[1].trim().replace(/20\d{2}-/g, ""),
+      subLabel: "观察窗口",
+      body: parenTail[2].trim(),
+    };
   }
   return { mainLabel: `节点 0${idx + 1}`, subLabel: "观察窗口", body: text };
 }
@@ -5645,7 +5667,11 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
                   ${pillars
                     .map((pl, idx) => {
                       const pid = pl.id || `P${idx + 1}`;
-                      const wPct = pl.weight != null ? Math.round(Number(pl.weight) * 100) : null;
+                      const rawW = Number(pl.weight);
+                      const wPct =
+                        pl.weight != null && Number.isFinite(rawW)
+                          ? Math.round(rawW > 0 && rawW <= 1.0 ? rawW * 100 : rawW)
+                          : null;
                       return `
                         <article class="v3-pillar-card">
                           <div class="v3-pillar-top">
@@ -6993,13 +7019,13 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
                   <span class="ed-mag-sub">对照实盘检验每根支柱压测结论：真金火炼 / 精准排雷 / 过度防卫误杀 / 漏检暗礁</span>
                 </header>
                 <div class="ed-mag-list">
-                  ${stressAuditList
-                    .map((sa) => {
-                      const oc = String(sa.outcome || "").toUpperCase();
-                      const ocTone = oc === "TRUE_SURVIVAL" || oc === "TRUE_KILL" ? "bullish" : "bearish";
-                      return `
-                      <div class="ed-mag-row">
-                        <div class="ed-mag-side tone-${ocTone}">
+                    ${stressAuditList
+                      .map((sa) => {
+                        const oc = String(sa.outcome || "").toUpperCase();
+                        const ocTone = oc === "TRUE_SURVIVAL" || oc === "TRUE_KILL" ? "ok" : "err";
+                        return `
+                        <div class="ed-mag-row">
+                          <div class="ed-mag-side tone-${ocTone}">
                           <span class="ed-mag-label">${esc(sa.outcome_label || oc)}</span>
                           <span class="ed-mag-hint">${esc(sa.pillar_id || "")} · ${esc(sa.stress_verdict || "")}</span>
                         </div>
@@ -7024,7 +7050,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
                     .map((aud) => {
                       const v = String(aud.verdict || "").toUpperCase();
                       const vLabel = v === "VALIDATED" ? "验证有效 · 续期" : v === "FALSIFIED" ? "实盘证伪 · 淘汰" : "窗口期满 · 归档";
-                      const vTone = v === "VALIDATED" ? "bullish" : "bearish";
+                      const vTone = v === "VALIDATED" ? "ok" : v === "FALSIFIED" ? "err" : "warn";
                       return `
                       <div class="ed-mag-row">
                         <div class="ed-mag-side tone-${vTone}">
@@ -7224,8 +7250,11 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
 
     syncLogsBtnHighlight(nextKey);
 
-    if (resetScrollTop && canvas && canvas.scrollTop > 0) {
-      canvas.scrollTop = 0;
+    if (resetScrollTop) {
+      if (canvas && canvas.scrollTop > 0) canvas.scrollTop = 0;
+      if (typeof window !== "undefined" && window.scrollY > 0) window.scrollTo(0, 0);
+      const docScroll = document.scrollingElement || document.documentElement;
+      if (docScroll && docScroll.scrollTop > 0) docScroll.scrollTop = 0;
     }
     centerActiveMacroInRail();
   };
@@ -7634,7 +7663,7 @@ function _attachToRunningDebateFromServer(remote, stockName) {
     stockName: remote.stock_name || stockName || remote.symbol,
     runId: remote.id,
     status: "RUNNING",
-    step: remote.current_step || "round1_research",
+    step: remote.current_step || "run_started",
     label: lastLabel,
     pct,
     displayPct: pct,
@@ -7811,32 +7840,7 @@ async function startDebateForSelected() {
 
         if (evt.step === "done" && evt.data?.prediction) {
           sawTerminal = true;
-          stopDebateTicker();
-          const finishedPred = evt.data.prediction;
-          const dir = String(finishedPred.expected_direction || "").toUpperCase();
-          const toneByRating = ratingClass(finishedPred.lights_rating);
-          const doneTone = toneByRating !== "neutral"
-            ? toneByRating
-            : (dir === "UP" ? "bullish" : dir === "DOWN" ? "bearish" : "neutral");
-          run.status = "COMPLETED";
-          run.doneTone = doneTone;
-          run.pct = 100;
-          run.displayPct = 100;
-          run.label = finishedPred.lights_rating || "推演完成";
-          updateActiveDebateCardInPlace();
-          const wasViewingLive = state.viewingLiveDebate === "active";
-          if (wasViewingLive) renderLiveDebateView(run, true);
-          state.chartPrediction = finishedPred;
-          state.currentPrediction = finishedPred;
-          showToast("本周推演完成并已存档！");
-  invalidatePredictionDetailCache();
-
-          await new Promise((r) => setTimeout(r, 750));
-          state.activeDebate = null;
-          await Promise.all([loadWatchlist(true), loadUsageSummary({ flashOnNew: true })]);
-          if (wasViewingLive && finishedPred?.id) {
-            openPredictionReport(finishedPred.id, "verdict_only");
-          }
+          await _completeDebateUIFromPrediction(run, evt.data.prediction);
         } else if (evt.step === "error") {
           sawTerminal = true;
           stopDebateTicker();
@@ -9624,8 +9628,8 @@ document.getElementById("settings-form").addEventListener("submit", async (e) =>
     [spec.reasoning_model_field]: rModelVal || spec.reasoning_models?.[0]?.id || "",
     [spec.fast_model_field]: fModelVal || spec.fast_models?.[0]?.id || "",
     [spec.base_url_field]: baseUrlVal,
-    [spec.proxy_field]: "",
-    [spec.enable_search_field]: "true",
+    [spec.proxy_field]: state.settings?.[spec.proxy_field] ?? "",
+    [spec.enable_search_field]: state.settings?.[spec.enable_search_field] ?? "true",
   };
 
   if (spec.id === "gemini") {

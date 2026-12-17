@@ -19,9 +19,18 @@ from src.data.market_intel import (
 from src.data.quotes import fetch_tencent_quotes
 from src.data.symbols import normalize_a_share_symbol
 from src.db import Database, now_iso
-from src.debate.engine import TokenTracker, _is_tier2_provider, _safe_float, _safe_int, get_prediction_detail, infer_target_week_context
+from src.debate.engine import (
+    TokenTracker,
+    _call_json_gemini,
+    _is_tier2_provider,
+    _safe_float,
+    _safe_int,
+    get_prediction_detail,
+    infer_target_week_context,
+)
 from src.debate.prompts import SAFETY_RULE, build_position_advice_prompts, format_evidence_text
 from src.debate.verifiers import (
+    build_deterministic_dossier_audit,
     compute_bayesian_base_rate,
     compute_bayesian_payoff_ledger,
     enforce_verdict_guardrails,
@@ -1199,27 +1208,22 @@ async def run_midweek_revision(
         f"【最新多源事实证据】\n{format_evidence_text(packet)}"
     )
 
-    resp = await gemini_client.generate(
-        system_prompt=build_revision_system_prompt(rev_overrides),
-        user_prompt=rev_user,
+    primary_pid = str(getattr(gemini_client, "provider_id", settings.get("reasoning_provider", "gemini")) or "gemini").strip().lower()
+    rev_is_tier2 = _is_tier2_provider(primary_pid)
+    rev_use_search = bool(getattr(gemini_client, "enable_search", True))
+    revised_verdict, rev_web_sources = await _call_json_gemini(
+        gemini_client,
+        "midweek_revision",
+        build_revision_system_prompt(rev_overrides),
+        rev_user,
+        tracker,
+        use_google_search=rev_use_search,
         temperature=0.25,
-        use_google_search=True,
+        thinking_budget=8192,
         json_mode=False,
+        allow_search_degrade=rev_is_tier2,
     )
-    tracker.add("midweek_revision", resp)
-    try:
-        revised_verdict = extract_json_object(resp.text)
-    except ValueError:
-        fix_resp = await gemini_client.generate(
-            system_prompt="你是严格的 JSON 格式化器。将输入内容无损整理为一个合法 JSON 对象，不加任何解释。",
-            user_prompt=resp.text,
-            temperature=0.0,
-            use_google_search=False,
-            json_mode=True,
-        )
-        tracker.add("midweek_revision_json_fix", fix_resp)
-        revised_verdict = extract_json_object(fix_resp.text)
-    revised_verdict["web_sources"] = resp.grounding_sources
+    revised_verdict["web_sources"] = rev_web_sources
 
     # Decoupled position advice refresh
     with db.connect() as conn:
@@ -1249,14 +1253,13 @@ async def run_midweek_revision(
     revised_verdict = enforce_verdict_guardrails(revised_verdict, packet, time_ctx=time_ctx)
     bayesian_prior = compute_bayesian_base_rate(packet, time_ctx=time_ctx)
     bayesian_prior_meta = {k: v for k, v in bayesian_prior.items() if k != "prompt_block"}
-    primary_pid = str(getattr(gemini_client, "provider_id", settings.get("reasoning_provider", "gemini")) or "gemini").strip().lower()
     payoff_ledger = compute_bayesian_payoff_ledger(
         revised_verdict.get("scenarios") or [],
         bayesian_prior,
         last_price,
         support_price=_safe_float(revised_verdict.get("support_price")),
         resistance_price=_safe_float(revised_verdict.get("resistance_price")),
-        is_tier2_model=_is_tier2_provider(primary_pid),
+        is_tier2_model=rev_is_tier2,
     )
     revised_verdict["scenarios"] = payoff_ledger["scenarios"]
     if had_explicit_scenarios:
@@ -1276,16 +1279,23 @@ async def run_midweek_revision(
     pa_sys, pa_usr = build_position_advice_prompts(
         packet, revised_verdict, pos_snapshot, time_ctx=time_ctx, prompt_overrides=rev_overrides
     )
-    pa_resp = await gemini_client.generate(
-        system_prompt=pa_sys,
-        user_prompt=pa_usr,
-        temperature=0.2,
+    position_advice, _ = await _call_json_gemini(
+        gemini_client,
+        "midweek_position_advice",
+        pa_sys,
+        pa_usr,
+        tracker,
         use_google_search=False,
+        temperature=0.2,
+        thinking_budget=1024,
         json_mode=True,
     )
-    tracker.add("midweek_position_advice", pa_resp)
-    position_advice = extract_json_object(pa_resp.text)
     position_advice["position_snapshot"] = pos_snapshot
+
+    orig_dp = orig.get("data_packet") if isinstance(orig.get("data_packet"), dict) else {}
+    orig_r1_web = orig_dp.get("r1_web_items") if isinstance(orig_dp.get("r1_web_items"), list) else []
+    orig_v_web = orig_dp.get("v_web_items") if isinstance(orig_dp.get("v_web_items"), list) else []
+    fact_sheet = build_deterministic_dossier_audit(packet, time_ctx=time_ctx, r1_web_items=orig_r1_web)
 
     ts = now_iso()
     stored_packet = {
@@ -1300,6 +1310,10 @@ async def run_midweek_revision(
         "ok_source_count": packet.get("ok_source_count"),
         "total_source_count": packet.get("total_source_count"),
         "evidence_items": packet.get("evidence_items"),
+        "r1_web_items": orig_r1_web,
+        "v_web_items": orig_v_web,
+        "fact_sheet": fact_sheet,
+        "bayesian_prior": bayesian_prior_meta,
         "revision_note": user_note,
     }
 

@@ -36,6 +36,7 @@ from src.debate.verifiers import (
     compute_bayesian_payoff_ledger,
     compute_pillar_stress_survival,
     enforce_verdict_guardrails,
+    normalize_pillar_weights,
     reconcile_verdict_with_payoff,
     verify_claims_against_dossier,
 )
@@ -1074,6 +1075,18 @@ def _build_stress_v_web_items(
             }
         )
 
+    # Deterministic 1-to-1 fallback when structured verifications and remaining grounding chunks align
+    unlinked = [it for it in v_items if not it.get("url")]
+    unused_gs = [
+        g for g in gs_pool
+        if str(g.get("url") or "").strip() and str(g.get("url") or "").strip() not in assigned_urls
+    ]
+    if unlinked and len(unlinked) == len(unused_gs):
+        for it, gs in zip(unlinked, unused_gs):
+            u_gs = str(gs.get("url") or "").strip()
+            it["url"] = u_gs
+            assigned_urls.add(u_gs)
+
     has_structured = len(v_items) > 0
     seen_bare_domains: set[str] = set()
     for gs in gs_pool:
@@ -1412,6 +1425,8 @@ async def run_weekly_debate(
         json_mode=False,
         allow_search_degrade=primary_is_tier2,
     )
+    if isinstance(thesis_data.get("pillars"), list):
+        normalize_pillar_weights(thesis_data["pillars"])
     s1_cit = audit_stage_citations(
         [p.get("evidence_refs") or [] for p in (thesis_data.get("pillars") or []) if isinstance(p, dict)],
         packet,
@@ -1468,7 +1483,7 @@ async def run_weekly_debate(
             temperature=0.2,
             thinking_budget=-1,
             json_mode=False,
-            timeout=240.0,
+            timeout=360.0,
             allow_search_degrade=active_stress_tier2,
         )
     except Exception as exc:
@@ -1504,7 +1519,7 @@ async def run_weekly_debate(
             temperature=0.2,
             thinking_budget=-1,
             json_mode=False,
-            timeout=240.0,
+            timeout=360.0,
             allow_search_degrade=active_stress_tier2,
         )
 

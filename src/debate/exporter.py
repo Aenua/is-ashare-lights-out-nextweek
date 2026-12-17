@@ -314,7 +314,13 @@ def _render_stresstest_v3_markdown(prediction: dict[str, Any]) -> tuple[str, str
             pid = p.get("id") or f"P{idx}"
             refs = p.get("evidence_refs") or []
             ref_str = f"（溯源：{', '.join(f'`{r}`' for r in refs)}）" if refs else ""
-            lines.append(f"#### `{pid}` {p.get('title') or '承重支柱'}（权重 {p.get('weight', '--')}%）")
+            raw_w = p.get("weight")
+            try:
+                wf = float(raw_w)
+                w_disp: Any = int(round(wf * 100.0)) if (0.0 < wf <= 1.0) else int(round(wf))
+            except (TypeError, ValueError):
+                w_disp = raw_w if raw_w is not None else "--"
+            lines.append(f"#### `{pid}` {p.get('title') or '承重支柱'}（权重 {w_disp}%）")
             if p.get("causal_chain"):
                 lines.append(f"- **因果传导**：{p['causal_chain']}{ref_str}")
             if p.get("falsifiable_premise"):

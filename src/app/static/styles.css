@@ -4972,6 +4972,14 @@ button.report-mw-pill.tone-danger {
   background: #e5ad4c;
 }
 
+.ed-mag-side.tone-ok::before {
+  background: #34d399;
+}
+
+.ed-mag-side.tone-err::before {
+  background: #fb7185;
+}
+
 .ed-mag-label {
   font-size: 13.5px;
   font-weight: 670;
@@ -4989,6 +4997,14 @@ button.report-mw-pill.tone-danger {
 
 .ed-mag-side.tone-warn .ed-mag-label {
   color: #f6d38b;
+}
+
+.ed-mag-side.tone-ok .ed-mag-label {
+  color: #6ee7b7;
+}
+
+.ed-mag-side.tone-err .ed-mag-label {
+  color: #fda4af;
 }
 
 .ed-mag-hint {
