@@ -20,13 +20,14 @@ description: >-
 
 ```powershell
 pico-cli adb logcat -d --device <SERIAL> | Select-String -Pattern `
-  "SpatialWindow.*(firstCreate|destroy)|PXR-HWUI.*Resize|SPR-Page|BufferQueueReleaseDiag|texture is null|CaptionBar::setTransformByBoundingBox|APP_2D_JANK|SERVER_2D_JANK|PxrMetric"
+  "SpatialWindow.*(firstCreate|destroy)|PXR-HWUI.*(Resize|processNodeMetrics)|SPR-Page|BufferQueueReleaseDiag|texture is null|CaptionBar::setTransformByBoundingBox|APP_2D_JANK|SERVER_2D_JANK|PxrMetric"
 ```
 
 | 日志特征关键字 | 精确物理含义 | 健康基线与故障定位方向 |
 | :--- | :--- | :--- |
 | `[SpatialWindow] destroy` + `[SpatialWindow] firstCreate` |某个 `Augment` `Dialog` 被 Compose 销毁并冷重建（每次重建阻塞约 `80～330 ms`）。 | **`1 ↔ 2` 过渡期间必须为 `0` 次**。若出现，立即用 `javap -c -p` 检查 `key(slot.instanceKey)` 内是否存在非对称的条件内联 Lambda（`startReplaceGroup`）。 |
 | `PXR-HWUI: ... Resize ... w=... h=...` | 某个 `SpatialWindow` 重新分配了 Vulkan 交换链尺寸（阻塞进程内全局唯一 `RenderThread` 约 `100～125 ms`）。 | **`1 ↔ 2` 分合及 `0..2` 股切换期间必须为 `0` 次**；`2 ↔ 3+` 股扩容只允许在动画开始前的 `alpha = 0f` 离屏替身壳或动画结束 `+160..880 ms` 后的空闲期出现，**绝不允许出现在动画进行中途**。 |
+| `PXR-HWUI: #Uni-Render# processNodeMetrics ... spatialNodeCount2: 2, renderNodeCount2: 1` | `PXR-HWUI` **并非每帧输出**该日志，而是每个持续提交渲染帧的 `SpatialWindow` **每满 450 帧（90Hz 下恰好 `5.0 s`）节流输出 1 次**。 | **处于 `DORMANT_HIDDEN`（`alpha = 0f`）的休眠窗口必须为 `0` 次输出**。若某个休眠窗口每隔 `~5.0 s` 与前台窗口同步刷出该指标，即为**跨 `Dialog` Compose Snapshot 90Hz 隐形乒乓重绘**的硬件铁证（立即检查休眠壳是否仍在读写跨窗共享会话的 `MutableState`）。 |
 | `SPR-Page: [BufferQueueReleaseDiag] rebuild page` + `surfaceLowQ texture is null` | 焦点切换或 `FLAG_NOT_FOCUSABLE` 冲突导致 `SPR` 销毁重建窗口 `BufferQueue`，窗口瞬间变全透明漏出 1～2 帧 VST。 | **非输入框面板交互期间必须为 `0` 次**。检查是否误设了 `focusable = true` 或在 `SideEffect` 中篡改了 `FLAG_NOT_FOCUSABLE`。 |
 | `WorldSpaceNative: CaptionBar::setTransformByBoundingBox` | 系统根据容器内**所有已挂载窗口（含 `alpha = 0f`）的最大高度包围盒**移动底部原生控制条。 | 核查 `targetPosition` 的 Y 值（如 `820.dp ≈ -0.3696 m`）：确认回落至 `<= 2` 股后所有隐藏高壳均已在空闲期修剪回 `820.dp`。 |
 | `SPR-ClientJankMetrics` (`mLongestPhase[1/4/12]`) + `APP_2D_JANK` | 单窗口 2D 帧超时：`Phase[1]` 为主线程输入/遍历，`Phase[4]` 为 `RenderThread` 同步与 GPU 光栅化（含排队等待前序窗口），`Phase[12]` 为缓冲区提交。 | 若某窗口 `Phase[4]` 连续 `18～45 ms`：（1）检查是否有 `graphicsLayer` 在逐帧改变像素高度导致 `22 MB` `VkImage` 重分配；（2）检查侧边栏是否因闭包捕获 `rawT` 每帧无效重交 2D 帧。 |

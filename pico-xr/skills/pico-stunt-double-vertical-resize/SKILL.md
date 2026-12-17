@@ -2,10 +2,11 @@
 name: pico-stunt-double-vertical-resize
 description: >-
   Off-screen stunt-double ping-pong vertical window expansion and shrinking
-  (`820 -> 1135 -> 1450 -> 1768.dp`) plus heterogeneous-height 1 <-> 2 wing
-  morphing on PICO OS 6 without visible `PXR-HWUI: Resize` convulsions, shared
-  RenderThread mid-animation stalls, stale single-stock flashes, or stuck
-  `WorldSpaceNative` system Caption Bars.
+  (`820 -> 1135 -> 1450 -> 1768.dp`), cross-Dialog single-writer / dormant
+  zero-Snapshot shared visual sessions, and heterogeneous-height 1 <-> 2 wing
+  morphing on PICO OS 6 without visible `PXR-HWUI: Resize` convulsions, 90Hz
+  cross-window Snapshot ping-pong deadlocks, stale single-stock flashes, or
+  stuck `WorldSpaceNative` system Caption Bars.
 ---
 
 # PICO OS 6 离屏替身乒乓纵向扩容与异高双看板过渡 Skill
@@ -26,10 +27,16 @@ description: >-
 ### 黄金不变量
 **任何 `windowAlpha > 0f` 的可见 `Augment` 壳，绝对禁止在台前改变外框像素宽高。** 每个看板槽位内部维护 `Shell 0` 与 `Shell 1` 两个替身壳（扩展看板 `3..5` 仅在真正需要纵向扩容时按需懒挂载第 2 个壳）。
 
-### 1. 跨壳状态共享铁律（防止唤醒闪旧画面）
-- 两个替身壳必须通过 `BoardVisualSession` **共享同一个 `BoardModeChoreographer` 实例与滚动/时间戳会话**。
-- 若每个壳各自 `remember { BoardModeChoreographer(...) }`，休眠在“1 股（`single`）”时代的替身壳在第 3 股（`multi`）被唤醒时，会误判发生 `single → multi` 切换而把单股大 K 线图叠加闪现出来。
-- 跨市场标的增删改变共享日期轴 `masterKeys` 时，必须在 **Composition 阶段同步更新 `sharedStartIdx / sharedEndIdx`**（禁止延后到 `LaunchedEffect(masterKeys)`，否则第 0 帧会出现 K 线水平跳动）。
+### 1. 跨壳状态共享与休眠 Snapshot 隔离铁律（防止唤醒闪旧画面与跨窗 90Hz 乒乓死锁）
+- 同一逻辑看板的所有常驻壳与替身壳（如 `@wide`、`@multi_0`、`@multi_1` 内的 `Shell 0 / Shell 1`）必须通过 `BoardVisualSession` **终身持有同一个 `BoardModeChoreographer` 实例与滚动/时间戳会话引用（严禁对休眠或退场壳传 `null` 切断会话记忆）**。
+- 若每个壳各自独立 `remember { BoardModeChoreographer(...) }`，休眠在“1 股（`single`）”时代的替身壳在第 3 股（`multi`）被唤醒时，会误判发生 `single → multi` 切换而把单股大 K 线图叠加闪现出来。
+- **跨 `Dialog` 单写者 + 休眠零 Snapshot 订阅契约**：多个 `Augment` 虽是独立 `Dialog`（独立 `ViewRootImpl`），却共享进程内同一个 Compose Snapshot 依赖图，而常驻休眠壳（见 `../pico-multi-board-split-merge/SKILL.md` §一.3）因暂停 `StateFlow` 收集而在内存中持有**冻结的旧时代快照**。因此必须仅用纯 `Boolean` 标志（**严禁引入任何条件 `@Composable` 分支**破坏 `../pico-compose-90fps-gpu-caching/SKILL.md` 槽位字节码对称性）严格划分三态职责：
+  1. **休眠壳（`isDormant == true`）**：**`0` 写入 + `0` `MutableState` 读取**。彻底断开对共享 `BoardModeChoreographer` 的 Compose Snapshot 观察订阅，杜绝前台合法状态变更跨窗唤醒休眠 `Dialog`、休眠壳再用冻结旧模式（如 `"empty"`）反写前台状态（如 `"single"`）引发 **90Hz 跨窗乒乓死锁（前台内容被锁死在 `alpha = 0f`，仅在取消选择与旧状态重合时闪现一帧）**。
+  2. **唯一活跃主驱动壳（`isSessionDriver == true`，即 `isShellVisible && !slot.isOutgoing && shellIdx == activeIdx`）**：**唯一允许调用状态推进与写入共享滚动/缩放快照的写者**。
+  3. **离屏预热 / 托底退场 / 变形底切片观察壳（`!isDormant && !isSessionDriver`）**：**只读共享状态、绝不反写**；其中 `1280.dp` 宽窄变形底层切片须额外开启 `suppressModeOverlays = true`，避免与顶层 `780.dp` 目标面板重复叠画模式淡入/托底遮罩。
+- **`SystemClock.uptimeMillis()` 起点锚定 + 唤醒第 0 帧 Composition 同步对账**：
+  - 共享过渡触发器（如 `holdNonce`、`revealNonce`）必须同时记录 `SystemClock.uptimeMillis()` 绝对起点：替身壳在过渡早已静止后（`elapsed >= durationMs`）才被唤醒时直接落于稳态 `1.0f`（**0 重复淡入闪烁**），在过渡中途接力时按已耗时毫秒无缝续播；
+  - 常驻挂载的列表与滚动容器在 `isDormant: true → false` 的唤醒第 0 帧，必须在 **Composition 阶段同步清除休眠前残留的退场项，并以共享会话的 `lastScrollPx` 重建 `ScrollState(initial = ...)`**（跨市场标的增删改变共享日期轴 `masterKeys` 时同理，必须在 Composition 阶段同步更新 `sharedStartIdx / sharedEndIdx`，禁止延后到 `LaunchedEffect` 导致第 0 帧水平或纵向跳动）。
 
 ### 2. 纵向生长（`820 → 1135 → 1450 → 1768.dp`）：实测像素屏障 + 零中途修剪
 由于所有 `Dialog` 共享进程内**唯一的一条 `RenderThread`**：

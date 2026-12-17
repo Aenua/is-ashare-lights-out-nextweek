@@ -26,7 +26,7 @@ description: >-
    - 第 `3..5` 块扩展看板使用固定 `780.dp` 的 `"$boardId@multi"` 槽位，在互不重叠的外侧弧线位置平滑淡入/淡出。
 3. **零开销休眠态（`DORMANT_HIDDEN`）**：
    - 休眠槽位统一停靠至常量位姿 `STATIC_DORMANT_PARKED_POSE = RawPanelPose(0f, 6.0f, 0f)`（严格位于活跃面板 `z >= 14.0.dp` 后方）、`windowAlpha = 0f` 并开启 `FLAG_NOT_TOUCHABLE`。
-   - 休眠期间停止收集 `StateFlow`（`if (isDormantHidden) return@LaunchedEffect`）且不读取动画时钟 `glideProgressState.value`（**0 CPU/GPU 重组**）；唤醒第 0 帧在 Composition 内同步刷新最新快照。
+   - 休眠期间停止收集 `StateFlow`（`if (isDormantHidden) return@LaunchedEffect`）且不读取动画时钟 `glideProgressState.value`（**0 CPU/GPU 重组**），同时对任何跨 `Dialog` 共享的视觉会话对象（如 `BoardVisualSession`）严格执行 **`0` 写入 + `0` `MutableState` 读取**（切断跨窗 Compose Snapshot 订阅，防止前台状态变更唤醒休眠 `Dialog` 并拿冻结旧快照反写前台状态，详见 `../pico-stunt-double-vertical-resize/SKILL.md` §二.1）；唤醒第 0 帧在 Composition 内同步刷新最新快照并对齐残留退场项与滚动偏移。
    - `.graphicsLayer(...)` 修饰符保持**终身挂载**，避免第 0 帧临时分配 `RenderNode` 造成掉帧。
 
 ---
