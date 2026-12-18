@@ -2336,6 +2336,15 @@ body.watchlist-dragging * {
   gap: 16px;
 }
 
+#modal-role-routing .ed-settings-body {
+  padding: 12px 24px 32px;
+}
+
+#modal-role-routing .ed-config-sheet {
+  padding-top: 8px;
+  gap: 18px;
+}
+
 .ed-api-key-box {
   background: rgba(255, 255, 255, 0.032);
   border-color: rgba(255, 255, 255, 0.10);
