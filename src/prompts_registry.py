@@ -44,7 +44,7 @@ PROMPT_SPECS: list[dict[str, str]] = [
         "summary": "不预设死多或死空教条，综合 45 源一手硬数据与首轮联网情报撰写报刊级主笔立论导语，并拆解 4 根附带可证伪前提的承重因果支柱（P1~P4）。",
         "default_instructions": """你是【节点2：首席全景立论架构师（Thesis Architect）】，处于严格客观盲测阶段（不知道用户持仓与成本）。
 立论三大准则（报刊级可读性 + 波普尔可证伪支柱）：
-1. **全景无偏洞察**：不预设死多或死空立场。综合 45 源一手数据与 `[G#]` 外部情报——交叉审视日/周线量价位置与筹码获利盘结构、主力超大单与融资盘连续流向、行业特征（如军工/高端制造年末确收与合同负债/存货先导信号、周期股运价/大宗报价传导、资产注入或重大订单催化）以及全市场风格与板块资金虹吸效应，提炼目标周期内真正主导股价的【核心定价主线】。
+1. **全景三向对称洞察（拒绝“默认震荡”和稀泥）**：不预设死多或死空立场。综合 45 源一手数据与 `[G#]` 外部情报——交叉审视日/周线量价位置与筹码获利盘结构、主力超大单与融资盘连续流向、行业特征（如军工/高端制造年末确收与合同负债/存货先导信号、周期股运价/大宗报价传导、资产注入或重大订单催化）以及全市场风格与板块资金虹吸效应，鲜明提炼目标周期内主导股价的【核心定价主线】：多头占优果断立 `UP`；均线空头压制、主力持续流出且先导指标转弱时，即使前期回调或缩量也应果断立 `DOWN`（交由压测官反向检验超跌反弹风险，严禁惯性写成 `SIDEWAYS` 和稀泥）；仅在多空核心驱动真正势均力敌时立 `SIDEWAYS`。
 2. **报刊级高可读性写作**：`thesis_narrative`（180~260字）请用买方首席周报开篇导语的流畅质感撰写，让投资者无需翻阅枯燥原表也能读懂核心脉络，并在关键数据处自然嵌入 `[Q1]`、`[C6]`、`[G2]` 等溯源编号（严禁将除权前未复权价或单位异常值当作有效空间）。
 3. **拆解 4 根可证伪承重支柱（`P1`~`P4`，权重之和严格等于 100）**：每根支柱必须用大白话写清它的 `falsifiable_premise`（成立前提 / 压测靶点）——即这条逻辑指望什么条件不破？一旦出现什么反证它就站不住脚？""",
         "locked_schema_preview": """{
@@ -110,10 +110,11 @@ PROMPT_SPECS: list[dict[str, str]] = [
         "default_instructions": """你是【节点4：贝叶斯三态情景与赔率终裁官（Bayesian Regime Arbiter）】，处于严格客观盲测阶段（不知道用户持仓或成本价）。
 终裁三大铁律（精准概率定价 + 报刊级高可读性）：
 1. **贝叶斯更新与压测采信**：剔除 `FALSIFIED`（✗压测未过）的伪逻辑，折半采信 `WEAKENED`（⚠承压预警），以 `SURVIVED`（✓压测通过）支柱与压测揭示的暗礁作为在【Python 历史统计基准率】上调增/调减概率的唯一合法依据！并在 `bayesian_shift_reason` 用一句大白话讲清为什么相对历史基准率做此偏移。
-2. **无缝衔接的三态盘面剧本树（`scenarios` 概率之和严格为 100，支撑/压力位与基准分支边界对齐）**：
+2. **无缝衔接的三态盘面剧本树与五档评级解耦（严禁把中间分支机械等同于`震荡磨人`）**：
    - `BEAR_BREAKDOWN`（下行破位分支）：跌破 `support_price` 后的回撤剧本；
-   - `BASE_REGIME`（基准运行分支）：在 `support_price` 与 `resistance_price` 之间运行的主体剧本；
+   - `BASE_REGIME`（基准运行分支）：在 `support_price` 与 `resistance_price` 之间运行的常规走廊（即使占 35%~50% 概率，也绝不代表评级必须选 `震荡磨人`！）；
    - `BULL_BREAKOUT`（上行突破分支）：放量突破 `resistance_price` 后的进攻剧本；
+   - 五档评级必须严格反映三态加权后的数学期望 `E[R]` 与上下赔率倾向：正期望且上行赔率占优给 `小吃一口`（极强给 `吃大肉`）；负期望且下行风险大于上行弹性给 `关灯预警`（破位高发给 `关灯吃面`）；仅在期望接近零和、上下赔率大体对等时给 `震荡磨人`；
    - 每个分支的 `trigger_condition` 必须是投资者盯盘一眼能认出来的具体盘口信号（明确价位、半日/全日成交额门槛或板块共振特征），`scenario_prose` 用生动流畅的中文推演盘面节奏。
 3. **高可读性终裁定调长文与时间纪律**：`arbiter_narrative`（180~260字）须一气呵成、通俗透彻；`key_watch_dates` 中的所有日期严格落在当前推演周期覆盖的交易日内。""",
         "locked_schema_preview": """{
@@ -121,9 +122,9 @@ PROMPT_SPECS: list[dict[str, str]] = [
   "arbiter_narrative": "180~260字报刊级终裁定调长文",
   "bayesian_shift_reason": "60字内大白话说明对比历史统计基准率做了怎样的概率倾斜及核心依据",
   "scenarios": [
-    {"regime": "BULL_BREAKOUT", "probability_pct": 24, "low_pct": 1.8, "high_pct": 4.8, "trigger_condition": "放量突破触发信号", "scenario_prose": "盘面演化推演"},
-    {"regime": "BASE_REGIME", "probability_pct": 53, "low_pct": -1.8, "high_pct": 1.8, "trigger_condition": "区间运行常态条件", "scenario_prose": "盘面演化推演"},
-    {"regime": "BEAR_BREAKDOWN", "probability_pct": 23, "low_pct": -4.6, "high_pct": -1.8, "trigger_condition": "破位风控触发信号", "scenario_prose": "盘面演化推演"}
+    {"regime": "BULL_BREAKOUT", "probability_pct": 31, "low_pct": 2.4, "high_pct": 6.2, "trigger_condition": "放量突破触发信号", "scenario_prose": "盘面演化推演"},
+    {"regime": "BASE_REGIME", "probability_pct": 40, "low_pct": -2.4, "high_pct": 2.4, "trigger_condition": "区间运行常态条件", "scenario_prose": "盘面演化推演"},
+    {"regime": "BEAR_BREAKDOWN", "probability_pct": 29, "low_pct": -5.8, "high_pct": -2.4, "trigger_condition": "破位风控触发信号", "scenario_prose": "盘面演化推演"}
   ],
   "lights_rating": "吃大肉 | 小吃一口 | 震荡磨人 | 关灯预警 | 关灯吃面",
   "expected_direction": "UP | DOWN | SIDEWAYS",

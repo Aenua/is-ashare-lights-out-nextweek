@@ -533,8 +533,8 @@ def compute_bayesian_base_rate(
     vol_cal = compute_volatility_calibration(packet, time_ctx=time_ctx)
     rem_days = max(1, min(5, int(vol_cal["remaining_trading_days"] or 5)))
     scaled_atr = float(vol_cal["scaled_atr_pct"] or round(2.2 * math.sqrt(float(rem_days)), 2))
-    min_floor = 1.15 if rem_days == 1 else (1.55 if rem_days <= 2 else 2.00)
-    theta_pct = round(max(min_floor, 0.72 * scaled_atr), 2)
+    min_floor = 0.75 if rem_days == 1 else (1.05 if rem_days <= 2 else 1.35)
+    theta_pct = round(max(min_floor, 0.38 * scaled_atr), 2)
 
     ws = packet.get("weekly_structure") or {}
     pre_map = ws.get("bayesian_priors") if isinstance(ws.get("bayesian_priors"), dict) else {}
@@ -559,9 +559,9 @@ def compute_bayesian_base_rate(
         p10 = float(vol_cal.get("scaled_p10_pct") if vol_cal.get("scaled_p10_pct") is not None else round(-scaled_atr * 1.3, 2))
         p50 = float(vol_cal.get("scaled_p50_pct") if vol_cal.get("scaled_p50_pct") is not None else 0.0)
         p90 = float(vol_cal.get("scaled_p90_pct") if vol_cal.get("scaled_p90_pct") is not None else round(scaled_atr * 1.3, 2))
-        skew_shift = max(-8.0, min(8.0, (win_rate - 50.0) * 0.45))
-        p_bull = round(24.0 + skew_shift, 1)
-        p_bear = round(24.0 - skew_shift, 1)
+        skew_shift = max(-10.0, min(10.0, (win_rate - 50.0) * 0.55))
+        p_bull = round(30.0 + skew_shift, 1)
+        p_bear = round(30.0 - skew_shift, 1)
         p_base = round(100.0 - p_bull - p_bear, 1)
         n = int(_to_float(ws.get("sample_weeks")) or 52)
         cond_bull_avg = round(max(theta_pct * 1.25, p90), 2)
@@ -1011,14 +1011,24 @@ def reconcile_verdict_with_payoff(
     last_price: float | None,
     scaled_atr_pct: float = 3.5,
 ) -> dict[str, Any]:
-    """Align support/resistance, core range, and rating skew with the contiguous MECE 3-Regime Payoff Tree."""
+    """Align support/resistance, core range, and symmetric 5-tier rating skew with the contiguous MECE 3-Regime Payoff Tree."""
     out = dict(verdict)
     notes = list(out.get("env_guardrail_notes") or [])
     er = float(payoff["expected_return_pct"])
     pr = float(payoff["payoff_asymmetry_ratio"])
     b_dn = float(payoff["boundary_down_pct"])
     b_up = float(payoff["boundary_up_pct"])
-    skew_er_thresh = max(0.35, round(0.24 * float(scaled_atr_pct or 3.5), 2))
+    sc_map = {
+        str(s.get("regime") or "").upper(): float(s.get("probability_pct") or 0.0)
+        for s in (payoff.get("scenarios") or verdict.get("scenarios") or [])
+        if isinstance(s, dict)
+    }
+    p_bull = sc_map.get("BULL_BREAKOUT", 0.0)
+    p_bear = sc_map.get("BEAR_BREAKDOWN", 0.0)
+
+    # Probability-weighted E[R] across 3 branches scales sub-linearly with ATR_t; cap at 1.05% so high-ATR stocks
+    # do not suffer middle-mode collapse when E[R] and payoff asymmetry clearly tilt bullish or bearish.
+    skew_er_thresh = min(1.05, max(0.35, round(0.14 * float(scaled_atr_pct or 3.5), 2)))
 
     lp = _to_float(last_price)
     if lp and lp > 0:
@@ -1035,37 +1045,43 @@ def reconcile_verdict_with_payoff(
         out["expected_high_pct"] = b_up
 
     rating = out.get("lights_rating")
-    if rating == "吃大肉" and (er < 0.8 or pr < 1.25):
-        out["lights_rating"] = "小吃一口" if er > 0.15 else "震荡磨人"
+    if rating == "吃大肉" and (er < 0.80 or pr < 1.25):
+        out["lights_rating"] = "小吃一口" if (er >= 0.25 and pr >= 1.05) else "震荡磨人"
         notes.append(f"期望收益({er:+.2f}%)/赔率比({pr:.2f}x)不足以支撑`吃大肉`，已审慎校准为`{out['lights_rating']}`")
-    elif rating == "小吃一口" and (er < -0.25 or pr < 0.85):
+    elif rating == "小吃一口" and (er < 0.05 or pr < 0.92):
         out["lights_rating"] = "震荡磨人"
-        notes.append(f"数学期望({er:+.2f}%)偏弱，已从`小吃一口`校准为`震荡磨人`")
-    elif rating == "关灯吃面" and (er > -0.6 or pr > 1.05):
-        out["lights_rating"] = "关灯预警" if er < -0.15 else "震荡磨人"
+        notes.append(f"数学期望({er:+.2f}%)/赔率比({pr:.2f}x)未形成正期望优势，已从`小吃一口`校准为`震荡磨人`")
+    elif rating == "关灯吃面" and (er > -0.80 or pr > 0.80):
+        out["lights_rating"] = "关灯预警" if (er <= -0.25 and pr <= 0.95) else "震荡磨人"
         notes.append(f"期望收益({er:+.2f}%)/赔率比({pr:.2f}x)未达极端单边看空，已从`关灯吃面`校准为`{out['lights_rating']}`")
-    elif rating == "关灯预警" and (er > 0.35 and pr > 1.20):
+    elif rating == "关灯预警" and (er > -0.05 or pr > 1.08):
         out["lights_rating"] = "震荡磨人"
-        notes.append(f"数学期望({er:+.2f}%)与赔率比({pr:.2f}x)均偏正，已从`关灯预警`校准为`震荡磨人`")
+        notes.append(f"数学期望({er:+.2f}%)/赔率比({pr:.2f}x)未呈负向风险敞口，已从`关灯预警`校准为`震荡磨人`")
     elif rating == "震荡磨人":
-        if er <= -skew_er_thresh and pr <= 0.60:
+        if (er <= -skew_er_thresh and pr <= 0.78) or (
+            er <= -round(skew_er_thresh * 0.80, 2) and pr <= 0.65 and p_bear >= p_bull + 8.0
+        ):
             out["lights_rating"] = "关灯预警"
             out["expected_direction"] = "DOWN"
             notes.append(
-                f"虽基准分支为区间拉锯，但数学期望({er:+.2f}% <= -{skew_er_thresh:.2f}%)且赔率比({pr:.2f}x <= 0.60x)呈显著左尾负偏，已由`震荡磨人`升级预警为`关灯预警`"
+                f"三态加权数学期望({er:+.2f}%)显著为负且赔率比({pr:.2f}x)倒挂，左尾回撤风险大于上行弹性，已由`震荡磨人`校准为`关灯预警`"
             )
-        elif er >= skew_er_thresh and pr >= 1.65:
+        elif (er >= skew_er_thresh and pr >= 1.28) or (
+            er >= round(skew_er_thresh * 0.80, 2) and pr >= 1.54 and p_bull >= p_bear + 8.0
+        ):
             out["lights_rating"] = "小吃一口"
             out["expected_direction"] = "UP"
             notes.append(
-                f"数学期望({er:+.2f}% >= +{skew_er_thresh:.2f}%)且赔率比({pr:.2f}x >= 1.65x)显著右尾正偏，已由`震荡磨人`上调为`小吃一口`"
+                f"三态加权数学期望({er:+.2f}%)显著为正且赔率比({pr:.2f}x)右尾占优，已由`震荡磨人`校准为`小吃一口`"
             )
 
     r_final = out.get("lights_rating")
-    if r_final in {"吃大肉", "小吃一口"} and out.get("expected_direction") == "DOWN":
+    if r_final in {"吃大肉", "小吃一口"}:
         out["expected_direction"] = "UP"
-    elif r_final in {"关灯吃面", "关灯预警"} and out.get("expected_direction") == "UP":
+    elif r_final in {"关灯吃面", "关灯预警"}:
         out["expected_direction"] = "DOWN"
+    elif r_final == "震荡磨人":
+        out["expected_direction"] = "SIDEWAYS"
 
     if notes:
         out["env_guardrail_notes"] = notes

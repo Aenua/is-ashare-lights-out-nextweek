@@ -378,8 +378,10 @@ def compute_weekly_structure(bars: list[dict[str, Any]]) -> dict[str, Any]:
         if len(recent_closes) < t_days + 20:
             continue
         atr_t = round(base_atr1d * math.sqrt(float(t_days)), 2)
-        min_floor = 1.15 if t_days == 1 else (1.55 if t_days <= 2 else 2.00)
-        theta_t = round(max(min_floor, 0.72 * atr_t), 2)
+        # 0.38 * ATR_t (~0.54 sigma_t) yields an unbiased ~30% / ~40% / ~30% 3-regime prior under symmetric volatility
+        # instead of an over-wide ±1.1 sigma deadzone that artificially trapped 70%~78% of weeks in BASE_REGIME.
+        min_floor = 0.75 if t_days == 1 else (1.05 if t_days <= 2 else 1.35)
+        theta_t = round(max(min_floor, 0.38 * atr_t), 2)
         r_samples = [
             ((recent_closes[i] - recent_closes[i - t_days]) / recent_closes[i - t_days]) * 100.0
             for i in range(t_days, len(recent_closes))

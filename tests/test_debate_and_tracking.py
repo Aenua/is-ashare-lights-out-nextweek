@@ -3919,6 +3919,88 @@ def test_nine_stock_batch_audit_regressions(tmp_path: Path, monkeypatch: Any) ->
     asyncio.run(_run_singleflight_and_heal())
 
 
+def test_v3_anti_middle_mode_collapse_calibration() -> None:
+    """Ensure 5-day Bayesian priors use ~0.38*ATR_t (preventing 75% BASE_REGIME deadzone)
+    and reconcile_verdict_with_payoff symmetrically distinguishes 关灯预警 / 震荡磨人 / 小吃一口 on high-ATR stocks.
+    """
+    from src.debate.verifiers import (
+        compute_bayesian_base_rate,
+        compute_bayesian_payoff_ledger,
+        reconcile_verdict_with_payoff,
+    )
+
+    pkt = _mock_packet()
+    pkt["quote"] = {"price": 20.00, "change_pct": -0.5, "turnover_pct": 1.2}
+    pkt["technicals"] = {"status": "ok", "last_close": 20.00, "atr14": 0.90}  # 4.5% daily ATR -> ~10.06% 5d ATR
+    b_prior = compute_bayesian_base_rate(pkt, {"remaining_trading_days": 5})
+    assert b_prior["threshold_pct"] < 4.5  # 0.38 * 10.06 = 3.82% (never the old bloated 7.24%+ deadzone)
+    assert b_prior["prior_base_pct"] <= 48.0
+
+    # High-ATR bearish skew (E[R] ~ -1.3%, PR ~ 0.72x) must calibrate 震荡磨人 -> 关灯预警 (DOWN)
+    bear_skew_ledger = compute_bayesian_payoff_ledger(
+        [
+            {"regime": "BULL_BREAKOUT", "probability_pct": 17, "low_pct": 4.5, "high_pct": 8.0},
+            {"regime": "BASE_REGIME", "probability_pct": 53, "low_pct": -5.5, "high_pct": 4.5},
+            {"regime": "BEAR_BREAKDOWN", "probability_pct": 30, "low_pct": -10.5, "high_pct": -5.5},
+        ],
+        b_prior,
+        20.00,
+        support_price=18.90,
+        resistance_price=20.90,
+    )
+    rec_bear = reconcile_verdict_with_payoff(
+        {"lights_rating": "震荡磨人", "expected_direction": "SIDEWAYS", "scenarios": bear_skew_ledger["scenarios"]},
+        bear_skew_ledger,
+        20.00,
+        scaled_atr_pct=10.5,
+    )
+    assert rec_bear["lights_rating"] == "关灯预警"
+    assert rec_bear["expected_direction"] == "DOWN"
+
+    # Symmetric high-ATR bullish skew (E[R] ~ +1.3%, PR ~ 1.38x) must calibrate 震荡磨人 -> 小吃一口 (UP)
+    bull_skew_ledger = compute_bayesian_payoff_ledger(
+        [
+            {"regime": "BULL_BREAKOUT", "probability_pct": 30, "low_pct": 5.5, "high_pct": 10.5},
+            {"regime": "BASE_REGIME", "probability_pct": 53, "low_pct": -4.5, "high_pct": 5.5},
+            {"regime": "BEAR_BREAKDOWN", "probability_pct": 17, "low_pct": -8.0, "high_pct": -4.5},
+        ],
+        b_prior,
+        20.00,
+        support_price=19.10,
+        resistance_price=21.10,
+    )
+    rec_bull = reconcile_verdict_with_payoff(
+        {"lights_rating": "震荡磨人", "expected_direction": "SIDEWAYS", "scenarios": bull_skew_ledger["scenarios"]},
+        bull_skew_ledger,
+        20.00,
+        scaled_atr_pct=10.5,
+    )
+    assert rec_bull["lights_rating"] == "小吃一口"
+    assert rec_bull["expected_direction"] == "UP"
+
+    # Genuinely balanced neutral payoff stays 震荡磨人 (SIDEWAYS)
+    flat_ledger = compute_bayesian_payoff_ledger(
+        [
+            {"regime": "BULL_BREAKOUT", "probability_pct": 25, "low_pct": 3.5, "high_pct": 6.5},
+            {"regime": "BASE_REGIME", "probability_pct": 50, "low_pct": -3.5, "high_pct": 3.5},
+            {"regime": "BEAR_BREAKDOWN", "probability_pct": 25, "low_pct": -6.5, "high_pct": -3.5},
+        ],
+        b_prior,
+        20.00,
+        support_price=19.30,
+        resistance_price=20.70,
+    )
+    rec_flat = reconcile_verdict_with_payoff(
+        {"lights_rating": "震荡磨人", "expected_direction": "SIDEWAYS", "scenarios": flat_ledger["scenarios"]},
+        flat_ledger,
+        20.00,
+        scaled_atr_pct=10.5,
+    )
+    assert rec_flat["lights_rating"] == "震荡磨人"
+    assert rec_flat["expected_direction"] == "SIDEWAYS"
+
+
+
 
 
 
