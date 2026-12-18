@@ -50,7 +50,11 @@ from src.debate.engine import (
     list_predictions,
     run_weekly_debate,
 )
-from src.llm.clients import GeminiSearchClient, build_clients_from_settings
+from src.llm.clients import (
+    GeminiSearchClient,
+    build_clients_from_settings,
+    build_stress_tester_client_from_settings,
+)
 from src.llm.pricing import aggregate_usage_summaries
 from src.portfolio import FeeConfig, compute_position, estimate_a_share_fee
 from src.tracking.midweek import run_midweek_light_check, run_midweek_revision
@@ -90,6 +94,7 @@ class TradeCreateRequest(BaseModel):
 
 class SettingsUpdateRequest(BaseModel):
     values: dict[str, Any]
+    verify_provider_id: str | None = None
 
 
 class DebateStartRequest(BaseModel):
@@ -1328,21 +1333,45 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
     @app.patch("/api/memories/{memory_id}")
     def api_toggle_memory(memory_id: int, payload: MemoryToggleRequest) -> dict[str, Any]:
         from datetime import datetime, timedelta
+        from src.tracking.review import EMPIRICAL_MISS_TTL_DAYS, MAX_EMPIRICAL_MISS_CARDS_PER_STOCK
 
         with db.connect() as conn:
+            row = conn.execute(
+                "SELECT id, symbol, memory_kind FROM stock_memories WHERE id = ?",
+                (memory_id,),
+            ).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="复盘记忆不存在")
+            is_emp = str(row["memory_kind"] or "") == "EMPIRICAL_MISS"
             if payload.active:
-                renewed_exp = (datetime.now() + timedelta(days=60)).strftime("%Y-%m-%d")
-                cur = conn.execute(
-                    "UPDATE stock_memories SET active = 1, expires_at = ?, status_note = '手动启用并顺延60日有效期' WHERE id = ?",
-                    (renewed_exp, memory_id),
+                ttl_days = EMPIRICAL_MISS_TTL_DAYS if is_emp else 60
+                renewed_exp = (datetime.now() + timedelta(days=ttl_days)).strftime("%Y-%m-%d")
+                note = f"手动启用并顺延{ttl_days}日有效期"
+                conn.execute(
+                    "UPDATE stock_memories SET active = 1, expires_at = ?, status_note = ? WHERE id = ?",
+                    (renewed_exp, note, memory_id),
                 )
+                if is_emp and row["symbol"]:
+                    active_emp = conn.execute(
+                        """
+                        SELECT id FROM stock_memories
+                        WHERE symbol = ? AND active = 1 AND memory_kind = 'EMPIRICAL_MISS'
+                        ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END, origin_week DESC, id DESC
+                        """,
+                        (row["symbol"], memory_id),
+                    ).fetchall()
+                    if len(active_emp) > MAX_EMPIRICAL_MISS_CARDS_PER_STOCK:
+                        overflow_ids = [int(r["id"]) for r in active_emp[MAX_EMPIRICAL_MISS_CARDS_PER_STOCK:]]
+                        ov_ph = ",".join("?" for _ in overflow_ids)
+                        conn.execute(
+                            f"UPDATE stock_memories SET active = 0, status_note = '超出单股3张近期错题卡上限，FIFO自动滚动归档' WHERE id IN ({ov_ph})",
+                            overflow_ids,
+                        )
             else:
-                cur = conn.execute(
+                conn.execute(
                     "UPDATE stock_memories SET active = 0, status_note = '手动停用' WHERE id = ?",
                     (memory_id,),
                 )
-            if cur.rowcount == 0:
-                raise HTTPException(status_code=404, detail="复盘记忆不存在")
         return {"status": "ok", "id": memory_id, "active": payload.active}
 
     @app.delete("/api/memories/{memory_id}")
@@ -1449,8 +1478,15 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             raise HTTPException(status_code=resp.status_code, detail=str(detail or resp.text[:200] or "云算力请求失败"))
         return data if isinstance(data, dict) else {}
 
-    async def _run_connectivity_checks(settings: dict[str, str]) -> dict[str, Any]:
-        if (settings.get("compute_mode") or "byok").strip().lower() == "cloud":
+    async def _run_connectivity_checks(
+        settings: dict[str, str],
+        target_provider_id: str | None = None,
+    ) -> dict[str, Any]:
+        scoped_pid = (target_provider_id or "").strip().lower()
+        if scoped_pid and scoped_pid not in PROVIDER_BY_ID:
+            scoped_pid = ""
+
+        if not scoped_pid and (settings.get("compute_mode") or "byok").strip().lower() == "cloud":
             tok = (settings.get("cloud_auth_token") or "").strip()
             base = (settings.get("cloud_base_url") or "https://stop-dreaming.com/lights-pay").strip().rstrip("/")
             if not tok:
@@ -1478,77 +1514,108 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
                 err = {"ok": False, "message": str(exc.detail)}
                 return {"gemini": err, "deepseek": {"ok": True, "skipped": True}, "bocha": {"ok": True, "skipped": True}}
 
-        gemini, deepseek, bocha = build_clients_from_settings(settings)
+        eff_settings = dict(settings)
+        if scoped_pid:
+            p_spec = PROVIDER_BY_ID.get(scoped_pid, {})
+            eff_settings["compute_mode"] = "byok"
+            eff_settings["reasoning_provider"] = scoped_pid
+            eff_settings["cleaning_provider"] = scoped_pid
+            eff_settings["search_provider"] = str(p_spec.get("search_provider_id") or "native_search")
 
-        async def _check_gemini() -> dict[str, Any]:
-            p_lbl = getattr(gemini, "provider_label", "推理与评估")
-            if not gemini.api_key:
-                return {"ok": False, "message": f"未配置 {p_lbl} API Key"}
+        gemini, deepseek, bocha = build_clients_from_settings(eff_settings)
+        stress_cli: Any = None
+        stress_pid = ""
+        is_hetero = False
+        if not scoped_pid:
+            stress_cli, stress_pid, is_hetero = build_stress_tester_client_from_settings(eff_settings, gemini)
+
+        async def _ping_llm_client(cli: Any, role_label: str) -> dict[str, Any]:
+            p_lbl = getattr(cli, "provider_label", role_label)
+            lbl = f"{role_label} ({p_lbl})" if p_lbl and p_lbl not in role_label else role_label
+            if not getattr(cli, "api_key", ""):
+                return {"ok": False, "label": lbl, "message": f"未配置 {p_lbl} API Key"}
             t0 = time.perf_counter()
             try:
-                r = await gemini.generate(
-                    system_prompt="简短回复",
-                    user_prompt="请只回复 OK",
-                    temperature=0.0,
-                    use_google_search=False,
-                    timeout=25.0,
-                )
+                if hasattr(cli, "generate"):
+                    r = await cli.generate(
+                        system_prompt="简短回复",
+                        user_prompt="请只回复 OK",
+                        temperature=0.0,
+                        use_google_search=False,
+                        timeout=25.0,
+                    )
+                else:
+                    r = await cli.chat(
+                        system_prompt="简短回复",
+                        user_prompt="请只回复 OK",
+                        temperature=0.0,
+                        timeout=20.0,
+                    )
                 return {
                     "ok": True,
-                    "model": gemini.model,
+                    "label": lbl,
+                    "model": getattr(cli, "model", ""),
                     "latency_ms": int((time.perf_counter() - t0) * 1000),
-                    "reply": r.text[:40],
+                    "reply": str(getattr(r, "text", "") or "")[:40],
                 }
             except Exception as exc:
                 msg = str(exc)
+                m_name = getattr(cli, "model", "")
                 if "(429)" in msg or "RESOURCE_EXHAUSTED" in msg or "insufficient_quota" in msg.lower():
-                    msg = f"当前模型（{gemini.model}）配额不足或无免费额度 (429)，请切换其他模型或在服务商后台检查计费额度。原始信息：{msg}"
-                return {"ok": False, "model": gemini.model, "message": msg}
+                    msg = f"当前模型（{m_name}）配额不足或无免费额度 (429)，请切换其他模型或在服务商后台检查计费额度。原始信息：{msg}"
+                return {"ok": False, "label": lbl, "model": m_name, "message": msg}
+
+        async def _check_gemini() -> dict[str, Any]:
+            lbl = f"{PROVIDER_BY_ID.get(scoped_pid, {}).get('name', '模型')} 模型连接" if scoped_pid else "主推理模型"
+            return await _ping_llm_client(gemini, lbl)
 
         async def _check_deepseek() -> dict[str, Any]:
-            c_lbl = getattr(deepseek, "provider_label", "数据清理")
-            if not deepseek.api_key:
-                return {"ok": False, "message": f"未配置 {c_lbl} API Key"}
-            t0 = time.perf_counter()
-            try:
-                r = await deepseek.chat(
-                    system_prompt="简短回复",
-                    user_prompt="请只回复 OK",
-                    temperature=0.0,
-                    timeout=20.0,
-                )
-                return {
-                    "ok": True,
-                    "model": deepseek.model,
-                    "latency_ms": int((time.perf_counter() - t0) * 1000),
-                    "reply": r.text[:40],
-                }
-            except Exception as exc:
-                return {"ok": False, "model": deepseek.model, "message": str(exc)}
+            if scoped_pid:
+                return {"ok": True, "skipped": True, "model": getattr(deepseek, "model", ""), "message": "单模型统一驱动"}
+            same_channel = (
+                getattr(deepseek, "api_key", "") == getattr(gemini, "api_key", "")
+                and getattr(deepseek, "model", "") == getattr(gemini, "model", "")
+                and getattr(deepseek, "base_url", "") == getattr(gemini, "base_url", "")
+            )
+            if same_channel and getattr(gemini, "api_key", ""):
+                return {"ok": True, "skipped": True, "model": getattr(deepseek, "model", ""), "message": "与主模型共用同一通道"}
+            return await _ping_llm_client(deepseek, "辅助清洗模型")
 
         async def _check_bocha() -> dict[str, Any]:
             if isinstance(bocha, GeminiSearchClient):
                 s_lbl = getattr(bocha, "search_label", "Gemini Search")
                 if not bocha.api_key:
-                    return {"ok": False, "model": bocha.model, "message": f"未配置 {s_lbl} API Key"}
+                    return {"ok": False, "label": "原生联网检索", "model": bocha.model, "message": f"未配置 {s_lbl} API Key"}
                 if not getattr(bocha.client, "enable_search", True):
-                    return {"ok": True, "skipped": True, "model": bocha.model, "message": "已关闭联网检索（已跳过）"}
+                    return {"ok": True, "label": "原生联网检索", "skipped": True, "model": bocha.model, "message": "已关闭联网检索（已跳过）"}
                 t0 = time.perf_counter()
                 res = await bocha.ping(timeout=45.0)
+                res["label"] = "原生联网检索"
                 res["latency_ms"] = int((time.perf_counter() - t0) * 1000)
                 return res
             if not bocha.enabled:
-                return {"ok": True, "skipped": True, "message": "未配置（已跳过）"}
+                return {"ok": True, "label": "原生联网检索", "skipped": True, "message": "未配置（已跳过）"}
             t0 = time.perf_counter()
             items = await bocha.search("A股 上证指数", count=1)
             return {
                 "ok": len(items) > 0,
+                "label": "原生联网检索",
                 "latency_ms": int((time.perf_counter() - t0) * 1000),
                 "message": "连接正常" if items else "未返回搜索结果，请检查搜索 API Key 是否有效",
             }
 
-        g_res, d_res, b_res = await asyncio.gather(_check_gemini(), _check_deepseek(), _check_bocha())
-        return {"gemini": g_res, "deepseek": d_res, "bocha": b_res}
+        tasks: list[Any] = [_check_gemini(), _check_deepseek(), _check_bocha()]
+        if is_hetero and stress_cli is not None:
+            tasks.append(_ping_llm_client(stress_cli, f"压力测试模型 ({PROVIDER_BY_ID.get(stress_pid, {}).get('name', stress_pid)})"))
+        gathered = await asyncio.gather(*tasks)
+        out_res: dict[str, Any] = {
+            "gemini": gathered[0],
+            "deepseek": gathered[1],
+            "bocha": gathered[2],
+        }
+        if len(gathered) > 3:
+            out_res["stress_tester"] = gathered[3]
+        return out_res
 
     @app.get("/api/settings")
     def get_settings() -> dict[str, Any]:
@@ -1576,12 +1643,15 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
 
     @app.post("/api/settings/verify-and-save")
     async def verify_and_save_settings(payload: SettingsUpdateRequest) -> dict[str, Any]:
-        """Verify connectivity on candidate settings first; persist only if all checks pass."""
+        """Verify connectivity on candidate settings first; persist only if all required checks pass."""
         updates = _prepare_setting_updates(payload.values)
         candidate = dict(db.get_all_settings())
         candidate.update(updates)
-        results = await _run_connectivity_checks(candidate)
-        all_ok = all(bool(results[k].get("ok")) for k in ("gemini", "deepseek", "bocha"))
+        results = await _run_connectivity_checks(candidate, target_provider_id=payload.verify_provider_id)
+        check_keys = ["gemini", "deepseek", "bocha"]
+        if "stress_tester" in results:
+            check_keys.append("stress_tester")
+        all_ok = all(bool((results.get(k) or {}).get("ok")) for k in check_keys)
         if not all_ok:
             return {
                 "ok": False,

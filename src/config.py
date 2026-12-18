@@ -43,8 +43,8 @@ PROVIDER_CATALOG: list[dict[str, Any]] = [
             {"id": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen"},
         ],
         "fast_models": [
-            {"id": "gemini-4-neon", "label": "Gemini 4 Neon"},
             {"id": "gemini-4-carbon", "label": "Gemini 4 Carbon"},
+            {"id": "gemini-4-neon", "label": "Gemini 4 Neon"},
             {"id": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen"},
         ],
     },
@@ -70,9 +70,9 @@ PROVIDER_CATALOG: list[dict[str, Any]] = [
             {"id": "gpt-6.1-terra", "label": "GPT-6.1 Terra"},
         ],
         "fast_models": [
-            {"id": "gpt-6.1-terra", "label": "GPT-6.1 Terra"},
-            {"id": "gpt-6.2-sol", "label": "GPT-6.2 Sol"},
             {"id": "gpt-6.3-astra", "label": "GPT-6.3 Astra"},
+            {"id": "gpt-6.2-sol", "label": "GPT-6.2 Sol"},
+            {"id": "gpt-6.1-terra", "label": "GPT-6.1 Terra"},
         ],
     },
     {
@@ -97,9 +97,9 @@ PROVIDER_CATALOG: list[dict[str, Any]] = [
             {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5"},
         ],
         "fast_models": [
-            {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5"},
             {"id": "claude-opus-5-5", "label": "Claude Opus 5.5"},
             {"id": "claude-fable-5-2", "label": "Claude Fable 5.2"},
+            {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5"},
         ],
     },
     {
@@ -263,14 +263,14 @@ DEFAULT_SETTINGS: dict[str, str] = {
     # 2. ChatGPT (OpenAI)
     "chatgpt_api_key": os.getenv("CHATGPT_API_KEY", os.getenv("OPENAI_API_KEY", "")),
     "chatgpt_model": os.getenv("CHATGPT_MODEL", "gpt-6.3-astra"),
-    "chatgpt_fast_model": os.getenv("CHATGPT_FAST_MODEL", "gpt-6.1-terra"),
+    "chatgpt_fast_model": os.getenv("CHATGPT_FAST_MODEL", ""),
     "chatgpt_base_url": os.getenv("CHATGPT_BASE_URL", "https://api.openai.com/v1"),
     "chatgpt_proxy": os.getenv("CHATGPT_PROXY", ""),
     "chatgpt_enable_search": os.getenv("CHATGPT_ENABLE_SEARCH", "true"),
     # 3. Claude (Anthropic)
     "claude_api_key": os.getenv("CLAUDE_API_KEY", os.getenv("ANTHROPIC_API_KEY", "")),
     "claude_model": os.getenv("CLAUDE_MODEL", "claude-opus-5-5"),
-    "claude_fast_model": os.getenv("CLAUDE_FAST_MODEL", "claude-sonnet-5-5"),
+    "claude_fast_model": os.getenv("CLAUDE_FAST_MODEL", ""),
     "claude_base_url": os.getenv("CLAUDE_BASE_URL", "https://api.anthropic.com/v1"),
     "claude_proxy": os.getenv("CLAUDE_PROXY", ""),
     "claude_enable_search": os.getenv("CLAUDE_ENABLE_SEARCH", "true"),
@@ -316,10 +316,10 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "reasoning_model": os.getenv("REASONING_MODEL", "gpt-4o"),
     "cleaning_provider": os.getenv("CLEANING_PROVIDER", "gemini"),
     "cleaning_gemini_api_key": os.getenv("CLEANING_GEMINI_API_KEY", ""),
-    "cleaning_gemini_model": os.getenv("CLEANING_GEMINI_MODEL", "gemini-4-neon"),
+    "cleaning_gemini_model": os.getenv("CLEANING_GEMINI_MODEL", ""),
     "search_provider": os.getenv("SEARCH_PROVIDER", "gemini_search"),
     "search_gemini_api_key": os.getenv("SEARCH_GEMINI_API_KEY", ""),
-    "search_gemini_model": os.getenv("SEARCH_GEMINI_MODEL", "gemini-4-neon"),
+    "search_gemini_model": os.getenv("SEARCH_GEMINI_MODEL", ""),
     "bocha_api_key": os.getenv("BOCHA_API_KEY", ""),
     "search_api_key": os.getenv("SEARCH_API_KEY", ""),
     "default_commission_rate": os.getenv("DEFAULT_COMMISSION_RATE", "0.00025"),

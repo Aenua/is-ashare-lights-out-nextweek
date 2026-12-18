@@ -303,7 +303,31 @@ class Database:
         self._migrate_weekly_reviews_v2()
         self._migrate_stresstest_v3()
         self._migrate_zero_debt_review_v32()
+        self._migrate_single_model_per_provider_v33()
         self.sync_unlogged_predictions_to_usage_events()
+
+    def _migrate_single_model_per_provider_v33(self) -> None:
+        """One-time migration clearing legacy split fast-model defaults so each provider uses its single chosen model."""
+        ts = now_iso()
+        with self.connect() as conn:
+            done_row = conn.execute(
+                "SELECT value FROM app_settings WHERE key = 'migrated_single_model_per_provider_v33'"
+            ).fetchone()
+            if done_row and str(done_row["value"]) == "1":
+                return
+            for k in ("cleaning_gemini_model", "search_gemini_model", "chatgpt_fast_model", "claude_fast_model"):
+                conn.execute(
+                    "UPDATE app_settings SET value = '', updated_at = ? WHERE key = ?",
+                    (ts, k),
+                )
+            conn.execute(
+                """
+                INSERT INTO app_settings (key, value, updated_at)
+                VALUES ('migrated_single_model_per_provider_v33', '1', ?)
+                ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = excluded.updated_at
+                """,
+                (ts,),
+            )
 
     def _migrate_zero_debt_review_v32(self) -> None:
         """Upgrade review & memory tables to V3.2 Zero-Harness-Debt schema and archive legacy V2 dogmatic memories once."""

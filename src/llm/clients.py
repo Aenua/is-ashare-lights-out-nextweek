@@ -1102,6 +1102,60 @@ class OpenAIProviderClient(_BaseOpenAIChatMixin):
         self.proxy = (proxy or "").strip()
         self.enable_search = enable_search
 
+    async def _post_responses_with_sse_keepalive(
+        self,
+        resp_url: str,
+        r_body: dict[str, Any],
+        timeout: float,
+    ) -> tuple[int, str, dict[str, Any] | None]:
+        """Stream OpenAI `/responses` over SSE when `thinking_budget == -1` to prevent idle gateway 504 timeouts.
+        Falls back transparently if an upstream mock or relay returns plain JSON instead of `text/event-stream`.
+        """
+        stream_body = {**r_body, "stream": True}
+        stream_headers = {**self._headers(), "Accept": "text/event-stream"}
+        try:
+            async with httpx.AsyncClient(**self._client_kwargs(timeout)) as client:
+                async with client.stream("POST", resp_url, headers=stream_headers, json=stream_body) as resp:
+                    status = resp.status_code
+                    ctype = (resp.headers.get("content-type") or "").lower()
+                    if status >= 400 or "event-stream" not in ctype:
+                        raw_bytes = await resp.aread()
+                        raw_txt = raw_bytes.decode("utf-8", errors="ignore")
+                        if status < 400:
+                            try:
+                                return status, raw_txt, json.loads(raw_txt)
+                            except Exception:
+                                return status, raw_txt, None
+                        return status, raw_txt, None
+
+                    completed_obj: dict[str, Any] | None = None
+                    delta_chunks: list[str] = []
+                    async for raw_line in resp.aiter_lines():
+                        line = (raw_line or "").strip()
+                        if not line or not line.startswith("data:"):
+                            continue
+                        data_str = line[5:].strip()
+                        if not data_str or data_str == "[DONE]":
+                            continue
+                        try:
+                            ev = json.loads(data_str)
+                        except Exception:
+                            continue
+                        if not isinstance(ev, dict):
+                            continue
+                        ev_type = str(ev.get("type") or "")
+                        if ev_type == "response.completed" and isinstance(ev.get("response"), dict):
+                            completed_obj = ev["response"]
+                        elif ev_type == "response.output_text.delta" and ev.get("delta"):
+                            delta_chunks.append(str(ev["delta"]))
+                    if completed_obj is not None:
+                        return 200, "", completed_obj
+                    if delta_chunks:
+                        return 200, "", {"output_text": "".join(delta_chunks), "usage": {}}
+        except httpx.HTTPError as exc:
+            logger.warning("ChatGPT SSE keepalive stream interrupted (%s), falling back to standard POST.", exc)
+        return 0, "", None
+
     async def generate(
         self,
         system_prompt: str,
@@ -1123,24 +1177,21 @@ class OpenAIProviderClient(_BaseOpenAIChatMixin):
                 "input": user_prompt,
                 "tools": [{"type": "web_search"}],
             }
-            if not self.model.lower().startswith(("o1", "o3", "o4")):
-                r_body["temperature"] = temperature
             if thinking_budget == -1:
+                # OpenAI `/responses` rejects `temperature` whenever `reasoning` is enabled; omit `temperature` up front!
                 r_body["reasoning"] = {"effort": "high"}
-            resp = await _post_with_retry(
-                resp_url,
-                client_kwargs=self._client_kwargs(timeout),
-                headers=self._headers(),
-                json_body=r_body,
-                provider_label="ChatGPT Responses API",
-                max_attempts=2,
-            )
-            if resp.status_code == 400 and (
-                ("temperature" in resp.text.lower() and "temperature" in r_body)
-                or ("reasoning" in resp.text.lower() and "reasoning" in r_body)
-            ):
-                r_body.pop("temperature", None)
-                r_body.pop("reasoning", None)
+            elif not self.model.lower().startswith(("o1", "o3", "o4")):
+                r_body["temperature"] = temperature
+
+            parsed_json: dict[str, Any] | None = None
+            status_code = 0
+            err_text = ""
+            if thinking_budget == -1:
+                status_code, err_text, parsed_json = await self._post_responses_with_sse_keepalive(
+                    resp_url, r_body, timeout
+                )
+
+            if parsed_json is None and (status_code == 0 or (status_code == 400 and "stream" in err_text.lower())):
                 resp = await _post_with_retry(
                     resp_url,
                     client_kwargs=self._client_kwargs(timeout),
@@ -1149,8 +1200,40 @@ class OpenAIProviderClient(_BaseOpenAIChatMixin):
                     provider_label="ChatGPT Responses API",
                     max_attempts=2,
                 )
-            if resp.status_code < 400:
-                text, sources, ws_calls, u = _parse_responses_api_payload(resp.json())
+                status_code = resp.status_code
+                err_text = resp.text
+                if status_code < 400:
+                    parsed_json = resp.json()
+
+            # Stepwise parameter compatibility retry: NEVER drop `reasoning.effort="high"` just because `temperature` failed!
+            for _ in range(2):
+                if parsed_json is not None or status_code != 400:
+                    break
+                err_low = err_text.lower()
+                changed = False
+                if "temperature" in err_low and "temperature" in r_body:
+                    r_body.pop("temperature", None)
+                    changed = True
+                elif "reasoning" in err_low and "reasoning" in r_body:
+                    r_body.pop("reasoning", None)
+                    changed = True
+                if not changed:
+                    break
+                resp = await _post_with_retry(
+                    resp_url,
+                    client_kwargs=self._client_kwargs(timeout),
+                    headers=self._headers(),
+                    json_body=r_body,
+                    provider_label="ChatGPT Responses API",
+                    max_attempts=2,
+                )
+                status_code = resp.status_code
+                err_text = resp.text
+                if status_code < 400:
+                    parsed_json = resp.json()
+
+            if parsed_json is not None:
+                text, sources, ws_calls, u = _parse_responses_api_payload(parsed_json)
                 return LLMResponse(
                     text=text,
                     provider=self.provider_id,
@@ -1163,9 +1246,9 @@ class OpenAIProviderClient(_BaseOpenAIChatMixin):
                     web_search_requests=max(1, ws_calls),
                     grounding_sources=sources,
                 )
-            if _is_fatal_auth_or_model_error(resp.status_code, resp.text):
-                raise RuntimeError(f"ChatGPT API 错误 ({resp.status_code}): {resp.text[:360]}")
-            logger.info("ChatGPT /responses web_search unavailable (%s), falling back to chat + builtin search.", resp.status_code)
+            if _is_fatal_auth_or_model_error(status_code, err_text):
+                raise RuntimeError(f"ChatGPT API 错误 ({status_code}): {err_text[:360]}")
+            logger.info("ChatGPT /responses web_search unavailable (%s), falling back to chat + builtin search.", status_code)
             return await self._generate_with_builtin_search_fallback(
                 system_prompt, user_prompt, temperature=temperature, json_mode=json_mode, timeout=timeout
             )
@@ -2558,12 +2641,13 @@ def _instantiate_provider_llm(
     """Build one of the 8 first-party LLM provider clients for `role` ('reasoning' | 'fast' | 'search')."""
     pid = (provider_id or "gemini").strip().lower()
     if pid == "gemini":
+        primary_gm = (settings.get("gemini_model") or "gemini-4-carbon").strip()
         if role == "reasoning":
             key = (settings.get("gemini_api_key") or "").strip()
-            model = (settings.get("gemini_model") or "gemini-4-carbon").strip()
+            model = primary_gm
         elif role == "fast":
             key = (settings.get("cleaning_gemini_api_key") or settings.get("gemini_api_key") or "").strip()
-            model = (settings.get("cleaning_gemini_model") or "gemini-4-neon").strip()
+            model = (settings.get("cleaning_gemini_model") or "").strip() or primary_gm
         else:
             key = (
                 (settings.get("search_gemini_api_key") or "").strip()
@@ -2573,7 +2657,7 @@ def _instantiate_provider_llm(
             model = (
                 (settings.get("search_gemini_model") or "").strip()
                 or (settings.get("cleaning_gemini_model") or "").strip()
-                or "gemini-4-neon"
+                or primary_gm
             )
         return GeminiClient(
             api_key=key,

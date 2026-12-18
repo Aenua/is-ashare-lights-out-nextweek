@@ -8669,7 +8669,7 @@ function syncAllCustomSelects() {
 }
 
 function enhanceSettingsSelects() {
-  const selects = document.querySelectorAll("#modal-settings select");
+  const selects = document.querySelectorAll("#modal-settings select, #modal-role-routing select");
   selects.forEach((sel) => {
     if (customSelectRegistry.has(sel)) return;
     sel.classList.add("cselect-native");
@@ -9075,6 +9075,8 @@ function renderProviderOptionCards() {
 
   const isCloud = (state.settings?.compute_mode || "byok").toLowerCase() === "cloud" && !!state.settings?.has_cloud_auth_token;
   const activePid = state.settings?.resolved_provider || state.settings?.reasoning_provider || "gemini";
+  const stressPid = state.settings?.resolved_stress_provider || activePid;
+  const isHetero = !isCloud && Boolean(stressPid && stressPid !== activePid);
   const allSpecs = settingsUiState.providers || FALLBACK_PROVIDER_CATALOG;
   const primarySpecs = allSpecs.filter((p) => p.tier === "primary");
   const moreSpecs = allSpecs.filter((p) => p.tier === "more");
@@ -9084,9 +9086,12 @@ function renderProviderOptionCards() {
   const renderCardHtml = (spec) => {
     const configured = hasProviderKeyConfigured(spec);
     const isActiveNow = !isCloud && activePid === spec.id && configured;
+    const isStressNow = !isCloud && isHetero && stressPid === spec.id && configured;
     let statusHtml = "";
     if (isActiveNow) {
-      statusHtml = `<span class="provider-status-pill active-now"><span class="provider-status-dot"></span><span>已启用</span></span>`;
+      statusHtml = `<span class="provider-status-pill active-now"><span class="provider-status-dot"></span><span>${isHetero ? "主推理" : "主模型"}</span></span>`;
+    } else if (isStressNow) {
+      statusHtml = `<span class="provider-status-pill stress-role"><span class="provider-status-dot"></span><span>压测官</span></span>`;
     } else if (configured) {
       statusHtml = `<span class="provider-status-pill">已配置</span>`;
     }
@@ -9094,7 +9099,7 @@ function renderProviderOptionCards() {
     return `
       <button
         type="button"
-        class="provider-option-card ${isActiveNow ? "is-active" : ""}"
+        class="provider-option-card ${isActiveNow || isStressNow ? "is-active" : ""}"
         data-provider-id="${esc(spec.id)}"
       >
         <div class="provider-opt-left">
@@ -9184,74 +9189,18 @@ function setSettingsModalView(viewName) {
   }
 }
 
-function refreshStressCollabSelector(editingSpec, typedKeyVal = null) {
-  const fieldEl = document.getElementById("cfg-stress-collab-field");
-  const selEl = document.getElementById("cfg-stress-provider-select");
-  const hintEl = document.getElementById("cfg-stress-collab-hint");
-  if (!fieldEl || !selEl || !editingSpec) return;
-
-  const allSpecs = settingsUiState.providers || FALLBACK_PROVIDER_CATALOG;
-  const keyText = typedKeyVal !== null ? typedKeyVal : (document.getElementById("cfg-api-key-input")?.value || "").trim();
-  const configuredSpecs = allSpecs.filter((sp) => {
-    if (sp.id === editingSpec.id) {
-      return Boolean(keyText) || hasProviderKeyConfigured(sp);
+function getUnifiedProviderModels(spec) {
+  const merged = [];
+  const seen = new Set();
+  for (const list of [spec?.reasoning_models, spec?.fast_models]) {
+    for (const item of list || []) {
+      if (item && item.id && !seen.has(item.id)) {
+        seen.add(item.id);
+        merged.push(item);
+      }
     }
-    return hasProviderKeyConfigured(sp);
-  });
-  const otherSpecs = configuredSpecs.filter((sp) => sp.id !== editingSpec.id);
-  const savedMode = String(state.settings?.stress_tester_provider || "same").trim().toLowerCase();
-
-  if (otherSpecs.length === 0 && (savedMode === "same" || !savedMode)) {
-    fieldEl.style.display = "none";
-    selEl.innerHTML = `<option value="same">同源压测（与主推理同模型）</option>`;
-    selEl.value = "same";
-    syncCustomSelect(selEl);
-    return;
   }
-
-  const isPrimaryTier = editingSpec.tier === "primary";
-  const opts = [
-    {
-      value: "same",
-      label: `同源满血压测（默认 · 由 ${editingSpec.name} 独立压测）`,
-    },
-    {
-      value: "auto",
-      label: isPrimaryTier
-        ? "智能异构协同（自动匹配另一已配顶级模型交叉压测，下位绝不审上位）"
-        : "智能顶级护航（自动启用已配御三家顶级模型担任压力测试官）",
-    },
-  ];
-  for (const sp of otherSpecs) {
-    const tag = sp.tier === "primary"
-      ? (isPrimaryTier ? "双旗舰异构交叉压测" : "顶级模型护航压测")
-      : (isPrimaryTier ? "手动指定备选压测 · 不建议下位审上位" : "异构交叉压测");
-    opts.push({ value: sp.id, label: `${sp.name}（${tag}）` });
-  }
-
-  selEl.innerHTML = opts.map((o) => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join("");
-  const validVals = new Set(opts.map((o) => o.value));
-  selEl.value = validVals.has(savedMode) ? savedMode : "same";
-  fieldEl.style.display = "flex";
-
-  const updateHint = () => {
-    if (!hintEl) return;
-    const v = selEl.value;
-    if (v === "same") {
-      hintEl.textContent = "节点 3 压测与主推理共享同一无损前缀缓存（90% 缓存折扣），开启无上限深度思考。";
-    } else if (v === "auto") {
-      hintEl.textContent = "系统遵循「下位绝不自动审上位」铁律；若异构通道临时超时或限流，100% 自动无缝回退主模型。";
-    } else {
-      const chosen = allSpecs.find((s) => s.id === v);
-      hintEl.textContent = chosen
-        ? `节点 2 立论与节点 4 终裁由 ${editingSpec.name} 主导，节点 3 满血极限压测交由 ${chosen.name} 独立审计（故障自动回退主模型）。`
-        : "";
-    }
-  };
-  selEl.onchange = updateHint;
-  updateHint();
-  enhanceSettingsSelects();
-  syncCustomSelect(selEl);
+  return merged;
 }
 
 function openProviderConfigView(providerId, originView = "primary") {
@@ -9267,36 +9216,24 @@ function openProviderConfigView(providerId, originView = "primary") {
     }
     keyInp.value = savedKeyVal;
     keyInp.placeholder = spec.key_placeholder || "输入 API Key";
-    keyInp.oninput = () => refreshStressCollabSelector(spec, keyInp.value.trim());
+    keyInp.oninput = null;
   }
 
   const rLabel = document.getElementById("cfg-reasoning-model-label");
-  const fLabel = document.getElementById("cfg-fast-model-label");
   const isVolc = spec.id === "volcengine";
-  if (rLabel) rLabel.textContent = "推理与评估";
-  if (fLabel) fLabel.textContent = "清洗与检索";
+  if (rLabel) rLabel.textContent = "模型选择";
 
   const configured = hasProviderKeyConfigured(spec);
-  const curRModel = state.settings?.[spec.reasoning_model_field] || spec.reasoning_models?.[0]?.id || "";
-  const curFModel = state.settings?.[spec.fast_model_field] || spec.fast_models?.[0]?.id || "";
+  const unifiedModels = getUnifiedProviderModels(spec);
+  const curRModel = state.settings?.[spec.reasoning_model_field] || unifiedModels[0]?.id || "";
   populateDynamicModelSelect(
     "cfg-reasoning-model-select",
     "cfg-reasoning-model-input",
-    spec.reasoning_models,
+    unifiedModels,
     curRModel,
     isVolc ? "输入豆包模型名或 ep-xxxx 接入点 ID" : `输入 ${spec.name} 模型 ID`,
     configured
   );
-  populateDynamicModelSelect(
-    "cfg-fast-model-select",
-    "cfg-fast-model-input",
-    spec.fast_models,
-    curFModel,
-    isVolc ? "输入豆包模型名或 ep-xxxx 接入点 ID" : `输入 ${spec.name} 模型 ID`,
-    configured
-  );
-
-  refreshStressCollabSelector(spec);
 
   const foldWrap = document.getElementById("cfg-baseurl-fold");
   const baseInp = document.getElementById("cfg-baseurl-input");
@@ -9610,7 +9547,6 @@ document.getElementById("btn-settings-footer-back")?.addEventListener("click", h
 
 [
   ["cfg-reasoning-model-select", "cfg-reasoning-model-input"],
-  ["cfg-fast-model-select", "cfg-fast-model-input"],
 ].forEach(([selId, inpId]) => {
   const sel = document.getElementById(selId);
   const inp = document.getElementById(inpId);
@@ -9630,12 +9566,14 @@ document.getElementById("btn-settings-footer-back")?.addEventListener("click", h
 function showConnErrorModal(results) {
   const container = document.getElementById("conn-error-body");
   if (!container) return;
-  const specs = [
-    ["推理与评估", results?.gemini],
-    ["清洗与检索", results?.deepseek],
-    ["原生联网搜索", results?.bocha],
+  const rawSpecs = [
+    [results?.gemini?.label || "主模型连接", results?.gemini],
+    ...(results?.stress_tester ? [[results.stress_tester.label || "压力测试模型", results.stress_tester]] : []),
+    ...(results?.deepseek && !results.deepseek.skipped ? [[results.deepseek.label || "辅助清洗通道", results.deepseek]] : []),
+    [results?.bocha?.label || "原生联网检索", results?.bocha],
   ];
-  container.innerHTML = specs
+  container.innerHTML = rawSpecs
+    .filter(([, r]) => r != null)
     .map(([label, r]) => {
       const ok = !!r?.ok;
       const statusText = ok
@@ -9667,34 +9605,44 @@ document.getElementById("settings-form").addEventListener("submit", async (e) =>
   const apiKeyVal = (document.getElementById("cfg-api-key-input")?.value || "").trim();
   const rSel = document.getElementById("cfg-reasoning-model-select");
   const rInp = document.getElementById("cfg-reasoning-model-input");
-  const fSel = document.getElementById("cfg-fast-model-select");
-  const fInp = document.getElementById("cfg-fast-model-input");
-  const rModelVal = ((rSel?.value === "__custom__" ? rInp?.value : rSel?.value) || "").trim();
-  const fModelVal = ((fSel?.value === "__custom__" ? fInp?.value : fSel?.value) || "").trim();
+  const unifiedModelVal = (
+    ((rSel?.value === "__custom__" ? rInp?.value : rSel?.value) || "").trim() ||
+    spec.reasoning_models?.[0]?.id ||
+    ""
+  );
   const baseUrlVal = (document.getElementById("cfg-baseurl-input")?.value || "").trim() || spec.default_base_url;
 
-  const stressProvVal = (document.getElementById("cfg-stress-provider-select")?.value || "same").trim();
+  // Decoupled save rule:
+  // Only auto-assign `reasoning_provider = spec.id` if NO active configured primary provider exists yet,
+  // or if the user is editing the currently active primary provider itself!
+  const curActivePid = state.settings?.resolved_provider || state.settings?.reasoning_provider || "gemini";
+  const curActiveSpec = getProviderSpec(curActivePid);
+  const hasActivePrimaryConfigured = hasProviderKeyConfigured(curActiveSpec);
+  const shouldActivateAsPrimary = !hasActivePrimaryConfigured || curActivePid === spec.id;
 
   const values = {
-    compute_mode: "byok",
-    reasoning_provider: spec.id,
-    stress_tester_provider: stressProvVal || "same",
-    cleaning_provider: spec.id,
-    search_provider: spec.search_provider_id || "native_search",
     [spec.api_key_field]: apiKeyVal,
-    [spec.reasoning_model_field]: rModelVal || spec.reasoning_models?.[0]?.id || "",
-    [spec.fast_model_field]: fModelVal || spec.fast_models?.[0]?.id || "",
+    [spec.reasoning_model_field]: unifiedModelVal,
+    [spec.fast_model_field]: unifiedModelVal,
     [spec.base_url_field]: baseUrlVal,
     [spec.proxy_field]: state.settings?.[spec.proxy_field] ?? "",
     [spec.enable_search_field]: state.settings?.[spec.enable_search_field] ?? "true",
   };
 
+  if (shouldActivateAsPrimary) {
+    values.compute_mode = "byok";
+    values.reasoning_provider = spec.id;
+    values.cleaning_provider = spec.id;
+    values.search_provider = spec.search_provider_id || "native_search";
+  }
+
   if (spec.id === "gemini") {
     values.cleaning_gemini_api_key = "";
     values.search_gemini_api_key = "";
-    values.search_gemini_model = values.cleaning_gemini_model;
+    values.cleaning_gemini_model = unifiedModelVal;
+    values.search_gemini_model = unifiedModelVal;
   } else if (spec.id === "deepseek") {
-    values.deepseek_model = values.deepseek_fast_model;
+    values.deepseek_model = unifiedModelVal;
   }
 
   if (saveBtn) {
@@ -9704,26 +9652,171 @@ document.getElementById("settings-form").addEventListener("submit", async (e) =>
   try {
     const res = await api("/api/settings/verify-and-save", {
       method: "POST",
-      body: JSON.stringify({ values }),
+      body: JSON.stringify({ values, verify_provider_id: spec.id }),
     });
     if (res.ok && res.saved) {
       await loadSettings({ resetToPrimary: true });
       await loadUsageSummary();
-      closeModal("modal-settings");
-      showToast(`${spec.name} 已保存并启用`);
+      if (shouldActivateAsPrimary) {
+        showToast(`${spec.name} (${unifiedModelVal}) 已保存并设为主模型`);
+      } else {
+        showToast(`${spec.name} API 已保存（可在右上角「⋯ → 主模型与压测」分配角色）`);
+      }
     } else {
       showConnErrorModal(res.results || {});
     }
   } catch (err) {
     showConnErrorModal({
-      gemini: { ok: false, message: err.message || "验证请求失败" },
-      deepseek: { ok: true, skipped: true, message: "未执行" },
+      gemini: { ok: false, label: `${spec.name} 模型连接`, message: err.message || "验证请求失败" },
       bocha: { ok: true, skipped: true, message: "未执行" },
     });
   } finally {
     if (saveBtn) {
       saveBtn.disabled = false;
-      saveBtn.textContent = "保存并启用";
+      saveBtn.textContent = "保存配置";
+    }
+  }
+});
+
+function populateRoleRoutingModal() {
+  const pSel = document.getElementById("routing-primary-provider-select");
+  const sSel = document.getElementById("routing-stress-provider-select");
+  const noteEl = document.getElementById("routing-collab-summary");
+  const saveBtn = document.getElementById("btn-save-role-routing");
+  if (!pSel || !sSel) return;
+
+  const allSpecs = settingsUiState.providers || FALLBACK_PROVIDER_CATALOG;
+  const configuredSpecs = allSpecs.filter((sp) => hasProviderKeyConfigured(sp));
+
+  if (configuredSpecs.length === 0) {
+    pSel.innerHTML = `<option value="">请先返回配置至少 1 个 API Key</option>`;
+    sSel.innerHTML = `<option value="same">跟随主模型</option>`;
+    if (saveBtn) saveBtn.disabled = true;
+    if (noteEl) {
+      noteEl.textContent = "当前尚未保存任何服务商 API Key；请先在「模型和费用」列表中点击任意模型服务商填写并保存 API Key。";
+    }
+    enhanceSettingsSelects();
+    syncCustomSelect(pSel);
+    syncCustomSelect(sSel);
+    return;
+  }
+
+  if (saveBtn) saveBtn.disabled = false;
+  const curPrimary = state.settings?.resolved_provider || state.settings?.reasoning_provider || configuredSpecs[0].id;
+  const curStressRaw = String(state.settings?.stress_tester_provider || "same").trim().toLowerCase();
+
+  const modelOf = (sp) => state.settings?.[sp.reasoning_model_field] || sp.reasoning_models?.[0]?.id || "";
+  pSel.innerHTML = configuredSpecs
+    .map((sp) => `<option value="${esc(sp.id)}">${esc(sp.name)} · ${esc(modelOf(sp))}</option>`)
+    .join("");
+  pSel.value = configuredSpecs.some((sp) => sp.id === curPrimary) ? curPrimary : configuredSpecs[0].id;
+
+  const rebuildStressOptions = (keepVal = null) => {
+    const chosenP = getProviderSpec(pSel.value);
+    const otherSpecs = configuredSpecs.filter((sp) => sp.id !== chosenP.id);
+    const sOpts = [
+      { value: "same", label: `跟随主模型（由 ${chosenP.name} 同源满血压测）` },
+    ];
+    if (otherSpecs.length > 0) {
+      sOpts.push({
+        value: "auto",
+        label: "智能异构协同（自动匹配另一已配顶级模型交叉压测）",
+      });
+      for (const sp of otherSpecs) {
+        const tag =
+          sp.tier === "primary" && chosenP.tier === "primary"
+            ? "双旗舰异构压测"
+            : sp.tier === "primary"
+            ? "顶级模型护航"
+            : chosenP.tier === "primary"
+            ? "下位压测 · 不建议"
+            : "异构交叉压测";
+        sOpts.push({ value: sp.id, label: `${sp.name} · ${modelOf(sp)}（${tag}）` });
+      }
+    }
+    sSel.innerHTML = sOpts.map((o) => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join("");
+    const targetVal = keepVal !== null ? keepVal : curStressRaw;
+    const allowed = new Set(sOpts.map((o) => o.value));
+    sSel.value = allowed.has(targetVal) && targetVal !== chosenP.id ? targetVal : "same";
+    syncCustomSelect(sSel);
+    updateNote();
+  };
+
+  const updateNote = () => {
+    if (!noteEl) return;
+    const pSpec = getProviderSpec(pSel.value);
+    const sVal = sSel.value;
+    const pModel = modelOf(pSpec);
+    if (sVal === "same" || sVal === pSpec.id) {
+      noteEl.textContent = `全流程单模型统一驱动：立论、节点 3 无上限满血压测、终裁、周中巡检与周末复盘均由 ${pSpec.name} (${pModel}) 执行，共享无损卷宗前缀缓存。`;
+    } else if (sVal === "auto") {
+      noteEl.textContent = `智能异构协同：主推理由 ${pSpec.name} (${pModel}) 负责，系统自动指派另一已配顶级模型独立执行节点 3 满血压测（下位绝不自动审上位，异常自动无缝回退主模型）。`;
+    } else {
+      const sSpec = getProviderSpec(sVal);
+      const sModel = modelOf(sSpec);
+      noteEl.textContent = `异构双模交叉压测：采集策展、节点 2 立论、节点 4/5 终裁及复盘由 ${pSpec.name} (${pModel}) 主导；节点 3 反事实极限压测交由 ${sSpec.name} (${sModel}) 独立联网审计（异常自动回退主模型）。`;
+    }
+  };
+
+  pSel.onchange = () => rebuildStressOptions(sSel.value);
+  sSel.onchange = updateNote;
+
+  enhanceSettingsSelects();
+  syncCustomSelect(pSel);
+  rebuildStressOptions(curStressRaw);
+}
+
+document.getElementById("role-routing-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const pSel = document.getElementById("routing-primary-provider-select");
+  const sSel = document.getElementById("routing-stress-provider-select");
+  const saveBtn = document.getElementById("btn-save-role-routing");
+  const primaryId = (pSel?.value || "").trim();
+  if (!primaryId) {
+    showToast("请先配置至少一个模型的 API Key");
+    return;
+  }
+  const pSpec = getProviderSpec(primaryId);
+  const stressVal = (sSel?.value || "same").trim();
+  const values = {
+    compute_mode: "byok",
+    reasoning_provider: pSpec.id,
+    cleaning_provider: pSpec.id,
+    search_provider: pSpec.search_provider_id || "native_search",
+    stress_tester_provider: stressVal === pSpec.id ? "same" : stressVal || "same",
+  };
+
+  if (saveBtn) {
+    saveBtn.disabled = true;
+    saveBtn.textContent = "验证分工中...";
+  }
+  try {
+    const res = await api("/api/settings/verify-and-save", {
+      method: "POST",
+      body: JSON.stringify({ values }),
+    });
+    if (res.ok && res.saved) {
+      closeModal("modal-role-routing");
+      await loadSettings({ resetToPrimary: true });
+      await loadUsageSummary();
+      const resolvedStress = res.settings?.resolved_stress_provider || pSpec.id;
+      const sSpec = getProviderSpec(resolvedStress);
+      const msg =
+        resolvedStress !== pSpec.id
+          ? `模型分工已生效：主推理 ${pSpec.name} + 压测官 ${sSpec.name}`
+          : `模型分工已生效：${pSpec.name} 全流程驱动`;
+      showToast(msg);
+    } else {
+      showConnErrorModal(res.results || {});
+    }
+  } catch (err) {
+    showConnErrorModal({
+      gemini: { ok: false, label: "模型分工校验", message: err.message || "验证请求失败" },
+    });
+  } finally {
+    if (saveBtn) {
+      saveBtn.disabled = false;
+      saveBtn.textContent = "保存并应用";
     }
   }
 });
@@ -9751,13 +9844,19 @@ document.getElementById("fees-form").addEventListener("submit", async (e) => {
   }
 });
 
-// Settings Header Top-Right More Menu (⋯ -> A股默认交易费率)
+// Settings Header Top-Right More Menu (⋯ -> 主模型与压测 / A股默认交易费率)
 const settingsMoreBtn = document.getElementById("btn-settings-more");
 const settingsMoreMenu = document.getElementById("settings-more-menu");
 if (settingsMoreBtn && settingsMoreMenu) {
   settingsMoreBtn.addEventListener("click", (e) => {
     e.stopPropagation();
     settingsMoreMenu.classList.toggle("open");
+  });
+  document.getElementById("btn-open-role-routing")?.addEventListener("click", async () => {
+    settingsMoreMenu.classList.remove("open");
+    await loadSettings();
+    populateRoleRoutingModal();
+    openModal("modal-role-routing");
   });
   document.getElementById("btn-open-fees").addEventListener("click", async () => {
     settingsMoreMenu.classList.remove("open");
@@ -10181,6 +10280,11 @@ document.addEventListener("keydown", (e) => {
     const topErr = document.getElementById("modal-conn-error");
     if (topErr && topErr.classList.contains("open")) {
       topErr.classList.remove("open");
+      return;
+    }
+    const routingModal = document.getElementById("modal-role-routing");
+    if (routingModal && routingModal.classList.contains("open")) {
+      routingModal.classList.remove("open");
       return;
     }
     const feesModal = document.getElementById("modal-fees");

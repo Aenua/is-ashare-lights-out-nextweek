@@ -251,13 +251,15 @@ def summarize_token_usage_record(
     }
     search = {"calls": 0, "cost_cny": 0.0, "provider": "bocha"}
 
+    reasoning_models: list[str] = []
+    cleaning_models: list[str] = []
     calls = data.get("calls") or []
     for c in calls:
         if not isinstance(c, dict):
             continue
         stage = str(c.get("stage") or "").lower()
         prov = str(c.get("provider") or "").lower()
-        model = str(c.get("model") or "")
+        model = str(c.get("model") or "").strip()
         pt = int(c.get("prompt_tokens") or 0)
         ct = int(c.get("completion_tokens") or 0)
         tt = int(c.get("total_tokens") or (pt + ct))
@@ -267,8 +269,10 @@ def summarize_token_usage_record(
 
         if stage in _CLEANING_STAGES or (not stage and prov == "deepseek"):
             target = cleaning
+            seen_list = cleaning_models
         else:
             target = reasoning
+            seen_list = reasoning_models
         target["prompt_tokens"] += pt
         target["completion_tokens"] += ct
         target["total_tokens"] += tt
@@ -276,8 +280,9 @@ def summarize_token_usage_record(
         target["thoughts_tokens"] += thoughts
         target["calls"] += 1
         target["cost_cny"] = round(target["cost_cny"] + cost, 5)
-        if model:
-            target["model"] = model
+        if model and model not in seen_list:
+            seen_list.append(model)
+            target["model"] = " + ".join(seen_list)
 
     # Fallback if a record only has `by_provider` without detailed `calls`
     if not calls and isinstance(data.get("by_provider"), dict):

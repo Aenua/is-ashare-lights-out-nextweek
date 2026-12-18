@@ -1363,6 +1363,146 @@ def test_desktop_cloud_compute_auth_and_gateway_routing(tmp_path):
     assert r_cli.last_balance_credits == 5128
 
 
+def test_decoupled_provider_save_heterogeneous_connectivity_and_multi_model_pricing(tmp_path, monkeypatch):
+    """Verify:
+    1) Single-model per provider routing (unified model governs reasoning, cleaning & search when split fast model is blank);
+    2) Scoped `verify_provider_id` saves a 2nd provider's API key (ChatGPT) WITHOUT overwriting active Primary (Gemini);
+    3) Heterogeneous role routing (`reasoning_provider=gemini`, `stress_tester_provider=chatgpt`) pings BOTH Gemini AND ChatGPT,
+       blocking save when ChatGPT key is invalid and succeeding when both respond;
+    4) Multi-model cost summary preserves both `gemini-4-carbon + gpt-6.3-astra` in the displayed model label.
+    """
+    from src.llm.clients import LLMResponse, build_clients_from_settings
+    from src.llm.pricing import summarize_token_usage_record
+
+    # 1. Single-model per provider routing
+    r_cli, c_cli, s_cli = build_clients_from_settings(
+        {
+            "reasoning_provider": "gemini",
+            "gemini_api_key": "AIza-single-key",
+            "gemini_model": "gemini-4-carbon",
+            "cleaning_gemini_model": "",
+            "search_gemini_model": "",
+        }
+    )
+    assert r_cli.model == "gemini-4-carbon"
+    assert c_cli.model == "gemini-4-carbon"
+    assert s_cli.model == "gemini-4-carbon"
+
+    # 2. Scoped `verify_provider_id='chatgpt'` saves ChatGPT credentials without hijacking active Gemini primary
+    client = _make_client(tmp_path)
+    client.put(
+        "/api/settings",
+        json={
+            "values": {
+                "compute_mode": "byok",
+                "reasoning_provider": "gemini",
+                "cleaning_provider": "gemini",
+                "search_provider": "gemini_search",
+                "gemini_api_key": "AIza-valid-gemini",
+                "gemini_model": "gemini-4-carbon",
+            }
+        },
+    )
+
+    class _StubCli:
+        def __init__(self, pid: str, key: str, model: str, fail: bool = False):
+            self.provider_id = pid
+            self.provider_label = "ChatGPT" if pid == "chatgpt" else "Gemini"
+            self.api_key = key
+            self.model = model
+            self.base_url = "https://example.test"
+            self.enable_search = False
+            self._fail = fail
+
+        async def generate(self, **kwargs):
+            if self._fail:
+                raise RuntimeError("ChatGPT API 错误 (401): invalid_api_key")
+            return LLMResponse(text="OK", provider=self.provider_id, model=self.model)
+
+    class _DisabledSearch:
+        enabled = False
+
+    def _fake_build(s: dict):
+        pid = s.get("reasoning_provider", "gemini")
+        if pid == "chatgpt":
+            k = s.get("chatgpt_api_key", "")
+            c = _StubCli("chatgpt", k, s.get("chatgpt_model", "gpt-6.3-astra"), fail=(k == "sk-bad"))
+            return c, c, _DisabledSearch()
+        k = s.get("gemini_api_key", "")
+        c = _StubCli("gemini", k, s.get("gemini_model", "gemini-4-carbon"))
+        return c, c, _DisabledSearch()
+
+    def _fake_stress(s: dict, primary):
+        sp = s.get("stress_tester_provider", "same")
+        if sp == "chatgpt":
+            k = s.get("chatgpt_api_key", "")
+            return _StubCli("chatgpt", k, s.get("chatgpt_model", "gpt-6.3-astra"), fail=(k == "sk-bad")), "chatgpt", True
+        return primary, "gemini", False
+
+    monkeypatch.setattr("src.app.server.build_clients_from_settings", _fake_build)
+    monkeypatch.setattr("src.app.server.build_stress_tester_client_from_settings", _fake_stress)
+
+    r_chat_save = client.post(
+        "/api/settings/verify-and-save",
+        json={
+            "values": {
+                "chatgpt_api_key": "sk-good-openai-key",
+                "chatgpt_model": "gpt-6.3-astra",
+                "chatgpt_fast_model": "gpt-6.3-astra",
+            },
+            "verify_provider_id": "chatgpt",
+        },
+    )
+    assert r_chat_save.status_code == 200
+    assert r_chat_save.json()["ok"] is True and r_chat_save.json()["saved"] is True
+    cur_s = client.app.state.db.get_all_settings()
+    assert cur_s["reasoning_provider"] == "gemini"  # Primary stayed Gemini!
+    assert cur_s["chatgpt_api_key"] == "sk-good-openai-key"
+
+    # 3. Heterogeneous role assignment pings BOTH Gemini and ChatGPT (blocks bad ChatGPT key, allows valid pair)
+    r_bad_role = client.post(
+        "/api/settings/verify-and-save",
+        json={
+            "values": {
+                "reasoning_provider": "gemini",
+                "stress_tester_provider": "chatgpt",
+                "chatgpt_api_key": "sk-bad",
+            }
+        },
+    )
+    assert r_bad_role.json()["ok"] is False
+    assert r_bad_role.json()["saved"] is False
+    assert r_bad_role.json()["results"]["stress_tester"]["ok"] is False
+
+    r_good_role = client.post(
+        "/api/settings/verify-and-save",
+        json={
+            "values": {
+                "reasoning_provider": "gemini",
+                "stress_tester_provider": "chatgpt",
+            }
+        },
+    )
+    assert r_good_role.json()["ok"] is True and r_good_role.json()["saved"] is True
+    assert r_good_role.json()["results"]["stress_tester"]["ok"] is True
+    assert r_good_role.json()["settings"]["resolved_stress_provider"] == "chatgpt"
+
+    # 4. Multi-model cost label joins distinct reasoning models cleanly
+    sum_hetero = summarize_token_usage_record(
+        {
+            "calls": [
+                {"stage": "thesis_architect", "provider": "gemini", "model": "gemini-4-carbon", "prompt_tokens": 20000, "completion_tokens": 2000},
+                {"stage": "stress_tester", "provider": "chatgpt", "model": "gpt-6.3-astra", "prompt_tokens": 22000, "completion_tokens": 3000},
+                {"stage": "regime_arbiter", "provider": "gemini", "model": "gemini-4-carbon", "prompt_tokens": 24000, "completion_tokens": 2000},
+            ],
+            "search": {"calls": 4, "provider": "gemini_search", "by_provider": {"gemini_search": 3, "chatgpt_search": 1}},
+        }
+    )
+    assert sum_hetero["gemini"]["model"] == "gemini-4-carbon + gpt-6.3-astra"
+    assert sum_hetero["total_cost_cny"] > 0
+
+
+
 
 
 

@@ -1195,18 +1195,48 @@ async def run_midweek_revision(
         else await build_stock_evidence_packet(code, stock_name=name, db=db, use_cache=False)
     )
 
+    latest_close_date = (
+        str((packet.get("technicals") or {}).get("as_of_date") or "").strip()
+        or str((packet.get("quote") or {}).get("quote_time") or "")[:8]
+    )
+    if len(latest_close_date) == 8 and latest_close_date.isdigit():
+        latest_close_date = f"{latest_close_date[:4]}-{latest_close_date[4:6]}-{latest_close_date[6:8]}"
+    time_ctx = infer_target_week_context(
+        now_dt=datetime.now(),
+        latest_close_date=latest_close_date or None,
+        explicit_week_label=str(orig.get("week_label") or ""),
+    )
+    iso_week = time_ctx["iso_week"]
+
+    # Temporal Leakage Guard: strip any [H#] falsification cards originating from >= iso_week
+    if iso_week:
+        packet = dict(packet)
+        packet["evidence_items"] = [
+            ev
+            for ev in (packet.get("evidence_items") or [])
+            if not (
+                isinstance(ev, dict)
+                and ev.get("source") == "empirical_miss_ledger"
+                and str(ev.get("origin_week") or "").strip()
+                and str(ev.get("origin_week") or "").strip() >= iso_week
+            )
+        ]
+
     from src.prompts_registry import parse_prompt_overrides
+    from src.tracking.review import build_stock_calibration_telemetry
 
     rev_overrides = parse_prompt_overrides(settings)
     search_prov_rev = (settings.get("search_provider") or "gemini_search").strip().lower()
     tracker = TokenTracker(search_provider=search_prov_rev)
     orig_arb = orig.get("arbiter") or orig.get("judge_r2") or {}
+    calibration_telemetry = build_stock_calibration_telemetry(db, code, target_iso_week=iso_week)
+    telem_tail = f"\n\n{calibration_telemetry['prompt_block']}" if calibration_telemetry.get("prompt_block") else ""
     rev_user = (
         f"标的：{name}({code})，周期：{orig['week_label']}\n"
         f"用户触发修正备注：{user_note or '周中动态复评'}\n\n"
         f"【原始 v{orig['version']} 推演结论】\n"
         f"{json.dumps({'architecture_ver': orig.get('architecture_ver') or 'mad_v2', 'lights_rating': orig['lights_rating'], 'expected_direction': orig['expected_direction'], 'expected_low_pct': orig['expected_low_pct'], 'expected_high_pct': orig['expected_high_pct'], 'support_price': orig['support_price'], 'resistance_price': orig['resistance_price'], 'invalidation_triggers': orig['invalidation_triggers'], 'thesis': orig.get('thesis') or {}, 'stress_test': orig.get('stress_test') or {}, 'arbiter': orig_arb}, ensure_ascii=False)}\n\n"
-        f"【最新多源事实证据】\n{format_evidence_text(packet)}"
+        f"【最新多源事实证据】\n{format_evidence_text(packet)}{telem_tail}"
     )
 
     primary_pid = str(getattr(gemini_client, "provider_id", settings.get("reasoning_provider", "gemini")) or "gemini").strip().lower()
@@ -1237,23 +1267,14 @@ async def run_midweek_revision(
         ).fetchone()
     next_version = int((max_ver_row["mv"] if max_ver_row and max_ver_row["mv"] else orig["version"]) + 1)
 
-    latest_close_date = (
-        str((packet.get("technicals") or {}).get("as_of_date") or "").strip()
-        or str((packet.get("quote") or {}).get("quote_time") or "")[:8]
-    )
-    if len(latest_close_date) == 8 and latest_close_date.isdigit():
-        latest_close_date = f"{latest_close_date[:4]}-{latest_close_date[4:6]}-{latest_close_date[6:8]}"
-    time_ctx = infer_target_week_context(
-        now_dt=datetime.now(),
-        latest_close_date=latest_close_date or None,
-        explicit_week_label=str(orig.get("week_label") or ""),
-    )
-
     last_price = _safe_float((packet.get("quote") or {}).get("price") or (packet.get("technicals") or {}).get("last_close"))
     had_explicit_scenarios = bool(isinstance(revised_verdict.get("scenarios"), list) and revised_verdict.get("scenarios"))
     price_limits = compute_ashare_price_limits(packet, time_ctx=time_ctx)
     revised_verdict = enforce_verdict_guardrails(revised_verdict, packet, time_ctx=time_ctx)
     bayesian_prior = compute_bayesian_base_rate(packet, time_ctx=time_ctx)
+    bayesian_prior["calibration_telemetry"] = {
+        k: v for k, v in calibration_telemetry.items() if k != "prompt_block"
+    }
     bayesian_prior_meta = {k: v for k, v in bayesian_prior.items() if k != "prompt_block"}
     payoff_ledger = compute_bayesian_payoff_ledger(
         revised_verdict.get("scenarios") or [],
