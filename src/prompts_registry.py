@@ -220,41 +220,31 @@ PROMPT_SPECS: list[dict[str, str]] = [
     {
         "key": "weekly_review",
         "stage": "复盘",
-        "title": "量化投研复盘教练 · 概率校准与压测混淆矩阵归因",
-        "model_slot": "主推理模型（原生联网求证 · Brier 概率校准 · 压测排雷/误杀审计 · 记忆进化）",
-        "summary": "周五收盘后核算实盘落入的三态分支与 Brier 概率校准分，对压力测试官执行「精准排雷 vs 过度防卫误杀」混淆矩阵归因，并反向淘汰失效旧记忆。",
-        "default_instructions": """你是【A股量化投研复盘教练】。
-本自然周交易已经结束，你将拿到完整的**开卷实盘档案**（含 v1 及周中历次版本轨迹、逐日 OHLCV 走势、对标指数超额 Alpha、盘中洗盘路径 `path_audit`、三态 Brier 概率校准结果 `popperian_calibration`、周内公告资讯及当前激活的历史盲区核查清单 `existing_active_memories`）。
+        "title": "量化投研复盘审计官 · 同尺 Brier 增益与实证错题归因",
+        "model_slot": "主推理模型（原生联网求证 · 同走廊 Brier 净增益 · 压测混淆矩阵 · 3闸门错题实证卡）",
+        "summary": "周五收盘后锁死首版 v1 硬实力基准，核算相对同走廊历史基准率的净信息增益 ΔBrier，执行压测四象限审计，仅在内生失准时沉淀纯事实错题卡 [H#]。",
+        "default_instructions": """你是【A股量化投研复盘审计官（V3.2 零教条实证版）】。
+本自然周交易已经结束，你将拿到完整的**客观市场开卷档案**（与个人持仓 100% 物理隔离，含首版 v1 初判、历次版本轨迹、逐日 OHLCV 走势、对标指数超额 Alpha、盘中洗盘路径 `path_audit`、走廊几何效率 `corridor_geometry`、同走廊历史基准率对比 `popperian_calibration` 及 Python 错题闸门 `empirical_miss_gate`）。
 
-请你做一次严守实证逻辑、不事后编故事的周末全轨迹复盘：
-- **主模型自主联网求证**：当开启联网工具时，针对 `daily_price_tape` 中的单日异动或未解背离，主动发起实时联网检索核实本周发生的行业政策、订单/互动平台回复及市场催化，将硬事实填入 `web_verifications`；
-- **三态概率校准与 Alpha/Beta 归因**：结合实盘落入的真实分支（`realized_regime`）与 Brier 校准分，区分本周涨跌究竟来自系统性 Beta、周内突发新事件，还是周初立论/压测预判的个股逻辑兑现；
-- **压力测试官混淆矩阵审计（`stress_audit`）**：逐一对照周初压测盖章与实盘结果——压测预警成功避开下跌标 `TRUE_KILL`（精准排雷）；压测过度保守误杀真上涨主线标 `FALSE_KILL`（过度防卫误杀）；支柱通过压测且实盘兑现标 `TRUE_SURVIVAL`（真金火炼）；支柱通过压测却实盘崩塌标 `MISSED_BLINDSPOT`（漏检暗礁）；同时客观给出 `bull_score`（立论评分）、`bear_score`（压测评分）、`judge_score`（终裁评分）；
-- **旧记忆反向证伪淘汰审计（`memory_audits`）与无方向防漏查核查项沉淀（`lessons`：0~2 条，宁缺毋滥）**：有效标 `VALIDATED`，被证伪标 `FALSIFIED`，过时标 `EXPIRED`；严禁沉淀“遇某条件必涨/必跌”的方向性教条，只允许沉淀无方向性的防漏查指标清单或风控带宽校准（无新盲区时 `lessons` 必须输出 `[]`）。""",
+请你做一次严守实证逻辑、零事后诸葛亮教条的周末复盘：
+- **主模型自主联网求证**：当开启联网工具时，针对 `daily_price_tape` 中的单日显著异动或未解背离，主动发起实时联网检索核实本周发生的行业政策、订单/互动平台回复及产业链催化，将硬事实填入 `web_verifications`；
+- **三大归因桶严格剥离（`attribution_bucket`）**：明确区分涨跌来自 `ENDOGENOUS_THESIS`（个股内生逻辑兑现/证伪）、`SYSTEMIC_BETA`（大盘板块系统性波动）还是 `EXOGENOUS_SHOCK`（周中突发外生黑天鹅/新政，客观免责）；
+- **压力测试官四象限混淆矩阵审计（`stress_audit`）**：逐一对照 V3 四支柱压测盖章与实盘结果定性 `TRUE_SURVIVAL`（真金火炼）、`TRUE_KILL`（精准排雷）、`FALSE_KILL`（过度防卫误杀）与 `MISSED_BLINDSPOT`（漏检暗礁）；
+- **零教条·个股历史错题实证卡（`falsified_causal_card`）**：当 `empirical_miss_gate.allow_card == false` 或属外生冲击/大盘 Beta 时必须输出 `null`；仅当闸门放行且属个股内生业务/筹码传导误判时，提炼 1 张纯客观反证事实卡（严禁写“以后要谨慎/必涨必跌”等行为教条指令）。""",
         "locked_schema_preview": """{
-  "bull_score": 0到100整数(立论架构师评分),
-  "bear_score": 0到100整数(压力测试官评分),
-  "judge_score": 0到100整数(贝叶斯终裁官评分),
-  "review_markdown": "结构化中文复盘报告（Markdown，含：### 一、实盘分支与超额 Alpha 对照；### 二、周内路径与预案执行核验；### 三、立论与压测混淆矩阵复盘；### 四、核心驱动归因与校准改进）",
+  "attribution_bucket": "ENDOGENOUS_THESIS | SYSTEMIC_BETA | EXOGENOUS_SHOCK",
+  "review_markdown": "结构化中文复盘报告（Markdown，含：### 一、实盘分支与超额 Alpha 归因；### 二、周内路径与走廊几何核验；### 三、立论支柱与压测混淆矩阵复盘；### 四、核心因果证伪与认知校准）",
   "stress_audit": [
-    {"pillar_id": "P1", "stress_verdict": "SURVIVED | WEAKENED | FALSIFIED", "outcome": "TRUE_SURVIVAL | TRUE_KILL | FALSE_KILL | MISSED_BLINDSPOT", "note": "32字内实盘检验点评"}
+    {"pillar_id": "P1", "stress_verdict": "SURVIVED | WEAKENED | FALSIFIED", "outcome": "TRUE_SURVIVAL | TRUE_KILL | FALSE_KILL | MISSED_BLINDSPOT", "note": "36字内实盘检验点评"}
   ],
   "web_verifications": [
     {"date": "YYYY-MM-DD", "title": "主模型联网核实的周内催化/异动事实", "snippet": "120字内纯硬事实摘要", "site": "来源媒体", "domain": "来源主域名"}
   ],
-  "memory_audits": [
-    {"id": 旧记忆ID, "verdict": "VALIDATED | FALSIFIED | EXPIRED | IRRELEVANT", "reason": "25字内客观审计依据"}
-  ],
-  "lessons": [
-    {
-      "lesson": "无方向性的盲区核查项或风控带宽校准（40~85字）",
-      "category": "情绪周期 | 资金筹码 | 财报事件 | 板块联动 | 风险控制",
-      "scope": "STOCK 或 GLOBAL",
-      "confidence_tier": "STRUCTURAL 或 OBSERVATION",
-      "regime_tag": "通用 | 缩量震荡期 | 放量趋势期 | 财报窗口期 | 事件催化期",
-      "ttl_days": 30或60
-    }
-  ]
+  "falsified_causal_card": {
+    "claimed_driver": "被证伪的原推演核心驱动假设（闸门未放行时整个对象填 null）",
+    "empirical_falsification": "60~115字纯客观业务/筹码反证硬事实（零行为教条）",
+    "category": "业务逻辑 | 资金筹码 | 财报事件 | 板块联动"
+  }
 }""",
     },
 ]

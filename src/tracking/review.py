@@ -1,4 +1,6 @@
-"""Weekend objective review, benchmark alpha, path-dependency audit, and anti-overfitting memory loop."""
+"""V3.2 Zero-Harness-Debt Weekend Review: Matched-Boundary Brier Skill, Corridor Geometry,
+3-Gate Empirical Miss Ledger [H1..H3], and Pure Python Calibration Telemetry (0 dogmatic prompt rules).
+"""
 
 from __future__ import annotations
 
@@ -19,7 +21,7 @@ from src.data.market_intel import (
     fetch_stock_news,
 )
 from src.db import Database, expire_stale_memories_in_conn, now_iso
-from src.debate.engine import get_prediction_detail
+from src.debate.engine import extract_iso_week_key, get_prediction_detail
 from src.llm.clients import (
     GeminiClient,
     _match_grounding_url,
@@ -28,18 +30,19 @@ from src.llm.clients import (
 )
 
 CN_TZ = timezone(timedelta(hours=8))
+MIN_CALIBRATION_WEEKS = 3
+MAX_EMPIRICAL_MISS_CARDS_PER_STOCK = 3
+EMPIRICAL_MISS_TTL_DAYS = 90
 
 _WEEKLY_REVIEW_JSON_BODY = """{
-  "bull_score": 0到100整数(V3架构下代表【立论架构师评分】；旧版代表多方评分),
-  "bear_score": 0到100整数(V3架构下代表【压力测试官评分】；旧版代表空方评分),
-  "judge_score": 0到100整数(V3架构下代表【贝叶斯终裁官评分】；旧版代表裁判评分),
-  "review_markdown": "结构化中文复盘报告（Markdown，含：### 一、实盘与超额 Alpha 对照；### 二、周内路径与预案执行核验；### 三、立论与压测混淆矩阵/多空点评；### 四、核心驱动归因与改进）",
+  "attribution_bucket": "ENDOGENOUS_THESIS | SYSTEMIC_BETA | EXOGENOUS_SHOCK",
+  "review_markdown": "结构化中文复盘报告（Markdown，含：### 一、实盘分支与超额 Alpha 归因；### 二、周内路径与走廊几何核验；### 三、立论支柱与压测混淆矩阵复盘；### 四、核心因果证伪与认知校准）",
   "stress_audit": [
     {
       "pillar_id": "P1",
       "stress_verdict": "SURVIVED | WEAKENED | FALSIFIED",
       "outcome": "TRUE_SURVIVAL | TRUE_KILL | FALSE_KILL | MISSED_BLINDSPOT",
-      "note": "32字内实盘检验点评（旧版无压测支柱时返回空数组[]）"
+      "note": "36字内实盘检验点评（旧版无压测支柱时返回空数组[]）"
     }
   ],
   "web_verifications": [
@@ -51,23 +54,11 @@ _WEEKLY_REVIEW_JSON_BODY = """{
       "domain": "来源网站主域名如 sseinfo.com / cls.cn（未知留空）"
     }
   ],
-  "memory_audits": [
-    {
-      "id": 传入的existing_active_memories中的整数id(无旧记忆时返回空数组[]),
-      "verdict": "VALIDATED | FALSIFIED | EXPIRED | IRRELEVANT",
-      "reason": "25字内客观审计依据（如：本周再次验证止损需留足1.2倍ATR / 减持窗口已结束归档 / 本周实盘证伪该假设）"
-    }
-  ],
-  "lessons": [
-    {
-      "lesson": "无方向性的盲区核查项或风控带宽校准（40~85字，严禁写某条件下必涨/必跌/必卖结论，须写成：核查项：推演该股时须交叉核对【具体指标/传导机制】，并在【支撑/仓位】上留足缓冲）",
-      "category": "情绪周期 | 资金筹码 | 财报事件 | 板块联动 | 风险控制",
-      "scope": "STOCK 或 GLOBAL（仅当对全市场通用时写 GLOBAL，否则写 STOCK）",
-      "confidence_tier": "STRUCTURAL 或 OBSERVATION",
-      "regime_tag": "通用 | 缩量震荡期 | 放量趋势期 | 财报窗口期 | 事件催化期",
-      "ttl_days": 30或60(事件/财报窗口期写30，中长期机制核查写60)
-    }
-  ]
+  "falsified_causal_card": {
+    "claimed_driver": "当周被实盘证伪的原推演核心驱动假设（28字内；当 Python 物理闸门 allow_empirical_miss_card=false 或属外生黑天鹅/大盘Beta波动时，整个 falsified_causal_card 必须填 null！）",
+    "empirical_falsification": "60~115字纯客观业务/筹码/财务反证硬事实（只陈述【何种传导链在该股实盘失效及经核实的客观原因】，严禁写‘以后应谨慎/遇均线必跌/下调看多权重’等任何行为教条指令！）",
+    "category": "业务逻辑 | 资金筹码 | 财报事件 | 板块联动"
+  }
 }"""
 
 WEEKLY_REVIEW_SCHEMA_BLOCK = f"严格只输出一个合法 JSON 对象（不要在 JSON 外写多余解释）：\n{_WEEKLY_REVIEW_JSON_BODY}"
@@ -79,34 +70,66 @@ WEEKLY_REVIEW_GROUNDED_SCHEMA_BLOCK = (
     f"```json\n{_WEEKLY_REVIEW_JSON_BODY}\n```"
 )
 
-WEEKLY_REVIEW_SYSTEM = f"""你是【A股量化投研复盘教练】。
-本自然周交易已经结束，你将拿到完整的**开卷实盘档案**：
-1. 本周初（v1）及周中历次更新（v2/v3…）的决策轨迹、多空一二轮论点与周中快检记录；
-2. 本周真实的逐日 OHLCV 走势（`daily_price_tape`）、对标市场指数同期涨跌幅与**超额收益 Alpha**；
-3. 机器确定性核算的：**个股 ATR 自适应方向/区间命中结果**（含 v1 初判 vs 终审版各自窗口对照）、**周内路径与止损/压力位触发核验（path_audit）**；
-4. 系统已抓取的**本周内新增公告与个股资讯（intraweek_facts）**及精确周时间窗（`week_window`）；
-5. 当前处于激活状态的**历史盲区核查清单（existing_active_memories）**。
+WEEKLY_REVIEW_SYSTEM = f"""你是【A股量化投研复盘审计官（V3.2 零教条实证版）】。
+本自然周交易已经结束，你将拿到完整的**客观市场开卷档案**（全程与个人持仓 100% 物理隔离）：
+1. 本周首版盲测初判（`v1_initial_anchor`，主计分板唯一硬实力考核基准）及周中历次重演轨迹（`version_trajectory`）；
+2. 本周真实的逐日 OHLCV 走势（`daily_price_tape`）、对标宽基指数同期涨跌幅与**超额收益 Alpha**；
+3. Python 确定性核算的：**同走廊尺度历史基准率对比（`popperian_calibration`，含后验 Brier 误差与单周净信息增益 `delta_brier`）**、**周内路径与走廊几何质量核验（`path_audit` & `corridor_geometry`）**；
+4. 系统抓取去噪后的**本周内新增公告与个股资讯（`intraweek_facts`）**及精确自然周窗口（`week_window`）；
+5. Python 物理闸门状态 `empirical_miss_gate`（指示本周是否满足写入个股错题实证卡 `[H#]` 的硬条件）。
 
-请你做一次严守实证逻辑、不事后编故事的周末全轨迹复盘：
-- **主模型自主联网求证（Google Search）**：当开启联网工具时，请结合 `daily_price_tape` 中的单日异动（如大涨大跌、显著跑赢或跑输对标指数日）及 `week_window` 精确自然周日期区间，若现有 `intraweek_facts` 公告/资讯不足以解释真实异动动因，或需核实本周发生的行业政策、大宗/运价变化、互动平台回复及市场传闻，请直接主动发起多轮 Google Search 定向查证（避开周初推演前的旧闻与软文），并将核实到的硬事实填入 `web_verifications`；
-- **Alpha 与 Beta 剥离归因**：结合对标指数涨跌幅、已知周内公告与你自主联网查证到的新事实，区分本周涨跌究竟来自「大盘/板块系统性 Beta」、「周内突发新事件」，还是「周初多空预判的个股基本面/筹码逻辑兑现」；严禁无视周内新事件去强套周初旧论点！
-- **实盘路径与预案可交易性核验**：重点结合 `path_audit` 检查周内高低点触发顺序——是否存在「周五收盘虽看对，但周中先跌破支撑位把持仓洗盘打止损」或「冲高触及压力位提供有效兑现窗口」的情况；
-- **三态概率校准与压力测试官混淆矩阵审计（V3 推演专属 `stress_audit`）**：当 `prediction.architecture_ver == "stresstest_v3"` 时，结合 `popperian_calibration`（兑现分支 `realized_regime` 与 Brier 分）并逐一检验四支柱压测成色——压测预警成功避险标 `TRUE_KILL`（精准排雷）；压测过度保守误杀真实主线标 `FALSE_KILL`（过度防卫误杀）；支柱通过压测且实盘兑现标 `TRUE_SURVIVAL`（真金火炼）；支柱通过压测却实盘崩塌标 `MISSED_BLINDSPOT`（漏检暗礁）；
-- **旧记忆反向证伪淘汰审计（`memory_audits`）**：逐条核查 `existing_active_memories` 在本周实盘中的表现——若本周实盘再次证明该核查项有效则标 `VALIDATED`（系统自动续期）；若本周实盘直接证伪了该经验标 `FALSIFIED`、或该事件/财报窗口已过不再适用标 `EXPIRED`（系统将自动淘汰停用！）；若本周未涉及该场景标 `IRRELEVANT`；
-- **去方向结论化的盲区核查项提炼（`lessons`：0~2 条，宁缺毋滥！）**：
-  - 严禁把单周偶然走势或日历巧合（如“周三冲高回落”“遇某均线必跌/必涨”）写成方向性结论，防止后续推演产生回音室偏见！
-  - 若本周经验已可被 `existing_active_memories` 中的某条旧记忆覆盖（或仅为其子场景/同义改写），只须在 `memory_audits` 中将该旧记忆标为 `VALIDATED`，**严禁在 `lessons` 中重复新开语义近似的条款**（尤其是 `GLOBAL` 全局条款，全库最多只保留最核心的 5 条）！
-  - 沉淀内容只允许写成**无方向性的《防漏查指标清单 / 止损带宽校准》**（将仅提供给裁判终审做防漏查核对，不进入首轮多空事实池）；若本周无新的结构性认知盲区，`lessons` **必须输出空数组 `[]`**！
+请你做一次严守实证逻辑、零事后诸葛亮教条的客观复盘：
+- **主模型自主联网求证（Google Search）**：开启联网工具时，针对 `daily_price_tape` 中的单日显著异动或未解背离，主动发起定向检索核实本周发生的行业政策、订单/互动平台回复及产业链变化，将硬事实填入 `web_verifications`（避开推演前的旧闻与凑数名单文）；
+- **三大归因桶严格剥离（`attribution_bucket`）**：
+  - `ENDOGENOUS_THESIS`：涨跌主因系周初立论支柱/压测暗雷的内生基本面、订单传导或筹码结构如期兑现/证伪；
+  - `SYSTEMIC_BETA`：涨跌主因系大盘/板块整体系统性普涨普跌带动（个股超额 Alpha 不显著）；
+  - `EXOGENOUS_SHOCK`：涨跌主因系周初推演时不可能预知的周中突发外生黑天鹅、突发监管政策或突发停复牌重大公告（明确客观免责，不强行怪罪周初模型！）；
+- **压力测试官四象限混淆矩阵审计（`stress_audit`）**：针对 V3 四根支柱逐一对照实盘表现定性——`TRUE_SURVIVAL`（真金火炼：压测放行且实盘兑现）、`TRUE_KILL`（精准排雷：压测预警/证伪成功避开伪利好或下跌）、`FALSE_KILL`（过度防卫误杀：压测过度保守误杀真上涨主线）、`MISSED_BLINDSPOT`（漏检暗礁：支柱通过压测却在实盘崩塌）；
+- **零教条·个股历史错题实证卡提取（`falsified_causal_card`）**：
+  - 当输入档案中 `empirical_miss_gate.allow_card == false`，或者你判定 `attribution_bucket` 为 `EXOGENOUS_SHOCK` / `SYSTEMIC_BETA` 时，`falsified_causal_card` **必须输出 `null`**！
+  - 仅当 `empirical_miss_gate.allow_card == true` 且确属**个股内生业务逻辑或筹码传导误判**时，填写 `claimed_driver` 与 `empirical_falsification`：只允许陈述**经本次实盘证伪的客观业务事实**（例如：“公司 52.4% 营收系亚太 MR 成品油轮、无波斯湾 VLCC 船队，中东海峡袭船未传导至公司即期运价”），**绝对禁止出现“以后要谨慎、下调概率、放宽止损”等行为规则指令**！
 
 {WEEKLY_REVIEW_SCHEMA_BLOCK}"""
 
 _BARE_DOMAIN_RE = re.compile(r"^[a-z0-9-]+(?:\.[a-z0-9-]+)+$", re.IGNORECASE)
-_PROCEDURAL_CATEGORIES = frozenset({"法律意见书", "会议资料", "通知", "股东大会会议资料"})
+_PROCEDURAL_CATEGORIES = frozenset({"法律意见书", "会议资料", "通知", "股东大会会议资料", "章程", "制度"})
+_PROCEDURAL_TITLE_RE = re.compile(
+    r"(?:职工代表董事|证券事务代表|会议通知|召开.*股东.*通知|法律意见书|议事规则|公司章程|独立董事述职)",
+    re.IGNORECASE,
+)
+_ROBO_LISTICLE_TITLE_RE = re.compile(
+    r"(?:\d+家公司获机构调研|附名单|概念(?:涨|上涨|走强|异动).*(?:主力资金|这些股)|融资余额环比(?:增加|增幅)|杠杆资金大手笔加仓股名单|龙虎榜机构活跃度|今日盘中突破(?:半年线|年线).*个股)",
+    re.IGNORECASE,
+)
+_DOGMATIC_IMPERATIVE_REJECT_RE = re.compile(
+    r"(?:每逢.*必[买卖涨跌]|遇.*必[跌涨买卖]|果断(?:满仓|清仓|追涨|杀跌|买入|卖出)|严禁看多|严禁看空|必须下调概率|必须上调概率)",
+    re.IGNORECASE,
+)
+_DOGMATIC_PHRASE_RE = re.compile(
+    r"(?:切勿轻信|建议今后谨慎|今后务必)",
+    re.IGNORECASE,
+)
 
 
-def _is_procedural_category(cat: str) -> bool:
+def _is_procedural_category(cat: str, title: str = "") -> bool:
     c = str(cat or "").strip()
-    return any(p in c for p in _PROCEDURAL_CATEGORIES)
+    t = str(title or "").strip()
+    return any(p in c for p in _PROCEDURAL_CATEGORIES) or bool(_PROCEDURAL_TITLE_RE.search(t))
+
+
+def _is_robo_listicle_news(title: str, snippet: str, stock_name: str = "", code: str = "") -> bool:
+    """Filter multi-stock robo-generated listicle tables where the target stock is merely one row in a roster."""
+    t = str(title or "").strip()
+    s = str(snippet or "").strip()
+    clean_name = (stock_name or "").strip()
+    name_in_title = bool(clean_name and clean_name in t) or bool(code and code in t)
+    if not name_in_title and _ROBO_LISTICLE_TITLE_RE.search(t):
+        return True
+    if not name_in_title:
+        distinct_codes = set(re.findall(r"\b(?:00|30|60|68)\d{4}\b", s))
+        if len(distinct_codes) >= 3:
+            return True
+    return False
 
 
 def _normalize_fact_core(text: str, stock_name: str = "", code: str = "") -> str:
@@ -122,7 +145,6 @@ def _normalize_fact_core(text: str, stock_name: str = "", code: str = "") -> str
 
 
 def _extract_numeric_tokens(text: str, code: str = "") -> frozenset[str]:
-    """Extract normalized Arabic numbers (excluding the stock code) so distinct numerical disclosures never collide."""
     cleaned = re.sub(r"(?<=\d)[,，](?=\d)", "", str(text or ""))
     if code:
         cleaned = cleaned.replace(code.strip(), " ")
@@ -143,7 +165,6 @@ def _is_near_duplicate_fact(
     stock_name: str = "",
     code: str = "",
 ) -> bool:
-    """Collapse identical multi-media reposts without dropping templated disclosures that carry different numbers."""
     t_core = _normalize_fact_core(title, stock_name=stock_name, code=code)[:28]
     if not t_core:
         return True
@@ -159,7 +180,6 @@ def _is_near_duplicate_fact(
                 prev_g, prev_nums = prev_entry
             else:
                 prev_g, prev_nums = prev_entry, frozenset()
-            # Deterministic numerical guard: different numbers (e.g. Nov 30 142,300 holders vs Dec 10 128,500 holders) are NEVER duplicates!
             if s_nums and prev_nums and s_nums != prev_nums:
                 continue
             inter = len(s_grams & prev_g)
@@ -185,7 +205,7 @@ def build_weekly_review_system_prompt(
     if not custom:
         base_p = WEEKLY_REVIEW_SYSTEM.replace(WEEKLY_REVIEW_SCHEMA_BLOCK, schema_blk) if use_google_search else WEEKLY_REVIEW_SYSTEM
     else:
-        base_p = f"""【角色：A股量化投研复盘教练】
+        base_p = f"""【角色：A股量化投研复盘审计官（V3.2 零教条实证版）】
 {custom}
 
 {schema_blk}"""
@@ -212,50 +232,48 @@ def extract_daily_atr_pct(
     pred: dict[str, Any],
     prev_bars: list[dict[str, Any]] | None = None,
 ) -> float | None:
-    """Extract stock-specific daily ATR% from prediction data_packet or trailing daily bars."""
+    """Resolve daily ATR% prior to the target week from saved packet or historical K-lines."""
     dp = pred.get("data_packet") or {}
     tech = dp.get("technicals") or {}
     quote = dp.get("quote") or {}
-    ws = dp.get("weekly_structure") or {}
 
-    ref_px = 0.0
-    for cand in (quote.get("price"), tech.get("last_close")):
+    for key in ("atr14_pct", "atr_pct"):
+        val = tech.get(key)
+        if val is not None:
+            try:
+                f_val = float(val)
+                if 0.3 <= f_val <= 25.0:
+                    return round(f_val, 2)
+            except (TypeError, ValueError):
+                pass
+
+    atr_abs = tech.get("atr14")
+    ref_price = tech.get("last_close") or quote.get("price") or quote.get("prev_close")
+    if atr_abs is not None and ref_price:
         try:
-            v = float(cand or 0)
-            if v > 0:
-                ref_px = v
-                break
+            f_atr = float(atr_abs)
+            f_px = float(ref_price)
+            if f_atr > 0 and f_px > 0:
+                pct = (f_atr / f_px) * 100.0
+                if 0.3 <= pct <= 25.0:
+                    return round(pct, 2)
         except (TypeError, ValueError):
             pass
 
-    try:
-        atr14 = float(tech.get("atr14") or 0)
-        if atr14 > 0 and ref_px > 0:
-            return round((atr14 / ref_px) * 100.0, 3)
-    except (TypeError, ValueError):
-        pass
-
-    try:
-        wk_atr = float(ws.get("weekly_atr_est_pct") or 0)
-        if wk_atr > 0:
-            return round(wk_atr / math.sqrt(5.0), 3)
-    except (TypeError, ValueError):
-        pass
-
-    if prev_bars and len(prev_bars) >= 5:
-        tail = prev_bars[-15:]
+    bars = prev_bars or []
+    if len(bars) >= 5:
+        recent = bars[-15:]
         trs: list[float] = []
-        for idx in range(1, len(tail)):
-            pc = float(tail[idx - 1].get("close") or 0)
-            hi = float(tail[idx].get("high") or 0)
-            lo = float(tail[idx].get("low") or 0)
-            if pc <= 0 or hi <= 0 or lo <= 0:
+        for idx in range(1, len(recent)):
+            prev_c = float(recent[idx - 1]["close"])
+            hi = float(recent[idx]["high"])
+            lo = float(recent[idx]["low"])
+            if prev_c <= 0:
                 continue
-            tr = max(hi - lo, abs(hi - pc), abs(lo - pc))
-            trs.append((tr / pc) * 100.0)
+            tr = max(hi - lo, abs(hi - prev_c), abs(lo - prev_c))
+            trs.append((tr / prev_c) * 100.0)
         if trs:
-            return round(sum(trs) / len(trs), 3)
-
+            return round(sum(trs) / len(trs), 2)
     return None
 
 
@@ -263,18 +281,20 @@ def compute_adaptive_hit_thresholds(
     daily_atr_pct: float | None,
     window_days: int | float = 5,
 ) -> dict[str, float]:
-    """Scale noise floor and sideways band to the stock's own volatility and window length."""
-    if daily_atr_pct is None or daily_atr_pct <= 0:
+    """Scale directional dead-zone and sideways band to the stock's ATR volatility and remaining days."""
+    eff_days = max(0.5, min(5.0, float(window_days or 5)))
+    if not daily_atr_pct or daily_atr_pct <= 0:
+        scale = math.sqrt(eff_days / 5.0)
         return {
             "daily_atr_pct": 0.0,
-            "window_sigma_pct": 0.0,
-            "dir_threshold_pct": 0.30,
-            "sideways_band_pct": 2.50,
+            "window_sigma_pct": round(3.6 * scale, 2),
+            "dir_threshold_pct": round(max(0.25, min(1.25, 0.35 * scale)), 2),
+            "sideways_band_pct": round(max(1.2, min(5.5, 2.5 * scale)), 2),
         }
-    t = max(0.5, min(5.0, float(window_days or 5)))
-    sigma_t = float(daily_atr_pct) * math.sqrt(float(t))
-    dir_th = round(max(0.30, min(1.25, 0.18 * sigma_t)), 2)
-    sw_band = round(max(1.80, min(5.50, 0.65 * sigma_t)), 2)
+
+    sigma_t = float(daily_atr_pct) * math.sqrt(eff_days)
+    dir_th = round(max(0.25, min(1.25, 0.18 * sigma_t)), 2)
+    sw_band = round(max(1.2, min(5.5, 0.72 * sigma_t)), 2)
     return {
         "daily_atr_pct": round(float(daily_atr_pct), 2),
         "window_sigma_pct": round(sigma_t, 2),
@@ -308,12 +328,10 @@ def evaluate_objective_hit(
     direction = str(pred.get("expected_direction") or "SIDEWAYS").upper()
     if direction == "UP":
         if benchmark_pct is not None and alpha is not None:
-            # Strip fake bull hit when broad market surges >=3.5% but stock barely moves and lags badly
             if benchmark_pct >= 3.5 and actual_pct < max(dir_th, 0.8) and alpha <= -2.5:
                 direction_hit = 0
             elif actual_pct > dir_th:
                 direction_hit = 1
-            # Recognize genuine strong alpha resilience during a broad market selloff (<=-2.0%)
             elif benchmark_pct <= -2.0 and alpha >= 2.0 and actual_pct >= -0.8:
                 direction_hit = 1
             else:
@@ -333,7 +351,6 @@ def evaluate_objective_hit(
         else:
             direction_hit = 1 if actual_pct < -dir_th else 0
     else:
-        # SIDEWAYS hits if return stays within stock's ATR sideways band OR lands inside Judge's calibrated band
         direction_hit = 1 if (abs(actual_pct) <= sw_band or range_hit == 1) else 0
     return direction_hit, range_hit
 
@@ -351,12 +368,89 @@ _STRESS_OUTCOME_LABELS: dict[str, str] = {
     "MISSED_BLINDSPOT": "漏检暗礁",
 }
 
+_ATTRIBUTION_LABELS: dict[str, str] = {
+    "ENDOGENOUS_THESIS": "个股内生逻辑兑现/证伪",
+    "SYSTEMIC_BETA": "大盘/板块系统性 Beta",
+    "EXOGENOUS_SHOCK": "周中突发外生事件（免责）",
+}
+
+
+def compute_matched_boundary_prior(
+    stock_bars: list[dict[str, Any]] | None,
+    before_date: str,
+    horizon_days: int,
+    b_down_pct: float,
+    b_up_pct: float,
+    fallback_prior: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Count historical N-day empirical probabilities using the EXACT SAME [b_down_pct, b_up_pct] corridor as the AI.
+
+    Eliminates wide-corridor Brier gaming where stretching [support_price, resistance_price] artificially boosts BSS.
+    """
+    hist = [
+        b for b in (stock_bars or [])
+        if isinstance(b, dict) and (not before_date or str(b.get("date") or "")[:10] <= before_date)
+    ][-260:]
+    step = max(1, min(5, int(round(float(horizon_days or 5)))))
+    if len(hist) >= step + 20:
+        bull_c = base_c = bear_c = 0
+        for i in range(len(hist) - step):
+            try:
+                c0 = float(hist[i]["close"])
+                c1 = float(hist[i + step]["close"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if c0 <= 0:
+                continue
+            ret = ((c1 - c0) / c0) * 100.0
+            if ret > b_up_pct:
+                bull_c += 1
+            elif ret < b_down_pct:
+                bear_c += 1
+            else:
+                base_c += 1
+        tot = bull_c + base_c + bear_c
+        if tot >= 15:
+            return {
+                "BULL_BREAKOUT": (bull_c + 0.5) / (tot + 1.5),
+                "BASE_REGIME": (base_c + 0.5) / (tot + 1.5),
+                "BEAR_BREAKDOWN": (bear_c + 0.5) / (tot + 1.5),
+                "samples": tot,
+                "source": "matched_corridor_kline",
+            }
+
+    bp = fallback_prior or {}
+    if bp.get("prior_base_pct") is not None:
+        p_bull = max(0.01, float(bp.get("prior_bull_pct") or 25.0) / 100.0)
+        p_base = max(0.01, float(bp.get("prior_base_pct") or 50.0) / 100.0)
+        p_bear = max(0.01, float(bp.get("prior_bear_pct") or 25.0) / 100.0)
+        s = p_bull + p_base + p_bear
+        return {
+            "BULL_BREAKOUT": p_bull / s,
+            "BASE_REGIME": p_base / s,
+            "BEAR_BREAKDOWN": p_bear / s,
+            "samples": int(bp.get("sample_count") or bp.get("sample_weeks") or 0),
+            "source": "packet_bayesian_prior",
+        }
+
+    return {
+        "BULL_BREAKOUT": 0.25,
+        "BASE_REGIME": 0.50,
+        "BEAR_BREAKDOWN": 0.25,
+        "samples": 0,
+        "source": "uniform_default",
+    }
+
 
 def evaluate_popperian_calibration(
     pred: dict[str, Any],
     actual_pct: float,
+    *,
+    stock_bars: list[dict[str, Any]] | None = None,
+    before_date: str = "",
+    horizon_days: int | float = 5,
 ) -> dict[str, Any] | None:
-    """Deterministically evaluate 3-Regime branch realization, multi-class Brier score, and E[R] error for V3 predictions."""
+    """Deterministically evaluate 3-Regime branch realization, multi-class Brier score, and Matched-Boundary ΔBrier."""
     arb = pred.get("arbiter") if isinstance(pred.get("arbiter"), dict) and pred.get("arbiter") else (pred.get("judge_r2") or {})
     if not isinstance(arb, dict):
         return None
@@ -396,7 +490,10 @@ def evaluate_popperian_calibration(
     else:
         realized = "BASE_REGIME"
 
-    brier = sum((norm_probs[rk] - (1.0 if rk == realized else 0.0)) ** 2 for rk in ("BULL_BREAKOUT", "BASE_REGIME", "BEAR_BREAKDOWN"))
+    brier_post = sum(
+        (norm_probs[rk] - (1.0 if rk == realized else 0.0)) ** 2
+        for rk in ("BULL_BREAKOUT", "BASE_REGIME", "BEAR_BREAKDOWN")
+    )
     top_pred = max(norm_probs, key=lambda k: norm_probs[k])
     realized_prob_pct = round(norm_probs[realized] * 100.0, 1)
 
@@ -409,6 +506,31 @@ def evaluate_popperian_calibration(
     else:
         cal_tag = "TAIL_SURPRISE"
         cal_lbl = "低概率尾部意外"
+
+    dp = pred.get("data_packet") or {}
+    fallback_bp = arb.get("bayesian_prior") or dp.get("bayesian_prior") or {}
+    matched_prior = compute_matched_boundary_prior(
+        stock_bars,
+        before_date=before_date,
+        horizon_days=max(1, int(round(float(horizon_days or 5)))),
+        b_down_pct=b_down,
+        b_up_pct=b_up,
+        fallback_prior=fallback_bp if isinstance(fallback_bp, dict) else None,
+    )
+    brier_prior = sum(
+        (float(matched_prior[rk]) - (1.0 if rk == realized else 0.0)) ** 2
+        for rk in ("BULL_BREAKOUT", "BASE_REGIME", "BEAR_BREAKDOWN")
+    )
+    delta_brier = round(brier_prior - brier_post, 4)
+    if delta_brier > 0.03:
+        skill_tag = "POSITIVE_GAIN"
+        skill_lbl = f"优于历史同尺基准 (ΔBrier {delta_brier:+.3f})"
+    elif delta_brier < -0.03:
+        skill_tag = "NEGATIVE_DRIFT"
+        skill_lbl = f"弱于历史同尺基准 (ΔBrier {delta_brier:+.3f})"
+    else:
+        skill_tag = "PARITY"
+        skill_lbl = f"与历史同尺基准持平 (ΔBrier {delta_brier:+.3f})"
 
     payoff = arb.get("payoff_ledger") if isinstance(arb.get("payoff_ledger"), dict) else {}
     er_raw = payoff.get("expected_return_pct")
@@ -423,11 +545,89 @@ def evaluate_popperian_calibration(
         "top_predicted_prob_pct": round(norm_probs[top_pred] * 100.0, 1),
         "boundary_down_pct": round(b_down, 2),
         "boundary_up_pct": round(b_up, 2),
-        "brier_score": round(brier, 4),
+        "brier_score": round(brier_post, 4),
+        "brier_matched_prior": round(brier_prior, 4),
+        "prior_brier_score": round(brier_prior, 4),
+        "delta_brier": delta_brier,
+        "skill_tag": skill_tag,
+        "skill_label": skill_lbl,
+        "matched_prior_probs_pct": {
+            rk: round(float(matched_prior[rk]) * 100.0, 1)
+            for rk in ("BULL_BREAKOUT", "BASE_REGIME", "BEAR_BREAKDOWN")
+        },
+        "matched_prior_samples": int(matched_prior.get("samples") or 0),
+        "matched_prior_source": str(matched_prior.get("source") or ""),
         "calibration_tag": cal_tag,
         "calibration_label": cal_lbl,
         "expected_return_pct": er_pct,
         "er_error_pct": er_err,
+    }
+
+
+def evaluate_corridor_geometry(
+    pred: dict[str, Any],
+    path_audit: dict[str, Any],
+    window_bars: list[dict[str, Any]],
+    base_close: float | None,
+    daily_atr_pct: float | None,
+    window_days: int | float,
+) -> dict[str, Any]:
+    """Holding-agnostic corridor geometry audit (detects overwide padding vs stop-loss whipsaws on >=3d horizons)."""
+    lo_raw = pred.get("expected_low_pct")
+    hi_raw = pred.get("expected_high_pct")
+    lo_pct = float(lo_raw) if lo_raw is not None else -2.0
+    hi_pct = float(hi_raw) if hi_raw is not None else 2.0
+    if lo_pct > hi_pct:
+        lo_pct, hi_pct = hi_pct, lo_pct
+    corridor_width = round(max(0.2, hi_pct - lo_pct), 2)
+
+    realized_span = 0.0
+    if window_bars and base_close and base_close > 0:
+        hi_px = max(float(b.get("high") or base_close) for b in window_bars)
+        lo_px = min(float(b.get("low") or base_close) for b in window_bars)
+        realized_span = round(max(0.0, ((hi_px - lo_px) / base_close) * 100.0), 2)
+    else:
+        max_up = float(path_audit.get("max_runup_pct") or 0.0)
+        max_dn = float(path_audit.get("max_drawdown_pct") or 0.0)
+        realized_span = round(max(0.0, max(0.0, max_up) - min(0.0, max_dn)), 2)
+
+    eff_days = float(window_days or 5)
+    if eff_days < 3.0:
+        return {
+            "corridor_width_pct": corridor_width,
+            "realized_span_pct": realized_span,
+            "utilization_ratio": round(realized_span / corridor_width, 2),
+            "code": "SHORT_WINDOW_EXEMPT",
+            "label": "短窗盘中截面（豁免虚宽考核）",
+        }
+
+    utilization = round(realized_span / corridor_width, 2)
+    expected_atr_span = round((daily_atr_pct or 3.0) * math.sqrt(max(1.0, eff_days)) * 1.15, 2)
+    p_code = str(path_audit.get("code") or "")
+
+    if p_code == "STOPPED_OUT_WHIPSAW":
+        code = "TOO_TIGHT_WHIPSAW"
+        label = "走廊偏窄 · 盘中毛刺打损后收回"
+    elif p_code in {"SUPPORT_HELD", "RESISTANCE_REJECTED"}:
+        code = "PRECISE_BOUNDARY"
+        label = f"边界精准卡位（走廊利用率 {int(round(utilization * 100))}%）"
+    elif p_code in {"SUPPORT_BROKEN", "RESISTANCE_BREAKOUT"}:
+        code = "DIRECTIONAL_ESCAPE"
+        label = "实质突破/跌破走廊（进入极端分支）"
+    elif corridor_width > max(expected_atr_span * 1.45, 4.5) and utilization < 0.35:
+        code = "OVERWIDE_PADDING"
+        label = f"走廊虚宽预警（预设宽 {corridor_width:.1f}% vs 实盘波幅仅 {realized_span:.1f}%）"
+    else:
+        code = "WELL_CALIBRATED"
+        label = f"走廊带宽适中（利用率 {int(round(utilization * 100))}%）"
+
+    return {
+        "corridor_width_pct": corridor_width,
+        "realized_span_pct": realized_span,
+        "utilization_ratio": utilization,
+        "expected_atr_span_pct": expected_atr_span,
+        "code": code,
+        "label": label,
     }
 
 
@@ -477,8 +677,6 @@ def evaluate_path_execution(
     sup_breach_pct = round(((min_low - sup) / sup) * 100.0, 2) if (sup and sup > 0 and min_low < sup) else 0.0
     recovered_above_sup = bool(sup and final_close >= sup)
 
-    # Detect classic stop-loss whipsaw: bullish/sideways plan pierced support meaningfully (>0.8% or close < sup)
-    # before rebounding above support by Friday close.
     whipsaw = bool(
         direction in {"UP", "SIDEWAYS"}
         and first_break_sup_date
@@ -530,9 +728,7 @@ def evaluate_path_execution(
     else:
         code = "CLEAN_CORRIDOR"
         label = "预设走廊内平稳运行"
-        corridor_txt = (
-            f"[¥{sup:.2f}, ¥{res:.2f}]" if (sup and res) else "预期波动走廊"
-        )
+        corridor_txt = f"[¥{sup:.2f}, ¥{res:.2f}]" if (sup and res) else "预期波动走廊"
         summary = (
             f"全周高低点 ¥{min_low:.2f} ~ ¥{max_high:.2f}（上冲 {max_runup_pct:+.2f}% / 回撤 {max_drawdown_pct:+.2f}%）"
             f"全程处于 {corridor_txt} 内，未触发破位止损。"
@@ -559,10 +755,19 @@ def classify_revision_value_add(
     v1_rng_hit: int,
     final_dir_hit: int,
     final_rng_hit: int,
+    *,
+    v1_days: int = 5,
+    final_days: int = 5,
 ) -> dict[str, Any]:
-    """Quantify whether midweek revisions genuinely improved accuracy over the initial v1 thesis."""
+    """Quantify midweek revision trajectory WITHOUT letting Friday short-window updates claim fake weekly rescue."""
     if not has_revisions:
-        return {"code": "SINGLE_V1", "label": "单版初判到底", "net_gain": 0}
+        return {"code": "SINGLE_V1", "label": "首版盲测到底", "net_gain": 0}
+    if v1_days >= 4 and final_days <= 1:
+        return {
+            "code": "TACTICAL_CLOSING_UPDATE",
+            "label": "周五收官战术重演（主榜独立锁定 v1 初判）",
+            "net_gain": 0,
+        }
 
     v1_pts = int(bool(v1_dir_hit)) * 2 + int(bool(v1_rng_hit))
     final_pts = int(bool(final_dir_hit)) * 2 + int(bool(final_rng_hit))
@@ -575,6 +780,256 @@ def classify_revision_value_add(
     return {"code": "STILL_MISSED", "label": "周中修正仍未命中", "net_gain": 0}
 
 
+def check_empirical_miss_gate(
+    *,
+    target_days: int,
+    v1_dir_hit: bool,
+    v1_rng_hit: bool,
+    v1_pred_dir: str,
+    benchmark_pct: float | None,
+    alpha_pct: float | None,
+    popperian_cal: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Python 3-Gate physical lock deciding whether an Empirical Miss Card [H#] may be written."""
+    if int(target_days) < 3:
+        return {
+            "allow_card": False,
+            "reason": f"预测跨度仅 {target_days} 日（<3日短窗豁免，禁止将分时波动写入长期错题档案）",
+        }
+    is_tail_surprise = bool(popperian_cal and popperian_cal.get("calibration_tag") == "TAIL_SURPRISE")
+    if v1_dir_hit and v1_rng_hit and not is_tail_surprise:
+        return {
+            "allow_card": False,
+            "reason": "首版 v1 方向与区间均已命中（无需写入错题档案，保持零膨胀）",
+        }
+
+    p_dir = str(v1_pred_dir or "SIDEWAYS").upper()
+    if benchmark_pct is not None and alpha_pct is not None:
+        if p_dir == "UP" and benchmark_pct <= -2.5 and alpha_pct >= -0.8:
+            return {
+                "allow_card": False,
+                "reason": f"大盘系统性下跌 ({benchmark_pct:+.2f}%) 拖累且个股未显著跑输 (Alpha {alpha_pct:+.2f}%)，属 Beta 免责",
+            }
+        if p_dir == "DOWN" and benchmark_pct >= 2.5 and alpha_pct <= 0.8:
+            return {
+                "allow_card": False,
+                "reason": f"大盘系统性普涨 ({benchmark_pct:+.2f}%) 带动且个股无独立超额涨幅，属 Beta 免责",
+            }
+
+    return {
+        "allow_card": True,
+        "reason": "满足完整周期内生失准条件：若非周中突发外生黑天鹅，请提炼 1 张纯客观业务/筹码反证卡",
+    }
+
+
+def compute_deterministic_role_scores(
+    *,
+    direction_hit: bool,
+    range_hit: bool,
+    popperian_cal: dict[str, Any] | None,
+    stress_audit: list[dict[str, Any]],
+    whipsaw: bool,
+) -> tuple[float, float, float]:
+    """Deterministically map objective calibration & 4-quadrant confusion matrix to 0..100 column values (0 LLM guesswork)."""
+    # 1. Arbiter / Judge objective calibration score
+    if popperian_cal and popperian_cal.get("brier_score") is not None:
+        brier = float(popperian_cal["brier_score"])
+        d_brier = float(popperian_cal.get("delta_brier") or 0.0)
+        raw_j = 100.0 * (1.0 - min(1.0, brier / 0.75)) + max(-12.0, min(12.0, d_brier * 45.0))
+    else:
+        raw_j = (72.0 if direction_hit else 38.0) + (14.0 if range_hit else -6.0)
+    if whipsaw:
+        raw_j -= 8.0
+    judge_sc = float(max(15, min(98, int(round(raw_j)))))
+
+    # 2. Stress Tester precision/recall score from 4-quadrant confusion matrix
+    if stress_audit:
+        pts_map = {
+            "TRUE_KILL": 92.0,
+            "TRUE_SURVIVAL": 86.0,
+            "FALSE_KILL": 48.0,
+            "MISSED_BLINDSPOT": 28.0,
+        }
+        vals = [pts_map.get(str(x.get("outcome") or ""), 70.0) for x in stress_audit]
+        bear_sc = float(max(15, min(98, int(round(sum(vals) / len(vals))))))
+    else:
+        bear_sc = float(80 if range_hit else 55)
+
+    # 3. Thesis Architect structural realization score
+    if stress_audit:
+        th_map = {
+            "TRUE_SURVIVAL": 90.0,
+            "FALSE_KILL": 84.0,
+            "TRUE_KILL": 52.0,
+            "MISSED_BLINDSPOT": 30.0,
+        }
+        t_vals = [th_map.get(str(x.get("outcome") or ""), 65.0) for x in stress_audit]
+        base_th = sum(t_vals) / len(t_vals)
+        if direction_hit:
+            base_th += 5.0
+        bull_sc = float(max(15, min(98, int(round(base_th)))))
+    else:
+        bull_sc = float(82 if direction_hit else 45)
+
+    return bull_sc, bear_sc, judge_sc
+
+
+def build_stock_calibration_telemetry(
+    db: Database | None,
+    symbol: str,
+    target_iso_week: str = "",
+) -> dict[str, Any]:
+    """Build pure Python 3-line objective calibration telemetry from past reviews (strictly `origin_week < target_iso_week`).
+
+    Enforces `MIN_CALIBRATION_WEEKS = 3` cold-start protection so N=1/N=2 single-week outcomes never inject directional bias.
+    """
+    if db is None or not symbol:
+        return {
+            "review_count": 0,
+            "min_sample_reached": False,
+            "credibility_tier": "COLD_START",
+            "credibility_label": "暂无历史复盘",
+            "pooled_bss": None,
+            "prompt_block": "",
+        }
+
+    with db.connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, week_label, actual_pct, alpha_pct, direction_hit, range_hit,
+                   v1_direction_hit, v1_range_hit, horizon_tier, analytics_json, created_at
+            FROM weekly_reviews
+            WHERE symbol = ?
+            ORDER BY id DESC LIMIT 24
+            """,
+            (symbol,),
+        ).fetchall()
+
+    past_rows: list[dict[str, Any]] = []
+    for r in rows:
+        wk_key = extract_iso_week_key(str(r["week_label"] or ""))
+        if target_iso_week and wk_key and wk_key >= target_iso_week:
+            continue
+        d = dict(r)
+        try:
+            d["analytics"] = json.loads(d.get("analytics_json") or "{}")
+        except Exception:
+            d["analytics"] = {}
+        past_rows.append(d)
+
+    full_wk_rows = [r for r in past_rows if str(r.get("horizon_tier") or "FULL_WEEK") == "FULL_WEEK"]
+    eval_pool = full_wk_rows if len(full_wk_rows) >= MIN_CALIBRATION_WEEKS else past_rows
+    n = len(eval_pool)
+    if n == 0:
+        return {
+            "review_count": 0,
+            "min_sample_reached": False,
+            "credibility_tier": "COLD_START",
+            "credibility_label": "暂无历史复盘",
+            "pooled_bss": None,
+            "prompt_block": "",
+        }
+
+    dir_hits = sum(
+        1 for r in eval_pool
+        if (r["v1_direction_hit"] if r.get("v1_direction_hit") is not None else r["direction_hit"])
+    )
+    rng_hits = sum(
+        1 for r in eval_pool
+        if (r["v1_range_hit"] if r.get("v1_range_hit") is not None else r["range_hit"])
+    )
+
+    if n < MIN_CALIBRATION_WEEKS:
+        return {
+            "review_count": n,
+            "min_sample_reached": False,
+            "credibility_tier": "ACCUMULATING",
+            "credibility_label": f"校准样本积累中 ({n}/{MIN_CALIBRATION_WEEKS})",
+            "v1_dir_hit_rate_pct": round(dir_hits / n * 100.0, 1),
+            "v1_range_hit_rate_pct": round(rng_hits / n * 100.0, 1),
+            "pooled_bss": None,
+            "prompt_block": (
+                f"【该股历史实盘校准遥测（Python 客观统计 · 样本积累期 {n}/{MIN_CALIBRATION_WEEKS} 周）】\n"
+                f"- 历史首版命中：方向 {dir_hits}/{n}，区间 {rng_hits}/{n}（样本未满 {MIN_CALIBRATION_WEEKS} 周门槛，暂不判定系统性偏差，请完全依据当期硬数据与统计基准率独立定价）。"
+            ),
+        }
+
+    sum_b_post = 0.0
+    sum_b_prior = 0.0
+    cal_cnt = 0
+    true_kills = false_kills = missed_blinds = whipsaws = 0
+
+    for r in eval_pool[:12]:
+        an = r.get("analytics") or {}
+        pcal = an.get("v1_popperian_calibration") or an.get("popperian_calibration") or {}
+        if isinstance(pcal, dict) and pcal.get("brier_score") is not None and pcal.get("brier_matched_prior") is not None:
+            sum_b_post += float(pcal["brier_score"])
+            sum_b_prior += float(pcal["brier_matched_prior"])
+            cal_cnt += 1
+        for sa in (an.get("stress_audit") or []):
+            if not isinstance(sa, dict):
+                continue
+            oc = str(sa.get("outcome") or "")
+            if oc == "TRUE_KILL":
+                true_kills += 1
+            elif oc == "FALSE_KILL":
+                false_kills += 1
+            elif oc == "MISSED_BLINDSPOT":
+                missed_blinds += 1
+        pa = an.get("path_audit") or {}
+        if isinstance(pa, dict) and pa.get("code") == "STOPPED_OUT_WHIPSAW":
+            whipsaws += 1
+
+    pooled_bss = round(1.0 - (sum_b_post / max(0.08 * cal_cnt, sum_b_prior)), 3) if cal_cnt >= MIN_CALIBRATION_WEEKS else None
+    avg_brier = round(sum_b_post / cal_cnt, 3) if cal_cnt > 0 else None
+    dir_rate = round(dir_hits / n * 100.0, 1)
+    rng_rate = round(rng_hits / n * 100.0, 1)
+
+    if (pooled_bss is not None and pooled_bss <= -0.10) or dir_rate < 40.0:
+        cred_tier = "NEGATIVE_SKILL"
+        cred_lbl = "近期推演失准警示"
+        calib_hint = "近期主观概率偏移连续跑输同尺历史基准率，若本期缺乏公告级硬催化，后验概率应向历史统计基准率收敛"
+    elif (pooled_bss is not None and pooled_bss >= 0.05) or (pooled_bss is None and dir_rate >= 65.0):
+        cred_tier = "HIGH_SKILL"
+        cred_lbl = "历史校准高可信"
+        calib_hint = "近期主观概率定价稳定跑赢历史统计基准率，保持当前证据归因尺度"
+    else:
+        cred_tier = "NEUTRAL_SKILL"
+        cred_lbl = "历史校准持平基准"
+        calib_hint = "近期概率误差与历史统计基准大体持平"
+
+    bss_txt = f"，同尺累计技能分 BSS={pooled_bss:+.3f}（平均 Brier={avg_brier:.3f}）" if (pooled_bss is not None and avg_brier is not None) else ""
+    stress_bias_note = ""
+    if false_kills >= 2 and false_kills > true_kills:
+        stress_bias_note = "（历史压测存在过度防卫误杀倾向，注意勿轻易抹杀放量硬催化）"
+    elif missed_blinds >= 2:
+        stress_bias_note = "（历史曾多次漏检暗礁，须严格穿透现金流与套牢盘质量）"
+    whipsaw_note = f"近 {min(n, 12)} 周发生 {whipsaws} 次盘中刺穿支撑洗盘后收回" + ("（支撑位宜留足 1.0~1.3 倍日 ATR 缓冲）" if whipsaws >= 2 else "")
+
+    prompt_block = (
+        f"【该股历史实盘校准遥测（Python 客观统计，近 {min(n, 12)} 周真实样本）】\n"
+        f"- 实盘胜率与信息增益：首版方向命中 {dir_hits}/{n} ({dir_rate}%)，区间命中 {rng_hits}/{n} ({rng_rate}%){bss_txt} → {calib_hint}\n"
+        f"- 压测四象限累计：精准排雷 {true_kills} 次 / 过度防卫误杀 {false_kills} 次 / 漏检暗礁 {missed_blinds} 次{stress_bias_note}\n"
+        f"- 走廊路径统计：{whipsaw_note}"
+    )
+
+    return {
+        "review_count": n,
+        "min_sample_reached": True,
+        "credibility_tier": cred_tier,
+        "credibility_label": cred_lbl,
+        "v1_dir_hit_rate_pct": dir_rate,
+        "v1_range_hit_rate_pct": rng_rate,
+        "avg_brier_score": avg_brier,
+        "pooled_bss": pooled_bss,
+        "true_kills": true_kills,
+        "false_kills": false_kills,
+        "missed_blindspots": missed_blinds,
+        "whipsaws": whipsaws,
+        "prompt_block": prompt_block,
+    }
+
+
 async def collect_intraweek_facts(
     code: str,
     name: str,
@@ -583,10 +1038,10 @@ async def collect_intraweek_facts(
     search_client: Any = None,
     run_web_search: bool = True,
 ) -> list[dict[str, Any]]:
-    """Fetch objective intra-week announcements, stock news, and optional fallback web catalysts."""
+    """Fetch objective intra-week announcements, stock news (filtered of robo-listicles), and optional web catalysts."""
     tasks: list[Any] = [
-        fetch_stock_announcements(code, limit=12),
-        fetch_stock_news(code, name=name, limit=12),
+        fetch_stock_announcements(code, limit=14),
+        fetch_stock_news(code, name=name, limit=16),
     ]
     do_web = bool(run_web_search and search_client is not None and getattr(search_client, "enabled", False))
     if do_web:
@@ -610,7 +1065,7 @@ async def collect_intraweek_facts(
 
     facts: list[dict[str, Any]] = []
     seen_title_cores: set[str] = set()
-    seen_snip_grams: list[set[str]] = []
+    seen_snip_grams: list[Any] = []
 
     def _norm_iso_date(dt_str: str) -> str:
         raw = str(dt_str or "").strip()
@@ -636,6 +1091,8 @@ async def collect_intraweek_facts(
         s = str(snippet or "").strip()
         if not t:
             return False
+        if kind != "公司公告" and _is_robo_listicle_news(t, s, stock_name=name, code=code):
+            return False
         if _is_near_duplicate_fact(
             t,
             "" if kind == "公司公告" else s,
@@ -658,16 +1115,21 @@ async def collect_intraweek_facts(
         )
         return True
 
-    # Separate quota for announcements (max 4 items, sorting structured exchange categories rather than title regexes)
     in_week_anns = [
         a for a in (ann_res.get("items") or []) if isinstance(a, dict) and _in_week(str(a.get("date") or "")[:10])
     ]
-    in_week_anns.sort(key=lambda a: (1 if _is_procedural_category(a.get("category") or "") else 0))
+    in_week_anns.sort(
+        key=lambda a: (0 if a.get("is_risk_flag") else (2 if _is_procedural_category(a.get("category") or "", a.get("title") or "") else 1))
+    )
+    has_substantive_ann = any(
+        not _is_procedural_category(a.get("category") or "", a.get("title") or "") for a in in_week_anns
+    )
     ann_added = 0
     for a in in_week_anns:
         a_title = str(a.get("title") or "")
         a_cat = str(a.get("category") or "")
-        if _is_procedural_category(a_cat) and ann_added >= 2:
+        is_proc = _is_procedural_category(a_cat, a_title)
+        if is_proc and (has_substantive_ann or ann_added >= 1):
             continue
         if ann_added >= 4:
             continue
@@ -682,7 +1144,6 @@ async def collect_intraweek_facts(
         ):
             ann_added += 1
 
-    # Independent quota for stock news (up to 6 distinct items; semantic attribution handled directly by weekly_review LLM)
     news_added = 0
     for n in (news_res.get("items") or []):
         dt_s = str(n.get("date") or n.get("time") or "")
@@ -726,7 +1187,6 @@ async def collect_intraweek_facts(
 
 
 def _extract_intraday_session_date(pred: dict[str, Any]) -> str | None:
-    """Return Beijing `YYYY-MM-DD` if `pred` was generated on a weekday during `09:30 <= t < 15:00`."""
     dp = pred.get("data_packet") or {}
     time_ctx = dp.get("time_ctx") or {}
     ts_candidates = [
@@ -751,7 +1211,6 @@ def _extract_intraday_session_date(pred: dict[str, Any]) -> str | None:
 
 
 def resolve_intraday_generation_info(pred: dict[str, Any]) -> tuple[float, str] | None:
-    """Return `(snapshot_price, session_date_iso)` if `pred` was generated mid-session (09:30~15:00 weekday)."""
     session_date = _extract_intraday_session_date(pred)
     if not session_date:
         return None
@@ -770,7 +1229,6 @@ def sanitize_bars_for_intraday_pred(
     window_bars: list[dict[str, Any]],
     pred: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    """Strip pre-prediction morning extremes from day-0 daily bar when `pred` was generated mid-session."""
     if not window_bars:
         return window_bars
     info = resolve_intraday_generation_info(pred)
@@ -791,40 +1249,31 @@ def sanitize_bars_for_intraday_pred(
 
 
 def _enrich_daily_bars_change_and_turnover(
-    bars: list[dict[str, Any]],
+    all_bars: list[dict[str, Any]],
     *preds: dict[str, Any],
-) -> None:
-    """Populate missing `change_pct` and `turnover_pct` in-place when K-line falls back to Tencent/Sina."""
-    if not bars:
-        return
-    for idx in range(1, len(bars)):
-        if bars[idx].get("change_pct") is None:
-            try:
-                prev_c = float(bars[idx - 1].get("close") or 0)
-                curr_c = float(bars[idx].get("close") or 0)
-                if prev_c > 0 and curr_c > 0:
-                    bars[idx]["change_pct"] = round(((curr_c - prev_c) / prev_c) * 100.0, 2)
-            except (TypeError, ValueError):
-                pass
+) -> list[dict[str, Any]]:
+    if not all_bars:
+        return all_bars
+    for idx, b in enumerate(all_bars):
+        if b.get("change_pct") is None and idx > 0:
+            prev_c = float(all_bars[idx - 1].get("close") or 0)
+            cur_c = float(b.get("close") or 0)
+            if prev_c > 0 and cur_c > 0:
+                b["change_pct"] = round(((cur_c - prev_c) / prev_c) * 100.0, 2)
 
-    circ_mv_yi: float | None = None
-    ref_price: float | None = None
+    circ_mv = None
+    ref_px = None
     for p in preds:
-        dp = (p or {}).get("data_packet") or {}
-        q = dp.get("quote") or {}
-        try:
-            mv = float(q.get("circ_mv_yi") or 0)
-            px = float(q.get("price") or q.get("pre_close") or 0)
-            if mv > 0 and px > 0:
-                circ_mv_yi, ref_price = mv, px
-                break
-        except (TypeError, ValueError):
-            continue
-    enrich_bars_turnover(bars, circ_mv_yi=circ_mv_yi, ref_price=ref_price)
+        q = ((p or {}).get("data_packet") or {}).get("quote") or {}
+        if q.get("circ_mv_yi") and (q.get("price") or q.get("prev_close")):
+            circ_mv = q.get("circ_mv_yi")
+            ref_px = q.get("price") or q.get("prev_close")
+            break
+    enrich_bars_turnover(all_bars, circ_mv_yi=circ_mv, ref_price=ref_px)
+    return all_bars
 
 
 def resolve_review_after_date(pred: dict[str, Any]) -> str:
-    """Resolve exact `after_date` so pre-open AND mid-session (09:30~15:00) predictions include that day's close."""
     dp = pred.get("data_packet") or {}
     time_ctx = dp.get("time_ctx") or {}
     start_date = str(time_ctx.get("start_date") or "").strip()[:10]
@@ -832,8 +1281,6 @@ def resolve_review_after_date(pred: dict[str, Any]) -> str:
     latest_close = str(time_ctx.get("latest_close_date") or "").strip()
     if len(latest_close) >= 10:
         lc_iso = latest_close[:10]
-        # During trading hours (09:30~15:00), Tencent K-line already emits today's partial bar (`latest_close == start_date`).
-        # Rolling `after_date` to `start_date - 1` ensures today's afternoon close is included in `(after_date, until_date]`!
         if len(start_date) == 10 and lc_iso >= start_date:
             try:
                 return (date.fromisoformat(start_date) - timedelta(days=1)).isoformat()
@@ -864,7 +1311,6 @@ def resolve_review_after_date(pred: dict[str, Any]) -> str:
         dt = datetime.fromisoformat(created_raw.replace(" ", "T").replace("Z", "+00:00"))
         if dt.tzinfo is not None:
             dt = dt.astimezone(CN_TZ)
-        # Pre-open (<09:30) and mid-session (<15:00) weekday predictions target THAT day's session close -> roll back 1 day
         if dt.weekday() < 5 and (dt.hour * 60 + dt.minute) < (15 * 60):
             return (dt.date() - timedelta(days=1)).isoformat()
         return dt.date().isoformat()
@@ -873,7 +1319,6 @@ def resolve_review_after_date(pred: dict[str, Any]) -> str:
 
 
 def resolve_review_week_end_date(pred: dict[str, Any]) -> str | None:
-    """Resolve the natural-week Friday `end_date` (YYYY-MM-DD) for bounding K-lines and close checks."""
     dp = pred.get("data_packet") or {}
     time_ctx = dp.get("time_ctx") or {}
     end_raw = str(time_ctx.get("end_date") or "").strip()
@@ -906,31 +1351,32 @@ def resolve_review_week_end_date(pred: dict[str, Any]) -> str | None:
 
 
 def resolve_intraday_anchor_price(pred: dict[str, Any]) -> float | None:
-    """If a prediction was generated mid-session (09:30~15:00 on a weekday), use its live snapshot price as base."""
     info = resolve_intraday_generation_info(pred)
     return info[0] if info else None
 
 
 def ensure_natural_week_closed(week_end_date: str | None, now_dt: datetime | None = None) -> None:
-    """Block premature final weekend review before Friday 15:00 Beijing market close."""
-    if not week_end_date:
+    if not week_end_date or len(str(week_end_date)) < 10:
         return
     try:
-        end_d = date.fromisoformat(week_end_date[:10])
+        end_d = date.fromisoformat(str(week_end_date)[:10])
     except ValueError:
         return
 
-    now_cn = now_dt or datetime.now(CN_TZ)
-    if now_cn.tzinfo is not None:
-        now_cn = now_cn.astimezone(CN_TZ)
+    if now_dt is None:
+        now_cn = datetime.now(CN_TZ)
+    elif now_dt.tzinfo is not None:
+        now_cn = now_dt.astimezone(CN_TZ)
+    else:
+        now_cn = now_dt
 
     if now_cn.date() < end_d:
         raise ValueError(
-            f"本周交易尚未结束（收官日 {end_d.isoformat()}），请于周五 15:00 收盘后再执行周末复盘；盘中跟踪请使用「周中快检」"
+            f"本周交易尚未结束（收官日 {end_d.isoformat()}），请于周五 15:00 收盘后再执行最终周末复盘（盘中请使用【周中巡检】）"
         )
     if now_cn.date() == end_d and (now_cn.hour * 60 + now_cn.minute) < (15 * 60):
         raise ValueError(
-            f"今日（{end_d.isoformat()}）尚未收盘，请于 15:00 收盘后再执行周末复盘；盘中跟踪请使用「周中快检」"
+            f"今日（{end_d.isoformat()}）尚未收盘，请于 15:00 正式收盘后再执行周末复盘"
         )
 
 
@@ -940,56 +1386,54 @@ def _compute_ttl_expiry_date(ref_date_str: str | None, ttl_days: int) -> str:
         base_d = date.fromisoformat(base_str)
     except ValueError:
         base_d = datetime.now(CN_TZ).date()
-    clamped = max(14, min(120, int(ttl_days or 60)))
+    clamped = max(14, min(180, int(ttl_days or EMPIRICAL_MISS_TTL_DAYS)))
     return (base_d + timedelta(days=clamped)).isoformat()
 
 
-def _normalize_and_filter_lessons(raw_lessons: Any, ref_date_str: str | None = None) -> list[dict[str, Any]]:
-    """Sanitize LLM checklist items, cap at 2, compute TTL expiry, and quarantine directional/calendar dogma."""
-    if not isinstance(raw_lessons, list):
-        return []
-    valid_regimes = {"通用", "缩量震荡期", "放量趋势期", "财报窗口期", "事件催化期"}
-    curated: list[dict[str, Any]] = []
-    seen_norms: set[str] = set()
-    for item in raw_lessons:
-        if not isinstance(item, dict):
-            continue
-        txt = str(item.get("lesson") or "").strip()
-        if len(txt) < 8:
-            continue
-        norm = re.sub(r"[\s\W_]+", "", txt.lower())[:28]
-        if norm in seen_norms:
-            continue
-        seen_norms.add(norm)
+def _format_empirical_miss_card(
+    raw_card: Any,
+    *,
+    wk_iso: str,
+    v1_pred: dict[str, Any],
+    v1_actual_pct: float,
+    v1_alpha_pct: float | None,
+    ref_date_str: str,
+) -> dict[str, Any] | None:
+    """Sanitize one factual Empirical Miss Card [H#] when Python 3-Gate lock permits it."""
+    if not isinstance(raw_card, dict):
+        return None
+    driver = str(raw_card.get("claimed_driver") or raw_card.get("failed_assumption") or "").strip()[:48]
+    fact = str(raw_card.get("empirical_falsification") or raw_card.get("empirical_reality") or "").strip()[:180]
+    if len(fact) < 12:
+        return None
+    if _DOGMATIC_IMPERATIVE_REJECT_RE.search(f"{driver} {fact}"):
+        return None
+    fact = _DOGMATIC_PHRASE_RE.sub("实证显示", fact)
+    valid_cats = {"业务逻辑", "资金筹码", "财报事件", "板块联动", "风险控制"}
+    cat = str(raw_card.get("category") or "业务逻辑").strip()
+    if cat not in valid_cats:
+        cat = "业务逻辑"
 
-        scope = "GLOBAL" if str(item.get("scope") or "STOCK").strip().upper() == "GLOBAL" else "STOCK"
-        category = str(item.get("category") or "GENERAL").strip() or "GENERAL"
-        tier_raw = str(item.get("confidence_tier") or "STRUCTURAL").strip().upper()
-        tier = "OBSERVATION" if tier_raw == "OBSERVATION" else "STRUCTURAL"
-        regime = str(item.get("regime_tag") or "通用").strip()
-        if regime not in valid_regimes:
-            regime = "通用"
+    p_dir = str(v1_pred.get("expected_direction") or "SIDEWAYS").upper()
+    lo = v1_pred.get("expected_low_pct")
+    hi = v1_pred.get("expected_high_pct")
+    rng_s = f"[{float(lo):+.1f}%, {float(hi):+.1f}%]" if (lo is not None and hi is not None) else ""
+    alpha_s = f"，超额Alpha {v1_alpha_pct:+.2f}%" if v1_alpha_pct is not None else ""
+    drv_s = f"原假设「{driver}」" if driver else "原初判主逻辑"
+    text = f"【{wk_iso} 实盘证伪档案】{drv_s}（预判 {p_dir} {rng_s}），实盘收 {v1_actual_pct:+.2f}%{alpha_s}；反证事实：{fact}"
 
-        default_ttl = 30 if regime in {"财报窗口期", "事件催化期"} else 60
-        try:
-            ttl_days = int(item.get("ttl_days") or default_ttl)
-        except (TypeError, ValueError):
-            ttl_days = default_ttl
-
-        curated.append(
-            {
-                "lesson": txt,
-                "category": category,
-                "scope": scope,
-                "confidence_tier": tier,
-                "regime_tag": regime,
-                "ttl_days": max(14, min(120, ttl_days)),
-                "expires_at": _compute_ttl_expiry_date(ref_date_str, ttl_days),
-            }
-        )
-        if len(curated) >= 2:
-            break
-    return curated
+    return {
+        "lesson": text,
+        "claimed_driver": driver,
+        "empirical_falsification": fact,
+        "category": cat,
+        "scope": "STOCK",
+        "confidence_tier": "EMPIRICAL_MISS",
+        "memory_kind": "EMPIRICAL_MISS",
+        "regime_tag": "实证错题",
+        "ttl_days": EMPIRICAL_MISS_TTL_DAYS,
+        "expires_at": _compute_ttl_expiry_date(ref_date_str, EMPIRICAL_MISS_TTL_DAYS),
+    }
 
 
 async def run_weekly_review(
@@ -1001,7 +1445,7 @@ async def run_weekly_review(
     now_dt: datetime | None = None,
     skip_fact_fetch: bool = False,
 ) -> dict[str, Any]:
-    """Run ONE unified weekend review across the entire natural-week dossier with Alpha, ATR, Path, and Fact grounding."""
+    """Run V3.2 Zero-Harness-Debt Weekend Review anchored on `v1` with Matched-Boundary BSS and 3-Gate [H#] ledger."""
     clicked_pred = get_prediction_detail(db, prediction_id)
     code = clicked_pred["symbol"]
     name = clicked_pred["stock_name"]
@@ -1012,9 +1456,16 @@ async def run_weekly_review(
         clicked_pred if vid == prediction_id else get_prediction_detail(db, vid)
         for vid in dossier_ids
     ]
+    full_versions.sort(key=lambda x: (int(x.get("version") or 1), int(x.get("id") or 0)))
     v1_pred = full_versions[0]
     final_pred = full_versions[-1]
-    anchor_pred_id = int(final_pred["id"])
+    # Primary scoreboard record ALWAYS anchors on `v1_pred` to prevent Friday Minute-89 goalpost shifting!
+    anchor_pred_id = int(v1_pred["id"])
+    first_v3_pred = next(
+        (vk for vk in full_versions if str(vk.get("architecture_ver") or "") == "stresstest_v3"),
+        None,
+    )
+    audit_target_pred = first_v3_pred or final_pred
 
     from src.prompts_registry import parse_prompt_overrides
 
@@ -1030,7 +1481,8 @@ async def run_weekly_review(
             search_client = built_search
 
     v1_time_ctx = (v1_pred.get("data_packet") or {}).get("time_ctx") or {}
-    target_days = int(v1_time_ctx.get("remaining_trading_days") or 5)
+    target_days = max(1, min(5, int(v1_time_ctx.get("remaining_trading_days") or 5)))
+    horizon_tier = "FULL_WEEK" if target_days >= 4 else "SHORT_WINDOW"
     week_end_date = resolve_review_week_end_date(v1_pred)
     review_after_date = resolve_review_after_date(v1_pred)
     bench_code, bench_name = resolve_benchmark_for_symbol(code)
@@ -1041,7 +1493,9 @@ async def run_weekly_review(
         and not skip_fact_fetch
         and actual_override is None
     )
-    is_native_llm_search = search_provider_name == "gemini_search" or search_provider_name == "native_search" or search_provider_name.endswith("_search")
+    is_native_llm_search = (
+        search_provider_name in {"gemini_search", "native_search"} or search_provider_name.endswith("_search")
+    )
     use_fallback_pre_search = (
         not skip_fact_fetch
         and search_client is not None
@@ -1070,8 +1524,8 @@ async def run_weekly_review(
     else:
         ensure_natural_week_closed(week_end_date, now_dt=now_dt)
         fetch_coros: list[Any] = [
-            fetch_tx_kline_async(code, period="day", count=60, adjust="qfq"),
-            fetch_tx_kline_async(bench_code, period="day", count=60, adjust="none"),
+            fetch_tx_kline_async(code, period="day", count=260, adjust="qfq"),
+            fetch_tx_kline_async(bench_code, period="day", count=260, adjust="none"),
         ]
         if not skip_fact_fetch:
             fetch_coros.append(
@@ -1115,7 +1569,7 @@ async def run_weekly_review(
             all_bars,
             after_date=review_after_date,
             until_date=week_end_date,
-            max_trading_days=max(1, min(5, target_days)),
+            max_trading_days=target_days,
             anchor_price=resolve_intraday_anchor_price(v1_pred),
         )
         if actual.get("status") != "ok":
@@ -1126,7 +1580,7 @@ async def run_weekly_review(
                 bench_bars,
                 after_date=review_after_date,
                 until_date=week_end_date,
-                max_trading_days=max(1, min(5, target_days)),
+                max_trading_days=target_days,
             )
             if bench_perf.get("status") == "ok":
                 benchmark_pct = float(bench_perf["actual_pct"])
@@ -1136,7 +1590,6 @@ async def run_weekly_review(
     daily_atr_pct = extract_daily_atr_pct(v1_pred, prev_bars=prev_bars_for_atr)
     week_thresholds = compute_adaptive_hit_thresholds(daily_atr_pct, window_days=int(actual.get("trading_days") or target_days))
 
-    # Evaluate each version against ITS OWN remaining-week window, ATR volatility scale, and matching benchmark window
     per_version_eval: dict[int, dict[str, Any]] = {}
     for vk in full_versions:
         vid = int(vk["id"])
@@ -1191,30 +1644,64 @@ async def run_weekly_review(
         )
         vk_bars_for_path = sanitize_bars_for_intraday_pred(vk_bars, vk)
         vk_path = evaluate_path_execution(vk, vk_bars_for_path, vk_base)
-        vk_cal = evaluate_popperian_calibration(vk, vk_pct)
+        vk_geom = evaluate_corridor_geometry(vk, vk_path, vk_bars_for_path, vk_base, vk_atr, vk_days_real)
+        vk_cal = evaluate_popperian_calibration(
+            vk,
+            vk_pct,
+            stock_bars=all_bars,
+            before_date=vk_after,
+            horizon_days=vk_days,
+        )
+        if vk_cal is not None:
+            vk_cal["evaluated_version"] = vk.get("version")
+            vk_cal["evaluated_horizon_days"] = vk_days
         per_version_eval[vid] = {
             "window_actual_pct": vk_pct,
             "window_benchmark_pct": vk_bench_pct,
             "window_alpha_pct": round(vk_pct - vk_bench_pct, 2) if vk_bench_pct is not None else None,
             "base_price": vk_base,
+            "horizon_days": vk_days,
             "direction_hit": d_hit,
             "range_hit": r_hit,
             "path_audit": vk_path,
+            "corridor_geometry": vk_geom,
             "popperian_calibration": vk_cal,
         }
 
-    final_eval = per_version_eval[anchor_pred_id]
     v1_eval = per_version_eval[int(v1_pred["id"])]
-    direction_hit, range_hit = final_eval["direction_hit"], final_eval["range_hit"]
-    v1_dir_hit, v1_rng_hit = v1_eval["direction_hit"], v1_eval["range_hit"]
+    final_eval = per_version_eval[int(final_pred["id"])]
+    v1_dir_hit, v1_rng_hit = int(v1_eval["direction_hit"]), int(v1_eval["range_hit"])
+    # Lock primary scoreboard hits strictly to `v1_pred` (eliminates Friday half-day goalpost shifting!)
+    direction_hit, range_hit = v1_dir_hit, v1_rng_hit
+    final_days = int(final_eval["horizon_days"])
+
     revision_outcome = classify_revision_value_add(
         has_revisions=len(full_versions) > 1,
         v1_dir_hit=v1_dir_hit,
         v1_rng_hit=v1_rng_hit,
-        final_dir_hit=direction_hit,
-        final_rng_hit=range_hit,
+        final_dir_hit=int(final_eval["direction_hit"]),
+        final_rng_hit=int(final_eval["range_hit"]),
+        v1_days=target_days,
+        final_days=final_days,
     )
-    week_path_audit = final_eval["path_audit"]
+    week_path_audit = v1_eval["path_audit"]
+    week_corridor_geometry = v1_eval["corridor_geometry"]
+
+    # Primary calibration prefers `v1`'s 3-regime calibration; on transition weeks where `v1` was mad_v2,
+    # expose the earliest V3 version's window calibration transparently without altering v1's win rate!
+    primary_popperian_cal = v1_eval.get("popperian_calibration") or (
+        per_version_eval[int(first_v3_pred["id"])].get("popperian_calibration") if first_v3_pred else None
+    )
+
+    miss_gate = check_empirical_miss_gate(
+        target_days=target_days,
+        v1_dir_hit=bool(v1_dir_hit),
+        v1_rng_hit=bool(v1_rng_hit),
+        v1_pred_dir=str(v1_pred.get("expected_direction") or "SIDEWAYS"),
+        benchmark_pct=benchmark_pct,
+        alpha_pct=alpha_pct,
+        popperian_cal=v1_eval.get("popperian_calibration"),
+    )
 
     daily_tape = [
         {
@@ -1233,10 +1720,11 @@ async def run_weekly_review(
     for vk in full_versions:
         vid = int(vk["id"])
         ev = per_version_eval[vid]
-        j2_k = vk.get("judge_r2") or {}
+        j2_k = vk.get("arbiter") or vk.get("judge_r2") or {}
         trajectory.append(
             {
                 "version": vk.get("version"),
+                "architecture_ver": vk.get("architecture_ver") or "mad_v2",
                 "created_at": str(vk.get("created_at") or "")[:16],
                 "week_label": vk.get("week_label"),
                 "lights_rating": vk.get("lights_rating"),
@@ -1253,51 +1741,21 @@ async def run_weekly_review(
                 "window_direction_hit": bool(ev["direction_hit"]),
                 "window_range_hit": bool(ev["range_hit"]),
                 "path_verdict": ev["path_audit"]["label"],
+                "corridor_geometry": ev["corridor_geometry"],
                 "popperian_calibration": ev.get("popperian_calibration"),
             }
         )
 
-    # Load pre-existing active memories (excluding ones created by an earlier review of THIS same week)
-    # so the review coach can falsify/retire bad priors or validate & extend enduring checklist rules!
     ref_day_for_ttl = (week_end_date or (now_dt.strftime("%Y-%m-%d") if now_dt else now_iso()[:10]))[:10]
     with db.connect() as conn:
         expire_stale_memories_in_conn(conn, today_str=ref_day_for_ttl)
-        ph_dos = ",".join("?" for _ in dossier_ids)
-        same_week_rv_ids = [
-            int(r["id"])
-            for r in conn.execute(
-                f"SELECT id FROM weekly_reviews WHERE prediction_id IN ({ph_dos})", dossier_ids
-            ).fetchall()
-        ]
-        existing_mem_rows = conn.execute(
-            """
-            SELECT id, symbol, source_review_id, category, regime_tag, lesson,
-                   validated_count, contradicted_count, expires_at, created_at
-            FROM stock_memories
-            WHERE active = 1 AND (symbol = ? OR symbol IS NULL)
-            ORDER BY validated_count DESC, id DESC LIMIT 10
-            """,
-            (code,),
-        ).fetchall()
-    existing_active_memories = [
-        {
-            "id": int(m["id"]),
-            "scope": "STOCK" if m["symbol"] else "GLOBAL",
-            "category": m["category"],
-            "regime_tag": m["regime_tag"] or "通用",
-            "lesson": m["lesson"],
-            "validated_count": int(m["validated_count"] or 0),
-            "created_at": str(m["created_at"] or "")[:10],
-        }
-        for m in existing_mem_rows
-        if int(m["source_review_id"] or 0) not in same_week_rv_ids
-    ]
 
     review_prompt = json.dumps(
         {
             "stock": f"{name}({code})",
             "week_label": v1_pred["week_label"],
-            "iso_week": final_pred.get("iso_week") or v1_pred.get("iso_week") or "",
+            "iso_week": v1_pred.get("iso_week") or final_pred.get("iso_week") or "",
+            "horizon_tier": horizon_tier,
             "week_window": {
                 "after_date": review_after_date,
                 "until_date": week_end_date or "",
@@ -1311,12 +1769,14 @@ async def run_weekly_review(
             "atr_volatility_thresholds": week_thresholds,
             "daily_price_tape": daily_tape,
             "path_audit": week_path_audit,
+            "corridor_geometry": week_corridor_geometry,
             "revision_value_add": revision_outcome,
+            "empirical_miss_gate": miss_gate,
             "intraweek_facts": intraweek_facts,
-            "existing_active_memories": existing_active_memories,
             "version_trajectory": trajectory,
             "v1_initial_anchor": {
                 "version": v1_pred["version"],
+                "architecture_ver": v1_pred.get("architecture_ver") or "mad_v2",
                 "lights_rating": v1_pred["lights_rating"],
                 "expected_direction": v1_pred["expected_direction"],
                 "expected_range_pct": [v1_pred["expected_low_pct"], v1_pred["expected_high_pct"]],
@@ -1325,27 +1785,27 @@ async def run_weekly_review(
                 "v1_range_hit": bool(v1_rng_hit),
             },
             "prediction": {
-                "version": final_pred["version"],
-                "architecture_ver": final_pred.get("architecture_ver") or "mad_v2",
-                "lights_rating": final_pred["lights_rating"],
-                "expected_direction": final_pred["expected_direction"],
-                "expected_low_pct": final_pred["expected_low_pct"],
-                "expected_high_pct": final_pred["expected_high_pct"],
-                "confidence": final_pred["confidence"],
-                "support_price": final_pred["support_price"],
-                "resistance_price": final_pred["resistance_price"],
-                "invalidation_triggers": final_pred["invalidation_triggers"],
-                "thesis": final_pred.get("thesis"),
-                "stress_test": final_pred.get("stress_test"),
-                "arbiter": final_pred.get("arbiter"),
-                "bull_r1": final_pred.get("bull_r1"),
-                "bear_r1": final_pred.get("bear_r1"),
-                "bull_r2": final_pred.get("bull_r2"),
-                "bear_r2": final_pred.get("bear_r2"),
-                "judge_r2": final_pred.get("judge_r2"),
+                "version": audit_target_pred["version"],
+                "architecture_ver": audit_target_pred.get("architecture_ver") or "mad_v2",
+                "lights_rating": audit_target_pred["lights_rating"],
+                "expected_direction": audit_target_pred["expected_direction"],
+                "expected_low_pct": audit_target_pred["expected_low_pct"],
+                "expected_high_pct": audit_target_pred["expected_high_pct"],
+                "confidence": audit_target_pred["confidence"],
+                "support_price": audit_target_pred["support_price"],
+                "resistance_price": audit_target_pred["resistance_price"],
+                "invalidation_triggers": audit_target_pred["invalidation_triggers"],
+                "thesis": audit_target_pred.get("thesis"),
+                "stress_test": audit_target_pred.get("stress_test"),
+                "arbiter": audit_target_pred.get("arbiter"),
+                "bull_r1": v1_pred.get("bull_r1") or final_pred.get("bull_r1"),
+                "bear_r1": v1_pred.get("bear_r1") or final_pred.get("bear_r1"),
+                "bull_r2": v1_pred.get("bull_r2") or final_pred.get("bull_r2"),
+                "bear_r2": v1_pred.get("bear_r2") or final_pred.get("bear_r2"),
+                "judge_r2": v1_pred.get("judge_r2") or final_pred.get("judge_r2"),
                 "midweek_checks": final_pred.get("midweek_checks"),
             },
-            "popperian_calibration": final_eval.get("popperian_calibration"),
+            "popperian_calibration": primary_popperian_cal,
             "actual_week_result": {
                 **{k: v for k, v in actual.items() if k != "bars"},
                 "benchmark_name": bench_name,
@@ -1387,7 +1847,6 @@ async def run_weekly_review(
         tracker.add("weekly_review_json_fix", fix_resp)
         parsed = extract_json_object(fix_resp.text)
 
-    # Merge main-model Google Search verifications & real grounding URLs into intraweek_facts for UI transparency
     resp_gs = getattr(resp, "grounding_sources", []) or []
     seen_wv_title_cores: set[str] = {
         _normalize_fact_core(str(f.get("title") or ""), stock_name=name, code=code)[:28]
@@ -1425,6 +1884,8 @@ async def run_weekly_review(
         w_dt = str(wv.get("date") or "").strip()[:16]
         if not t or not _wv_date_in_window(w_dt):
             continue
+        if _is_robo_listicle_news(t, w_snip, stock_name=name, code=code):
+            continue
         if _is_near_duplicate_fact(
             t, w_snip, seen_wv_title_cores, seen_wv_snip_grams, stock_name=name, code=code
         ):
@@ -1449,15 +1910,13 @@ async def run_weekly_review(
         )
         added_wv_count += 1
 
-    # Only fall back to grounding source cards if the model ran Google Search without populating `web_verifications`
-    # (prevents dumping empty bare-domain rows like `sina.com.cn` / `163.com` under structured verifications!)
     if added_wv_count == 0:
         for gs in resp_gs[:4]:
             if not isinstance(gs, dict):
                 continue
             g_url = str(gs.get("url") or "").strip()
             g_title = str(gs.get("title") or "").strip()
-            if not g_url or g_url in used_gs_urls:
+            if not g_url or g_url in used_gs_urls or _BARE_DOMAIN_RE.match(g_title):
                 continue
             used_gs_urls.add(g_url)
             intraweek_facts.append(
@@ -1472,12 +1931,9 @@ async def run_weekly_review(
                 }
             )
 
-    raw_bull_s = parsed.get("thesis_score") if parsed.get("thesis_score") is not None else parsed.get("bull_score")
-    raw_bear_s = parsed.get("stress_score") if parsed.get("stress_score") is not None else parsed.get("bear_score")
-    raw_judge_s = parsed.get("arbiter_score") if parsed.get("arbiter_score") is not None else parsed.get("judge_score")
-    bull_score = float(raw_bull_s if raw_bull_s is not None else 50)
-    bear_score = float(raw_bear_s if raw_bear_s is not None else 50)
-    judge_score = float(raw_judge_s if raw_judge_s is not None else (75 if direction_hit else 40))
+    attr_bucket = str(parsed.get("attribution_bucket") or "ENDOGENOUS_THESIS").strip().upper()
+    if attr_bucket not in _ATTRIBUTION_LABELS:
+        attr_bucket = "ENDOGENOUS_THESIS"
 
     stress_audit: list[dict[str, str]] = []
     if isinstance(parsed.get("stress_audit"), list):
@@ -1502,48 +1958,50 @@ async def run_weekly_review(
                     "note": str(sa.get("note") or "").strip()[:100],
                 }
             )
-    review_md = str(parsed.get("review_markdown") or "")
-    lessons = _normalize_and_filter_lessons(parsed.get("lessons"), ref_date_str=ref_day_for_ttl)
-    ts = now_iso()
-    wk_raw = str(final_pred.get("iso_week") or v1_pred.get("iso_week") or v1_pred["week_label"])
+
+    # Secondary miss check: even if v1 range barely held, a MISSED_BLINDSPOT on a >=3d horizon with negative alpha may qualify
+    has_blindspot_miss = bool(
+        target_days >= 3
+        and not bool(v1_dir_hit)
+        and any(sa["outcome"] in {"MISSED_BLINDSPOT", "FALSE_KILL"} for sa in stress_audit)
+    )
+    effective_allow_card = bool(
+        (miss_gate["allow_card"] or has_blindspot_miss)
+        and attr_bucket == "ENDOGENOUS_THESIS"
+    )
+
+    wk_raw = str(v1_pred.get("iso_week") or final_pred.get("iso_week") or v1_pred["week_label"])
     m_wk_iso = re.search(r"(\d{4}-W\d{1,2})", wk_raw, re.IGNORECASE)
     wk_iso = f"{m_wk_iso.group(1)[:6]}{int(m_wk_iso.group(1)[6:]):02d}" if m_wk_iso else wk_raw[:8]
-    wk_short = wk_iso or wk_raw[:8]
 
-    existing_mem_by_id = {m["id"]: m for m in existing_active_memories}
-    raw_audits = parsed.get("memory_audits") if isinstance(parsed.get("memory_audits"), list) else []
-    applied_memory_audits: list[dict[str, Any]] = []
-    seen_audit_ids: set[int] = set()
-    for aud in raw_audits:
-        if not isinstance(aud, dict):
-            continue
-        try:
-            mid = int(aud.get("id"))
-        except (TypeError, ValueError):
-            continue
-        if mid not in existing_mem_by_id or mid in seen_audit_ids:
-            continue
-        verdict = str(aud.get("verdict") or "IRRELEVANT").strip().upper()
-        if verdict not in {"VALIDATED", "FALSIFIED", "EXPIRED", "IRRELEVANT"}:
-            verdict = "IRRELEVANT"
-        reason = str(aud.get("reason") or "").strip()[:80]
-        seen_audit_ids.add(mid)
-        applied_memory_audits.append(
-            {
-                "id": mid,
-                "lesson": existing_mem_by_id[mid]["lesson"],
-                "category": existing_mem_by_id[mid]["category"],
-                "scope": existing_mem_by_id[mid]["scope"],
-                "verdict": verdict,
-                "reason": reason,
-            }
+    empirical_card: dict[str, Any] | None = None
+    if effective_allow_card:
+        empirical_card = _format_empirical_miss_card(
+            parsed.get("falsified_causal_card"),
+            wk_iso=wk_iso,
+            v1_pred=v1_pred,
+            v1_actual_pct=float(actual["actual_pct"]),
+            v1_alpha_pct=alpha_pct,
+            ref_date_str=ref_day_for_ttl,
         )
+    lessons = [empirical_card] if empirical_card else []
+
+    bull_score, bear_score, judge_score = compute_deterministic_role_scores(
+        direction_hit=bool(direction_hit),
+        range_hit=bool(range_hit),
+        popperian_cal=primary_popperian_cal,
+        stress_audit=stress_audit,
+        whipsaw=bool(week_path_audit.get("stop_whipsaw_risk")),
+    )
+
+    review_md = str(parsed.get("review_markdown") or "")
+    ts = now_iso()
 
     per_version_eval_list = []
     for vk in full_versions:
         vid = int(vk["id"])
         ev = per_version_eval[vid]
-        j2_k = vk.get("judge_r2") or {}
+        j2_k = vk.get("arbiter") or vk.get("judge_r2") or {}
         per_version_eval_list.append(
             {
                 "id": vid,
@@ -1559,27 +2017,40 @@ async def run_weekly_review(
                 "confidence": vk.get("confidence"),
                 "verdict_summary": str(j2_k.get("verdict_summary") or j2_k.get("revision_reason") or "").strip(),
                 "base_price": ev["base_price"],
+                "horizon_days": ev["horizon_days"],
                 "window_actual_pct": ev["window_actual_pct"],
                 "window_benchmark_pct": ev["window_benchmark_pct"],
                 "window_alpha_pct": ev["window_alpha_pct"],
                 "direction_hit": bool(ev["direction_hit"]),
                 "range_hit": bool(ev["range_hit"]),
                 "path_audit": ev["path_audit"],
+                "corridor_geometry": ev["corridor_geometry"],
                 "popperian_calibration": ev.get("popperian_calibration"),
             }
         )
 
-    final_arch_ver = str(final_pred.get("architecture_ver") or "mad_v2")
+    final_arch_ver = str(audit_target_pred.get("architecture_ver") or "mad_v2")
     analytics_payload = {
+        "review_engine_ver": "zero_debt_v32",
         "architecture_ver": final_arch_ver,
+        "horizon_tier": horizon_tier,
+        "attribution_bucket": attr_bucket,
+        "attribution_label": _ATTRIBUTION_LABELS[attr_bucket],
+        "empirical_miss_gate": {
+            **miss_gate,
+            "effective_allow_card": effective_allow_card,
+            "card_written": empirical_card is not None,
+        },
         "role_scores": {
             "architecture_ver": final_arch_ver,
+            "deterministic": True,
             "thesis_score": bull_score,
             "stress_score": bear_score,
             "arbiter_score": judge_score,
         },
-        "popperian_calibration": final_eval.get("popperian_calibration"),
+        "popperian_calibration": primary_popperian_cal,
         "v1_popperian_calibration": v1_eval.get("popperian_calibration"),
+        "final_popperian_calibration": final_eval.get("popperian_calibration"),
         "stress_audit": stress_audit,
         "benchmark_symbol": bench_code,
         "benchmark_name": bench_name,
@@ -1587,95 +2058,24 @@ async def run_weekly_review(
         "alpha_pct": alpha_pct,
         "atr_thresholds": week_thresholds,
         "path_audit": week_path_audit,
+        "corridor_geometry": week_corridor_geometry,
         "revision_outcome": revision_outcome,
         "v1_window_actual_pct": v1_eval["window_actual_pct"],
         "v1_direction_hit": bool(v1_dir_hit),
         "v1_range_hit": bool(v1_rng_hit),
         "final_version": final_pred.get("version"),
         "final_window_actual_pct": final_eval["window_actual_pct"],
+        "final_direction_hit": bool(final_eval["direction_hit"]),
+        "final_range_hit": bool(final_eval["range_hit"]),
         "per_version_eval": per_version_eval_list,
-        "memory_audits": applied_memory_audits,
+        "memory_audits": [],
         "daily_tape": daily_tape,
         "intraweek_facts": intraweek_facts,
         "token_usage": tracker.summary(),
     }
 
     with db.connect() as conn:
-        # Apply closed-loop falsification / re-validation updates to pre-existing memories!
-        extended_expiry = _compute_ttl_expiry_date(ref_day_for_ttl, 60)
-
-        def _apply_week_deduped_validation(mem_id: int, note_txt: str, same_week_note: str, new_exp_str: str) -> None:
-            row_v = conn.execute(
-                "SELECT origin_week, validated_weeks_json, validated_count FROM stock_memories WHERE id = ?",
-                (mem_id,),
-            ).fetchone()
-            if not row_v:
-                return
-            orig_wk = str(row_v["origin_week"] or "").strip()
-            if wk_iso and orig_wk and wk_iso == orig_wk:
-                # Same natural week (cross-stock echo or review re-run): NEVER inflate out-of-sample validated_count!
-                conn.execute(
-                    "UPDATE stock_memories SET expires_at = ?, status_note = ? WHERE id = ?",
-                    (new_exp_str, same_week_note, mem_id),
-                )
-                return
-            try:
-                val_weeks = json.loads(row_v["validated_weeks_json"] or "[]")
-                if not isinstance(val_weeks, list):
-                    val_weeks = []
-            except ValueError:
-                val_weeks = []
-            cur_cnt = int(row_v["validated_count"] or 0)
-            if wk_iso and wk_iso not in val_weeks:
-                val_weeks.append(wk_iso)
-                new_cnt = max(len(val_weeks), cur_cnt + 1)
-            else:
-                new_cnt = max(len(val_weeks), cur_cnt)
-            conn.execute(
-                """
-                UPDATE stock_memories
-                SET validated_count = ?,
-                    validated_weeks_json = ?,
-                    expires_at = ?,
-                    status_note = ?
-                WHERE id = ?
-                """,
-                (new_cnt, json.dumps(val_weeks, ensure_ascii=False), new_exp_str, note_txt, mem_id),
-            )
-
-        for aud in applied_memory_audits:
-            mid = aud["id"]
-            v_code = aud["verdict"]
-            r_txt = aud["reason"]
-            if v_code == "VALIDATED":
-                note = f"{wk_short} 实盘跨周再验证有效" + (f"：{r_txt}" if r_txt else "")
-                same_wk_note = f"{wk_short} 同周跨标的印证（待跨周样本确认）" + (f"：{r_txt}" if r_txt else "")
-                _apply_week_deduped_validation(mid, note, same_wk_note, extended_expiry)
-            elif v_code in {"FALSIFIED", "EXPIRED"}:
-                row_m = conn.execute(
-                    "SELECT symbol, validated_count, contradicted_count FROM stock_memories WHERE id = ?",
-                    (mid,),
-                ).fetchone()
-                if row_m:
-                    new_contra = int(row_m["contradicted_count"] or 0) + 1
-                    is_global = row_m["symbol"] is None
-                    # Stock-specific falsified/expired rules retire immediately; global rules retire once contradictions exceed validations
-                    should_retire = (not is_global) or (
-                        v_code == "FALSIFIED" and new_contra > int(row_m["validated_count"] or 0)
-                    )
-                    tag_lbl = "证伪淘汰" if v_code == "FALSIFIED" else "时效期满归档"
-                    note = f"{wk_short} 复盘{tag_lbl}" + (f"：{r_txt}" if r_txt else "")
-                    conn.execute(
-                        """
-                        UPDATE stock_memories
-                        SET contradicted_count = ?,
-                            active = ?,
-                            status_note = ?
-                        WHERE id = ?
-                        """,
-                        (new_contra, 0 if should_retire else 1, note, mid),
-                    )
-        # Enforce 1 unified review per natural-week dossier (replace any previous review in this version chain)
+        # 1. Replace any previous review & its empirical card in this natural-week dossier idempotently
         ph = ",".join("?" for _ in dossier_ids)
         old_rv_rows = conn.execute(
             f"SELECT id FROM weekly_reviews WHERE prediction_id IN ({ph})", dossier_ids
@@ -1689,18 +2089,19 @@ async def run_weekly_review(
         cur = conn.execute(
             """
             INSERT INTO weekly_reviews (
-                prediction_id, symbol, week_label,
+                prediction_id, symbol, week_label, horizon_tier,
                 actual_open, actual_close, actual_high, actual_low, actual_pct,
                 direction_hit, range_hit, v1_direction_hit, v1_range_hit,
                 benchmark_symbol, benchmark_pct, alpha_pct,
                 bull_score, bear_score, judge_score,
                 review_markdown, lessons_json, analytics_json, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 anchor_pred_id,
                 code,
                 v1_pred["week_label"],
+                horizon_tier,
                 actual["actual_open"],
                 actual["actual_close"],
                 actual["actual_high"],
@@ -1724,85 +2125,40 @@ async def run_weekly_review(
         )
         review_id = int(cur.lastrowid)
 
-        for item in lessons:
-            scope = item["scope"]
-            mem_symbol = None if scope == "GLOBAL" else code
-            tier = item["confidence_tier"]
-            is_active = 1 if tier == "STRUCTURAL" else 0
-            norm_new = re.sub(r"[\s\W_]+", "", item["lesson"].lower())[:24]
-
-            # Deduplicate near-identical existing lessons for the same stock/scope:
-            # if an active identical checklist rule already exists, bump its validation & extend TTL instead of duplicating!
-            existing_rows = conn.execute(
-                "SELECT id, lesson, active, validated_count FROM stock_memories WHERE COALESCE(symbol, '') = COALESCE(?, '') AND category = ?",
-                (mem_symbol, item["category"]),
-            ).fetchall()
-            merged_into_existing = False
-            for ex in existing_rows:
-                norm_ex = re.sub(r"[\s\W_]+", "", str(ex["lesson"] or "").lower())[:24]
-                if norm_ex and norm_ex == norm_new:
-                    if int(ex["active"] or 0) == 1 and is_active == 1:
-                        _apply_week_deduped_validation(
-                            int(ex["id"]),
-                            f"{wk_short} 同类核查项跨周复现验证",
-                            f"{wk_short} 同周同类核查项合并（不重复计数）",
-                            item["expires_at"],
-                        )
-                        merged_into_existing = True
-                        break
-                    else:
-                        conn.execute("UPDATE stock_memories SET active = 0 WHERE id = ?", (ex["id"],))
-
-            if merged_into_existing:
-                continue
-
+        # 2. Insert stock-specific Empirical Miss Card [H#] ONLY when 3-Gate lock passed (strict FIFO <= 3, 90d expiry)
+        if empirical_card is not None:
             conn.execute(
                 """
                 INSERT INTO stock_memories (
-                    symbol, source_review_id, lesson, category, confidence_tier,
+                    symbol, source_review_id, lesson, category, confidence_tier, memory_kind,
                     regime_tag, origin_week, validated_weeks_json, expires_at, status_note, active, created_at
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, 'EMPIRICAL_MISS', 'EMPIRICAL_MISS', '实证错题', ?, '[]', ?, '90日有效期 · 满3条自动FIFO滚动', 1, ?)
                 """,
                 (
-                    mem_symbol,
+                    code,
                     review_id,
-                    item["lesson"],
-                    item["category"],
-                    tier,
-                    item["regime_tag"],
+                    empirical_card["lesson"],
+                    empirical_card["category"],
                     wk_iso,
-                    "[]",
-                    item["expires_at"],
-                    "" if is_active else "单周样本观察，默认休眠待多次验证后手动启用",
-                    is_active,
+                    empirical_card["expires_at"],
                     ts,
                 ),
             )
-
-        # Rolling active memory cap per stock (max 6) and global (max 5), preferring multi-validated rules
-        active_stock_mems = conn.execute(
-            "SELECT id FROM stock_memories WHERE symbol = ? AND active = 1 ORDER BY validated_count DESC, id DESC",
-            (code,),
-        ).fetchall()
-        if len(active_stock_mems) > 6:
-            stale_ids = [int(r["id"]) for r in active_stock_mems[6:]]
-            st_ph = ",".join("?" for _ in stale_ids)
-            conn.execute(
-                f"UPDATE stock_memories SET active = 0, status_note = '超出单股6条激活上限，自动滚动归档' WHERE id IN ({st_ph})",
-                stale_ids,
-            )
-
-        active_global_mems = conn.execute(
-            "SELECT id FROM stock_memories WHERE symbol IS NULL AND active = 1 ORDER BY validated_count DESC, id DESC"
-        ).fetchall()
-        if len(active_global_mems) > 5:
-            stale_g_ids = [int(r["id"]) for r in active_global_mems[5:]]
-            stg_ph = ",".join("?" for _ in stale_g_ids)
-            conn.execute(
-                f"UPDATE stock_memories SET active = 0, status_note = '超出全局5条激活上限，自动滚动归档' WHERE id IN ({stg_ph})",
-                stale_g_ids,
-            )
+            active_emp = conn.execute(
+                """
+                SELECT id FROM stock_memories
+                WHERE symbol = ? AND active = 1 AND memory_kind = 'EMPIRICAL_MISS'
+                ORDER BY origin_week DESC, id DESC
+                """,
+                (code,),
+            ).fetchall()
+            if len(active_emp) > MAX_EMPIRICAL_MISS_CARDS_PER_STOCK:
+                overflow_ids = [int(r["id"]) for r in active_emp[MAX_EMPIRICAL_MISS_CARDS_PER_STOCK:]]
+                ov_ph = ",".join("?" for _ in overflow_ids)
+                conn.execute(
+                    f"UPDATE stock_memories SET active = 0, status_note = '超出单股3张近期错题卡上限，FIFO自动滚动归档' WHERE id IN ({ov_ph})",
+                    overflow_ids,
+                )
 
     db.record_usage_event(
         op_type="REVIEW",
@@ -1820,6 +2176,7 @@ async def run_weekly_review(
         "symbol": code,
         "stock_name": name,
         "week_label": v1_pred["week_label"],
+        "horizon_tier": horizon_tier,
         "actual_open": actual["actual_open"],
         "actual_close": actual["actual_close"],
         "actual_high": actual["actual_high"],
@@ -1838,7 +2195,6 @@ async def run_weekly_review(
         "review_markdown": review_md,
         "lessons": lessons,
         "analytics": analytics_payload,
-        "created_at": ts,
     }
 
 
@@ -1863,8 +2219,8 @@ def get_review_scoreboard(db: Database, symbol: str | None = None, today_str: st
                 SELECT m.*, w.name AS stock_name
                 FROM stock_memories m
                 LEFT JOIN watchlist w ON w.symbol = m.symbol
-                WHERE m.symbol = ? OR m.symbol IS NULL
-                ORDER BY m.active DESC, m.validated_count DESC, m.id DESC LIMIT 60
+                WHERE m.symbol = ? AND m.memory_kind = 'EMPIRICAL_MISS'
+                ORDER BY m.active DESC, m.origin_week DESC, m.id DESC LIMIT 30
                 """,
                 (symbol,),
             ).fetchall()
@@ -1884,7 +2240,8 @@ def get_review_scoreboard(db: Database, symbol: str | None = None, today_str: st
                 SELECT m.*, w.name AS stock_name
                 FROM stock_memories m
                 LEFT JOIN watchlist w ON w.symbol = m.symbol
-                ORDER BY m.active DESC, m.validated_count DESC, m.id DESC LIMIT 60
+                WHERE m.memory_kind = 'EMPIRICAL_MISS'
+                ORDER BY m.active DESC, m.origin_week DESC, m.id DESC LIMIT 50
                 """
             ).fetchall()
 
@@ -1899,71 +2256,116 @@ def get_review_scoreboard(db: Database, symbol: str | None = None, today_str: st
             d["analytics"] = json.loads(d.get("analytics_json") or "{}")
         except Exception:
             d["analytics"] = {}
+        if not d.get("horizon_tier"):
+            d["horizon_tier"] = str((d["analytics"] or {}).get("horizon_tier") or "FULL_WEEK")
         review_list.append(d)
 
     total = len(review_list)
+    full_week_reviews = [r for r in review_list if str(r.get("horizon_tier") or "FULL_WEEK") == "FULL_WEEK"]
+    short_window_reviews = [r for r in review_list if str(r.get("horizon_tier") or "") == "SHORT_WINDOW"]
+    primary_pool = full_week_reviews if full_week_reviews else review_list
+
     if total > 0:
-        dir_hit_rate = round(sum(1 for r in review_list if r["direction_hit"]) / total * 100.0, 1)
-        range_hit_rate = round(sum(1 for r in review_list if r["range_hit"]) / total * 100.0, 1)
-        # Separate un-gamed v1 full-week hit rates from post-revision final hit rates
+        p_tot = len(primary_pool)
         v1_dir_hits = sum(
             1
-            for r in review_list
+            for r in primary_pool
             if (r["v1_direction_hit"] if r.get("v1_direction_hit") is not None else r["direction_hit"])
         )
         v1_rng_hits = sum(
             1
-            for r in review_list
+            for r in primary_pool
             if (r["v1_range_hit"] if r.get("v1_range_hit") is not None else r["range_hit"])
         )
-        v1_dir_hit_rate = round(v1_dir_hits / total * 100.0, 1)
-        v1_range_hit_rate = round(v1_rng_hits / total * 100.0, 1)
+        v1_dir_hit_rate = round(v1_dir_hits / p_tot * 100.0, 1)
+        v1_range_hit_rate = round(v1_rng_hits / p_tot * 100.0, 1)
+        dir_hit_rate = round(sum(1 for r in review_list if r["direction_hit"]) / total * 100.0, 1)
+        range_hit_rate = round(sum(1 for r in review_list if r["range_hit"]) / total * 100.0, 1)
 
-        alphas = [float(r["alpha_pct"]) for r in review_list if r.get("alpha_pct") is not None]
+        alphas = [float(r["alpha_pct"]) for r in primary_pool if r.get("alpha_pct") is not None]
         avg_alpha_pct = round(sum(alphas) / len(alphas), 2) if alphas else None
 
-        revised_weeks = 0
-        positive_revisions = 0
-        negative_revisions = 0
+        revised_weeks = positive_revisions = negative_revisions = 0
+        true_kills = false_kills = true_survivals = missed_blindspots = 0
+        brier_vals: list[float] = []
+        prior_brier_vals: list[float] = []
+        delta_brier_vals: list[float] = []
+
         for r in review_list:
-            ro = (r.get("analytics") or {}).get("revision_outcome") or {}
-            code = ro.get("code") or ""
-            if code and code != "SINGLE_V1":
+            an = r.get("analytics") or {}
+            ro = an.get("revision_outcome") or {}
+            code_ro = ro.get("code") or ""
+            if code_ro and code_ro not in {"SINGLE_V1", "TACTICAL_CLOSING_UPDATE"}:
                 revised_weeks += 1
-                if code == "POSITIVE_FIX":
+                if code_ro == "POSITIVE_FIX":
                     positive_revisions += 1
-                elif code == "NEGATIVE_NOISE":
+                elif code_ro == "NEGATIVE_NOISE":
                     negative_revisions += 1
+            cal = an.get("popperian_calibration")
+            if isinstance(cal, dict) and cal.get("brier_score") is not None:
+                b_post = float(cal["brier_score"])
+                brier_vals.append(b_post)
+                if cal.get("brier_matched_prior") is not None:
+                    b_pri = float(cal["brier_matched_prior"])
+                    prior_brier_vals.append(b_pri)
+                    delta_brier_vals.append(b_pri - b_post)
+            for sa in (an.get("stress_audit") or []):
+                if not isinstance(sa, dict):
+                    continue
+                oc = str(sa.get("outcome") or "")
+                if oc == "TRUE_KILL":
+                    true_kills += 1
+                elif oc == "FALSE_KILL":
+                    false_kills += 1
+                elif oc == "TRUE_SURVIVAL":
+                    true_survivals += 1
+                elif oc == "MISSED_BLINDSPOT":
+                    missed_blindspots += 1
 
         avg_bull = round(sum(float(r["bull_score"] or 0) for r in review_list) / total, 1)
         avg_bear = round(sum(float(r["bear_score"] or 0) for r in review_list) / total, 1)
         avg_judge = round(sum(float(r["judge_score"] or 0) for r in review_list) / total, 1)
-        brier_vals = [
-            float(cal["brier_score"])
-            for r in review_list
-            for cal in [((r.get("analytics") or {}).get("popperian_calibration"))]
-            if isinstance(cal, dict) and cal.get("brier_score") is not None
-        ]
         avg_brier_score = round(sum(brier_vals) / len(brier_vals), 3) if brier_vals else None
+        avg_delta_brier = round(sum(delta_brier_vals) / len(delta_brier_vals), 3) if delta_brier_vals else None
         calibrated_reviews_count = len(brier_vals)
+        pooled_bss = (
+            round(1.0 - (sum(brier_vals) / max(0.08 * len(prior_brier_vals), sum(prior_brier_vals))), 3)
+            if len(prior_brier_vals) >= MIN_CALIBRATION_WEEKS and len(prior_brier_vals) == len(brier_vals)
+            else None
+        )
     else:
         dir_hit_rate = range_hit_rate = v1_dir_hit_rate = v1_range_hit_rate = 0.0
         avg_bull = avg_bear = avg_judge = 0.0
-        avg_alpha_pct = None
-        avg_brier_score = None
+        avg_alpha_pct = avg_brier_score = avg_delta_brier = pooled_bss = None
         calibrated_reviews_count = 0
         revised_weeks = positive_revisions = negative_revisions = 0
+        true_kills = false_kills = true_survivals = missed_blindspots = 0
+
+    telemetry = build_stock_calibration_telemetry(db, symbol) if symbol else None
 
     return {
         "stats": {
             "total_reviews": total,
+            "full_week_reviews": len(full_week_reviews),
+            "short_window_reviews": len(short_window_reviews),
             "direction_hit_rate_pct": dir_hit_rate,
             "range_hit_rate_pct": range_hit_rate,
             "v1_direction_hit_rate_pct": v1_dir_hit_rate,
             "v1_range_hit_rate_pct": v1_range_hit_rate,
             "avg_alpha_pct": avg_alpha_pct,
             "avg_brier_score": avg_brier_score,
+            "avg_delta_brier": avg_delta_brier,
+            "pooled_bss": pooled_bss,
+            "min_sample_reached": total >= MIN_CALIBRATION_WEEKS,
             "calibrated_reviews_count": calibrated_reviews_count,
+            "stress_confusion": {
+                "true_kills": true_kills,
+                "false_kills": false_kills,
+                "true_survivals": true_survivals,
+                "missed_blindspots": missed_blindspots,
+            },
+            "credibility_tier": (telemetry or {}).get("credibility_tier"),
+            "credibility_label": (telemetry or {}).get("credibility_label"),
             "revised_weeks": revised_weeks,
             "positive_revisions": positive_revisions,
             "negative_revisions": negative_revisions,
@@ -1977,7 +2379,7 @@ def get_review_scoreboard(db: Database, symbol: str | None = None, today_str: st
 
 
 async def repair_existing_reviews_deterministic(db: Database) -> dict[str, Any]:
-    """Recompute deterministic K-line windows, per-version hits/paths, daily_tape, and intraweek_facts filters in-place."""
+    """Recompute deterministic K-line windows (260d matched-boundary BSS, v1 anchor, corridor geometry) in-place."""
     search_provider_name = (db.get_all_settings().get("search_provider") or "gemini_search").strip().lower()
     with db.connect() as conn:
         rows = conn.execute("SELECT id, prediction_id, symbol, analytics_json FROM weekly_reviews ORDER BY id ASC").fetchall()
@@ -1998,19 +2400,25 @@ async def repair_existing_reviews_deterministic(db: Database) -> dict[str, Any]:
             clicked_pred if vid == pred_id else get_prediction_detail(db, vid)
             for vid in dossier_ids
         ]
+        full_versions.sort(key=lambda x: (int(x.get("version") or 1), int(x.get("id") or 0)))
         v1_pred = full_versions[0]
         final_pred = full_versions[-1]
-        anchor_pred_id = int(final_pred["id"])
+        anchor_pred_id = int(v1_pred["id"])
+        first_v3_pred = next(
+            (vk for vk in full_versions if str(vk.get("architecture_ver") or "") == "stresstest_v3"),
+            None,
+        )
 
         v1_time_ctx = (v1_pred.get("data_packet") or {}).get("time_ctx") or {}
-        target_days = int(v1_time_ctx.get("remaining_trading_days") or 5)
+        target_days = max(1, min(5, int(v1_time_ctx.get("remaining_trading_days") or 5)))
+        horizon_tier = "FULL_WEEK" if target_days >= 4 else "SHORT_WINDOW"
         week_end_date = resolve_review_week_end_date(v1_pred)
         review_after_date = resolve_review_after_date(v1_pred)
         bench_code, bench_name = resolve_benchmark_for_symbol(code)
 
         kline_res, bench_res = await asyncio.gather(
-            fetch_tx_kline_async(code, period="day", count=60, adjust="qfq"),
-            fetch_tx_kline_async(bench_code, period="day", count=60, adjust="none"),
+            fetch_tx_kline_async(code, period="day", count=260, adjust="qfq"),
+            fetch_tx_kline_async(bench_code, period="day", count=260, adjust="none"),
         )
         if kline_res.get("status") != "ok" or not kline_res.get("bars"):
             continue
@@ -2022,7 +2430,7 @@ async def repair_existing_reviews_deterministic(db: Database) -> dict[str, Any]:
             all_bars,
             after_date=review_after_date,
             until_date=week_end_date,
-            max_trading_days=max(1, min(5, target_days)),
+            max_trading_days=target_days,
             anchor_price=resolve_intraday_anchor_price(v1_pred),
         )
         if actual.get("status") != "ok":
@@ -2034,7 +2442,7 @@ async def repair_existing_reviews_deterministic(db: Database) -> dict[str, Any]:
                 bench_bars,
                 after_date=review_after_date,
                 until_date=week_end_date,
-                max_trading_days=max(1, min(5, target_days)),
+                max_trading_days=target_days,
             )
             if bench_perf.get("status") == "ok":
                 benchmark_pct = float(bench_perf["actual_pct"])
@@ -2094,28 +2502,42 @@ async def repair_existing_reviews_deterministic(db: Database) -> dict[str, Any]:
             )
             vk_bars_for_path = sanitize_bars_for_intraday_pred(vk_bars, vk)
             vk_path = evaluate_path_execution(vk, vk_bars_for_path, vk_base)
-            vk_cal = evaluate_popperian_calibration(vk, vk_pct)
+            vk_geom = evaluate_corridor_geometry(vk, vk_path, vk_bars_for_path, vk_base, vk_atr, vk_days_real)
+            vk_cal = evaluate_popperian_calibration(
+                vk,
+                vk_pct,
+                stock_bars=all_bars,
+                before_date=vk_after,
+                horizon_days=vk_days,
+            )
             per_version_eval[vid] = {
                 "window_actual_pct": vk_pct,
                 "window_benchmark_pct": vk_bench_pct,
                 "window_alpha_pct": round(vk_pct - vk_bench_pct, 2) if vk_bench_pct is not None else None,
                 "base_price": vk_base,
+                "horizon_days": vk_days,
                 "direction_hit": d_hit,
                 "range_hit": r_hit,
                 "path_audit": vk_path,
+                "corridor_geometry": vk_geom,
                 "popperian_calibration": vk_cal,
             }
 
-        final_eval = per_version_eval[anchor_pred_id]
         v1_eval = per_version_eval[int(v1_pred["id"])]
-        direction_hit, range_hit = final_eval["direction_hit"], final_eval["range_hit"]
-        v1_dir_hit, v1_rng_hit = v1_eval["direction_hit"], v1_eval["range_hit"]
+        final_eval = per_version_eval[int(final_pred["id"])]
+        v1_dir_hit, v1_rng_hit = int(v1_eval["direction_hit"]), int(v1_eval["range_hit"])
+        direction_hit, range_hit = v1_dir_hit, v1_rng_hit
         revision_outcome = classify_revision_value_add(
             has_revisions=len(full_versions) > 1,
             v1_dir_hit=v1_dir_hit,
             v1_rng_hit=v1_rng_hit,
-            final_dir_hit=direction_hit,
-            final_rng_hit=range_hit,
+            final_dir_hit=int(final_eval["direction_hit"]),
+            final_rng_hit=int(final_eval["range_hit"]),
+            v1_days=target_days,
+            final_days=int(final_eval["horizon_days"]),
+        )
+        primary_cal = v1_eval.get("popperian_calibration") or (
+            per_version_eval[int(first_v3_pred["id"])].get("popperian_calibration") if first_v3_pred else None
         )
 
         daily_tape = [
@@ -2135,7 +2557,7 @@ async def repair_existing_reviews_deterministic(db: Database) -> dict[str, Any]:
         for vk in full_versions:
             vid = int(vk["id"])
             ev = per_version_eval[vid]
-            j2_k = vk.get("judge_r2") or {}
+            j2_k = vk.get("arbiter") or vk.get("judge_r2") or {}
             per_version_eval_list.append(
                 {
                     "id": vid,
@@ -2151,12 +2573,14 @@ async def repair_existing_reviews_deterministic(db: Database) -> dict[str, Any]:
                     "confidence": vk.get("confidence"),
                     "verdict_summary": str(j2_k.get("verdict_summary") or j2_k.get("revision_reason") or "").strip(),
                     "base_price": ev["base_price"],
+                    "horizon_days": ev["horizon_days"],
                     "window_actual_pct": ev["window_actual_pct"],
                     "window_benchmark_pct": ev["window_benchmark_pct"],
                     "window_alpha_pct": ev["window_alpha_pct"],
                     "direction_hit": bool(ev["direction_hit"]),
                     "range_hit": bool(ev["range_hit"]),
                     "path_audit": ev["path_audit"],
+                    "corridor_geometry": ev["corridor_geometry"],
                     "popperian_calibration": ev.get("popperian_calibration"),
                 }
             )
@@ -2166,61 +2590,23 @@ async def repair_existing_reviews_deterministic(db: Database) -> dict[str, Any]:
         except ValueError:
             old_an = {}
 
-        # Filter existing `intraweek_facts`: recover bare-domain grounding URLs onto structured items, drop empty domain cards,
-        # cap procedural announcements, and deduplicate multi-media reposts / morning digests!
         raw_old_facts = [f for f in (old_an.get("intraweek_facts") or []) if isinstance(f, dict)]
-        recovered_gs = [
-            {"title": str(f.get("title") or "").strip(), "url": str(f.get("url") or "").strip()}
-            for f in raw_old_facts
-            if f.get("url") and not str(f.get("snippet") or "").strip() and _BARE_DOMAIN_RE.match(str(f.get("title") or "").strip())
-        ]
-        has_structured_wv = any(
-            f.get("kind") == "主模型联网求证" and str(f.get("snippet") or "").strip()
-            for f in raw_old_facts
-        )
-        # Reorder announcements in existing facts so substantive filings take precedence over procedural attachments
-        old_anns = [f for f in raw_old_facts if f.get("kind") == "公司公告"]
-        old_others = [f for f in raw_old_facts if f.get("kind") != "公司公告"]
-        old_anns.sort(
-            key=lambda a: (0 if a.get("is_risk_flag") else (2 if _is_procedural_announcement(a.get("title") or "") else 1))
-        )
         cleaned_facts: list[dict[str, Any]] = []
         rep_title_cores: set[str] = set()
-        rep_snip_grams: list[set[str]] = []
-        rep_ann_cnt = 0
-        for f in [*old_anns, *old_others]:
+        rep_snip_grams: list[Any] = []
+        for f in raw_old_facts:
             f_kind = str(f.get("kind") or "")
             f_title = str(f.get("title") or "").strip()
             f_snip = str(f.get("snippet") or "").strip()
-            if not f_title:
+            if not f_title or _BARE_DOMAIN_RE.match(f_title):
                 continue
-            if has_structured_wv and not f_snip and _BARE_DOMAIN_RE.match(f_title):
+            if f_kind != "公司公告" and _is_robo_listicle_news(f_title, f_snip, stock_name=name, code=code):
                 continue
-            m_dt = re.search(r"(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})", str(f.get("date") or ""))
-            if m_dt:
-                d_iso = f"{int(m_dt.group(1)):04d}-{int(m_dt.group(2)):02d}-{int(m_dt.group(3)):02d}"
-                if (review_after_date and d_iso <= review_after_date) or (week_end_date and d_iso > week_end_date):
-                    continue
-            if f_kind == "公司公告":
-                if rep_ann_cnt >= 4:
-                    continue
             if _is_near_duplicate_fact(
-                f_title,
-                "" if f_kind == "公司公告" else f_snip,
-                rep_title_cores,
-                rep_snip_grams,
-                stock_name=name,
-                code=code,
+                f_title, "" if f_kind == "公司公告" else f_snip, rep_title_cores, rep_snip_grams, stock_name=name, code=code
             ):
                 continue
-            f_copy = dict(f)
-            if f_kind == "主模型联网求证" and not str(f_copy.get("url") or "").strip() and recovered_gs:
-                matched_u = _match_grounding_url(str(f_copy.get("source") or ""), recovered_gs)
-                if matched_u:
-                    f_copy["url"] = matched_u
-            cleaned_facts.append(f_copy)
-            if f_kind == "公司公告":
-                rep_ann_cnt += 1
+            cleaned_facts.append(dict(f))
 
         tok = old_an.get("token_usage") if isinstance(old_an.get("token_usage"), dict) else {}
         if isinstance(tok.get("search"), dict) and tok["search"].get("provider") == "bocha" and not tok["search"].get("calls"):
@@ -2228,15 +2614,18 @@ async def repair_existing_reviews_deterministic(db: Database) -> dict[str, Any]:
 
         new_an = {
             **old_an,
-            "architecture_ver": final_pred.get("architecture_ver") or "mad_v2",
-            "popperian_calibration": final_eval.get("popperian_calibration"),
+            "review_engine_ver": "zero_debt_v32",
+            "horizon_tier": horizon_tier,
+            "popperian_calibration": primary_cal,
             "v1_popperian_calibration": v1_eval.get("popperian_calibration"),
+            "final_popperian_calibration": final_eval.get("popperian_calibration"),
             "benchmark_symbol": bench_code,
             "benchmark_name": bench_name,
             "benchmark_pct": benchmark_pct,
             "alpha_pct": alpha_pct,
             "atr_thresholds": week_thresholds,
-            "path_audit": final_eval["path_audit"],
+            "path_audit": v1_eval["path_audit"],
+            "corridor_geometry": v1_eval["corridor_geometry"],
             "revision_outcome": revision_outcome,
             "v1_window_actual_pct": v1_eval["window_actual_pct"],
             "v1_direction_hit": bool(v1_dir_hit),
@@ -2253,7 +2642,7 @@ async def repair_existing_reviews_deterministic(db: Database) -> dict[str, Any]:
             conn.execute(
                 """
                 UPDATE weekly_reviews
-                SET prediction_id = ?,
+                SET prediction_id = ?, horizon_tier = ?,
                     actual_open = ?, actual_close = ?, actual_high = ?, actual_low = ?, actual_pct = ?,
                     direction_hit = ?, range_hit = ?, v1_direction_hit = ?, v1_range_hit = ?,
                     benchmark_symbol = ?, benchmark_pct = ?, alpha_pct = ?, analytics_json = ?
@@ -2261,6 +2650,7 @@ async def repair_existing_reviews_deterministic(db: Database) -> dict[str, Any]:
                 """,
                 (
                     anchor_pred_id,
+                    horizon_tier,
                     actual["actual_open"],
                     actual["actual_close"],
                     actual["actual_high"],

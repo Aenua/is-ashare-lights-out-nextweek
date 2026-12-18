@@ -1244,33 +1244,61 @@ function renderHeroAndPosition(item, overview) {
 function renderStockScoreboard(sb) {
   const st = sb?.stats || { total_reviews: 0 };
   const hasRev = st.total_reviews > 0;
-  const v1DirRate = st.v1_direction_hit_rate_pct ?? st.direction_hit_rate_pct;
-  const v1RngRate = st.v1_range_hit_rate_pct ?? st.range_hit_rate_pct;
-  const revSub =
-    hasRev && st.revised_weeks > 0
-      ? `${st.direction_hit_rate_pct}% (纠偏+${st.positive_revisions || 0}/带偏-${st.negative_revisions || 0})`
-      : hasRev
-      ? `${st.direction_hit_rate_pct}%`
-      : "--";
+  const hasFullWk = Number(st.full_week_reviews || 0) > 0;
+  const v1DirRate = hasFullWk
+    ? (st.full_week_v1_dir_hit_rate_pct ?? st.v1_direction_hit_rate_pct ?? st.direction_hit_rate_pct)
+    : (st.v1_direction_hit_rate_pct ?? st.direction_hit_rate_pct);
+  const v1RngRate = hasFullWk
+    ? (st.full_week_v1_range_hit_rate_pct ?? st.v1_range_hit_rate_pct ?? st.range_hit_rate_pct)
+    : (st.v1_range_hit_rate_pct ?? st.range_hit_rate_pct);
+  const wkCountVal =
+    hasRev && Number(st.short_window_reviews || 0) > 0
+      ? `${st.total_reviews} 周 (完整周 ${st.full_week_reviews || 0} / 短窗 ${st.short_window_reviews || 0})`
+      : `${st.total_reviews} 周`;
   const alphaVal =
     hasRev && st.avg_alpha_pct != null
       ? `<span class="${Number(st.avg_alpha_pct) > 0 ? "up" : Number(st.avg_alpha_pct) < 0 ? "down" : ""}">${fmtPct(st.avg_alpha_pct)}</span>`
       : "--";
-  const scoresVal = hasRev
-    ? `${st.avg_bull_score} / ${st.avg_bear_score} / ${st.avg_judge_score}`
-    : "--";
   const brierVal =
     hasRev && st.avg_brier_score != null
       ? `${Number(st.avg_brier_score).toFixed(3)}`
       : null;
+  let calibSkillRow = null;
+  if (hasRev && st.pooled_bss != null) {
+    const bssPct = Number(st.pooled_bss) * 100;
+    const bssCls = bssPct > 0 ? "up" : bssPct < 0 ? "down" : "";
+    calibSkillRow = ["累计同尺技能分 BSS", `<span class="${bssCls}">${bssPct >= 0 ? "+" : ""}${bssPct.toFixed(1)}%</span>`];
+  } else if (hasRev && st.avg_delta_brier != null) {
+    const dbv = Number(st.avg_delta_brier);
+    const dbCls = dbv > 0 ? "up" : dbv < 0 ? "down" : "";
+    calibSkillRow = [
+      "同尺净增益 ΔBrier",
+      `<span class="${dbCls}">${dbv >= 0 ? "+" : ""}${dbv.toFixed(3)}</span> · ${esc(st.credibility_label || "样本积累中")}`,
+    ];
+  }
+  const stressTotal =
+    Number(st.stress_true_kills || 0) +
+    Number(st.stress_false_alarms || 0) +
+    Number(st.stress_missed_risks || 0) +
+    Number(st.stress_true_survivals || 0);
+  const tailRow =
+    hasRev && stressTotal > 0
+      ? [
+          "压测排雷 / 误杀 / 漏检",
+          `排雷 ${st.stress_true_kills || 0} · 误杀 ${st.stress_false_alarms || 0} · 漏检 ${st.stress_missed_risks || 0}`,
+        ]
+      : [
+          "立论 / 压测 / 终裁均分",
+          hasRev ? `${st.avg_bull_score} / ${st.avg_bear_score} / ${st.avg_judge_score}` : "--",
+        ];
   const rows = [
-    ["已复盘周次", `${st.total_reviews} 周`],
-    ["初判方向胜率 (v1)", hasRev ? `${v1DirRate}%` : "--"],
-    ["初判区间命中 (v1)", hasRev ? `${v1RngRate}%` : "--"],
-    ["终审执行胜率", revSub],
+    ["已复盘周次", wkCountVal],
+    [hasFullWk ? "完整周初判胜率 (v1)" : "初判方向胜率 (v1)", hasRev && v1DirRate != null ? `${v1DirRate}%` : "--"],
+    [hasFullWk ? "完整周区间命中 (v1)" : "初判区间命中 (v1)", hasRev && v1RngRate != null ? `${v1RngRate}%` : "--"],
     ["平均超额 Alpha", alphaVal],
     ...(brierVal !== null ? [["平均 Brier 校准分", brierVal]] : []),
-    ["立论 / 压测 / 终裁均分", scoresVal],
+    ...(calibSkillRow ? [calibSkillRow] : []),
+    tailRow,
   ];
   document.getElementById("stock-scoreboard-grid").innerHTML = rows
     .map(([k, v]) => `<div class="ks-row"><span class="ks-label">${k}</span><span class="ks-val">${v}</span></div>`)
@@ -1286,31 +1314,38 @@ function renderStockScoreboard(sb) {
   const isOpen = Boolean(state.selectedSymbol && state.memoriesOpenForSymbol === state.selectedSymbol);
   const rowsHtml = mems
     .map((m) => {
+      const isEmpMiss = String(m.memory_kind || "").toUpperCase() === "EMPIRICAL_MISS";
       const isObs = String(m.confidence_tier || "").toUpperCase() === "OBSERVATION";
       const valCnt = Number(m.validated_count || 0);
       const contraCnt = Number(m.contradicted_count || 0);
       const regime = String(m.regime_tag || "").trim();
+      const origWk = String(m.origin_week || "").trim();
       const note = String(m.status_note || "").trim();
       const exp = String(m.expires_at || "").slice(0, 10);
 
       const regimeBadge =
-        regime && regime !== "通用" ? `<span class="tag-pill tag-neutral">${esc(regime)}</span>` : "";
+        isEmpMiss && origWk
+          ? `<span class="tag-pill tag-neutral">${esc(origWk)}</span>`
+          : regime && regime !== "通用"
+          ? `<span class="tag-pill tag-neutral">${esc(regime)}</span>`
+          : "";
       let lifeBadge = "";
       if (!m.active && contraCnt > 0) {
         lifeBadge = `<span class="tag-pill tag-neutral" title="${esc(note || "复盘实盘证伪，已自动淘汰停用")}">已证伪淘汰</span>`;
-      } else if (!m.active && /半衰期|60日|期满/.test(note)) {
-        lifeBadge = `<span class="tag-pill tag-neutral" title="${esc(note)}">超期休眠</span>`;
+      } else if (!m.active && /半衰期|60日|90日|期满|归档/.test(note)) {
+        lifeBadge = `<span class="tag-pill tag-neutral" title="${esc(note)}">已归档</span>`;
       } else if (isObs && !m.active) {
-        lifeBadge = `<span class="tag-pill tag-neutral" title="${esc(note || "单周样本观察，默认不自动注入裁判核查清单")}">待观察</span>`;
+        lifeBadge = `<span class="tag-pill tag-neutral" title="${esc(note || "单周样本观察，默认不自动注入")}">待观察</span>`;
       } else if (valCnt > 0) {
         lifeBadge = `<span class="tag-pill tag-neutral" title="${esc(note || `经后续复盘实盘再验证 ${valCnt} 次`)}">已验证${valCnt}次</span>`;
       }
       const rowTip = [note, m.active && exp ? `有效期至 ${exp}` : ""].filter(Boolean).join(" · ");
+      const kindBadgeTxt = isEmpMiss ? "错题实证卡 [H]" : m.symbol ? "本股核查" : "全局核查";
 
       return `
       <div class="memory-row ${m.active ? "" : "inactive"}" ${rowTip ? `title="${esc(rowTip)}"` : ""}>
         <div>
-          <span class="tag-pill tag-neutral">${m.symbol ? "本股核查" : "全局核查"}</span>
+          <span class="tag-pill tag-neutral">${kindBadgeTxt}</span>
           <span class="tag-pill tag-neutral">${esc(m.category)}</span>
           ${regimeBadge}
           ${lifeBadge}
@@ -4303,7 +4338,7 @@ function extractInlineEvidenceRefs(text) {
     const parts = inner.split(/[/、,\s]+/);
     for (const part of parts) {
       const p = part.trim();
-      if (/^(?:MEM\d+|[QTCFRMANWGV]\d+|WEB\d+|追证\d+)$/.test(p)) {
+      if (/^(?:MEM\d+|[QTCFRMANWGVH]\d+|WEB\d+|追证\d+)$/.test(p)) {
         pushUnique(p);
       } else if (/^压测新证\d+$/.test(p)) {
         pushUnique(`V${p.replace(/^压测新证/, "")}`);
@@ -4322,7 +4357,7 @@ function stripDisclaimerNoise(text) {
 
 function stripInlineRefBrackets(text) {
   return String(text || "")
-    .replace(/\[(?:MEM\d+|[QTCFRMANWGV]\d+|WEB\d+|(?:追证|压测新证)[\d/、,\s]+|[QTCFRMANWGV]\d+(?:[/、,\s]+[QTCFRMANWGV]\d+)+)\]/g, "")
+    .replace(/\[(?:MEM\d+|[QTCFRMANWGVH]\d+|WEB\d+|(?:追证|压测新证)[\d/、,\s]+|[QTCFRMANWGVH]\d+(?:[/、,\s]+[QTCFRMANWGVH]\d+)+)\]/g, "")
     .replace(/\s{2,}/g, " ")
     .trim();
 }
@@ -4342,7 +4377,7 @@ function expandBracketRefTokens(innerRaw) {
   if (!parts.length) return null;
   const expanded = [];
   for (const p of parts) {
-    if (/^(?:MEM\d+|[QTCFRMANWGV]\d+|WEB\d+|追证\d+)$/.test(p)) {
+    if (/^(?:MEM\d+|[QTCFRMANWGVH]\d+|WEB\d+|追证\d+)$/.test(p)) {
       expanded.push(p);
     } else if (/^压测新证\d+$/.test(p)) {
       expanded.push(`V${p.replace(/^压测新证/, "")}`);
@@ -6721,8 +6756,10 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
       (a) => a && a.verdict && a.verdict !== "IRRELEVANT"
     );
     const popCal = an.popperian_calibration && typeof an.popperian_calibration === "object" ? an.popperian_calibration : null;
+    const corridorGeom = an.corridor_geometry && typeof an.corridor_geometry === "object" ? an.corridor_geometry : null;
     const stressAuditList = Array.isArray(an.stress_audit) ? an.stress_audit : [];
-    const isRevV3 = isV3 || String(an.architecture_ver || "") === "stresstest_v3" || Boolean(popCal);
+    const isRevV32 = String(an.review_engine_ver || "") === "zero_debt_v32";
+    const isRevV3 = isRevV32 || isV3 || String(an.architecture_ver || "") === "stresstest_v3" || Boolean(popCal);
 
     const dirHit = rev.direction_hit != null ? Boolean(Number(rev.direction_hit)) : null;
     const rngHit = rev.range_hit != null ? Boolean(Number(rev.range_hit)) : null;
@@ -6813,9 +6850,10 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
 
     const renderReviewPerspective = (modeKey) => {
       const isCompare = modeKey === "compare";
+      const primaryAnchorItem = isRevV32 ? versionEvalItems[0] : versionEvalItems[versionEvalItems.length - 1];
       const targetItem = isCompare
-        ? versionEvalItems[versionEvalItems.length - 1]
-        : versionEvalItems.find((x) => String(x.version) === String(modeKey)) || versionEvalItems[versionEvalItems.length - 1];
+        ? primaryAnchorItem
+        : versionEvalItems.find((x) => String(x.version) === String(modeKey)) || primaryAnchorItem;
 
       const curDirHit = isCompare ? dirHit : targetItem.direction_hit;
       const curRngHit = isCompare ? rngHit : targetItem.range_hit;
@@ -6960,9 +6998,19 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
             <span class="ed-front-fig-s">${esc(fig2Sub)}</span>
           </div>
           <div class="ed-front-fig">
-            <span class="ed-front-fig-k">${isRevV3 ? "立论 / 压测 / 终裁评分" : "多 / 空 / 裁判评分"}</span>
-            <span class="ed-front-fig-v">${fmtScoreInt(rev.bull_score)} <i>/</i> ${fmtScoreInt(rev.bear_score)} <i>/</i> ${fmtScoreInt(rev.judge_score)}</span>
-            <span class="ed-front-fig-s">${esc(scoreSubStr)}</span>
+            <span class="ed-front-fig-k">${
+              isRevV32 ? "归因分类与走廊核验" : isRevV3 ? "立论 / 压测 / 终裁评分" : "多 / 空 / 裁判评分"
+            }</span>
+            <span class="ed-front-fig-v">${
+              isRevV32
+                ? esc(an.attribution_label || an.attribution_bucket || "客观实证归因")
+                : `${fmtScoreInt(rev.bull_score)} <i>/</i> ${fmtScoreInt(rev.bear_score)} <i>/</i> ${fmtScoreInt(rev.judge_score)}`
+            }</span>
+            <span class="ed-front-fig-s">${esc(
+              isRevV32 && corridorGeom?.label
+                ? `${corridorGeom.label}${corridorGeom.width_ratio != null ? ` (${corridorGeom.width_ratio}x 历史波幅)` : ""}`
+                : scoreSubStr
+            )}</span>
           </div>
         </div>
         ${
@@ -6985,7 +7033,11 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
                 <div class="ed-front-fig">
                   <span class="ed-front-fig-k">三态 Brier 校准分</span>
                   <span class="ed-front-fig-v">${Number(popCal.brier_score).toFixed(3)}</span>
-                  <span class="ed-front-fig-s">0 为完美校准 · 越低代表概率分布越准</span>
+                  <span class="ed-front-fig-s">${esc(
+                    popCal.delta_brier != null && popCal.prior_brier_score != null
+                      ? `同走廊基准 ${Number(popCal.prior_brier_score).toFixed(3)} · ΔBrier ${Number(popCal.delta_brier) >= 0 ? "+" : ""}${Number(popCal.delta_brier).toFixed(3)} (${popCal.skill_label || ""})`
+                      : "0 为完美校准 · 越低代表概率分布越准"
+                  )}</span>
                 </div>
               </div>`
             : ""
@@ -7070,10 +7122,14 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
 
         ${
           normalizedLessons.length
-            ? `<section class="ed-mag-section" aria-label="盲区核查清单">
+            ? `<section class="ed-mag-section" aria-label="个股错题实证档案">
                 <header class="ed-mag-head">
-                  <h4 class="ed-mag-title">新增盲区核查清单</h4>
-                  <span class="ed-mag-sub">仅注入裁判防漏查核对 · 不进入首轮多空事实池</span>
+                  <h4 class="ed-mag-title">${isRevV32 ? "新增个股错题实证卡 [H#]" : "新增盲区核查清单"}</h4>
+                  <span class="ed-mag-sub">${
+                    isRevV32
+                      ? "通过三门物理锁准入 · 事实归档无方向性口诀 · 90日半衰期与 FIFO≤3 上限"
+                      : "仅注入裁判防漏查核对 · 不进入首轮多空事实池"
+                  }</span>
                 </header>
                 <div class="ed-mag-list">
                   ${normalizedLessons

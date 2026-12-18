@@ -350,23 +350,19 @@ class MockGemini(GeminiClient):
             }
             sources = [{"title": "公告核实", "url": "https://example.com/rev"}]
         else:
-            # Weekly review (supports both V3 role scores/stress_audit and legacy aliases)
+            # Weekly review (V3.2 Zero-Harness-Debt Empirical Review schema)
             payload = {
-                "thesis_score": 68,
-                "stress_score": 88,
-                "arbiter_score": 82,
-                "bull_score": 68,
-                "bear_score": 88,
-                "judge_score": 82,
+                "attribution_bucket": "ENDOGENOUS_THESIS",
                 "stress_audit": [
-                    {"pillar_id": "P1", "stress_verdict": "SURVIVED", "outcome": "TRUE_SURVIVAL", "note": "底部支撑盘中验证有效"},
+                    {"pillar_id": "P1", "stress_verdict": "SURVIVED", "outcome": "MISSED_RISK", "note": "突发减持击穿1480元底部支撑"},
                     {"pillar_id": "P3", "stress_verdict": "WEAKENED", "outcome": "TRUE_KILL", "note": "上方套牢抛压确如压测预警"},
                 ],
-                "review_markdown": "### 一、实盘对照\n周中及时修正避免了大幅回撤。",
-                "lessons": [
-                    {"lesson": "放量跌破预设支撑并伴随减持公告时应果断降级", "category": "风险控制", "scope": "STOCK"},
-                    {"lesson": "高位缩量反弹需重点防范上方套牢盘抛压", "category": "资金筹码", "scope": "GLOBAL"},
-                ],
+                "review_markdown": "### 一、实盘对照\n初判看多遭突发减持与支撑破位证伪，周中v2及时纠偏控制回撤。",
+                "falsified_causal_card": {
+                    "failed_assumption": "初判假设1480元技术支撑与估值底能封锁下行空间",
+                    "empirical_reality": "主力连续流出叠加突发减持抛压击穿1480元收跌-3.83%，单靠静态PE估值未形成盘口买盘承接",
+                    "category": "资金筹码",
+                },
             }
             sources = []
 
@@ -491,7 +487,7 @@ def test_full_debate_tracking_revision_and_review_loop(tmp_path: Path) -> None:
     assert all(p.get("verdict_summary") for p in preds_list)
     assert all(isinstance(p.get("invalidation_triggers"), list) and len(p["invalidation_triggers"]) > 0 for p in preds_list)
 
-    # 4. Weekend objective review & memory loop
+    # 4. Weekend objective review & empirical miss loop (anchored strictly on v1!)
     review = asyncio.run(
         run_weekly_review(
             db=db,
@@ -506,24 +502,29 @@ def test_full_debate_tracking_revision_and_review_loop(tmp_path: Path) -> None:
             gemini_client=mock_gm,
         )
     )
-    assert review["direction_hit"] is True
-    assert review["range_hit"] is True
-    assert len(review["lessons"]) == 2
+    assert review["prediction_id"] == v1["id"]
+    assert review["v1_direction_hit"] is False
+    assert review["direction_hit"] is False  # Primary truth stays anchored on v1 (no Minute-89 goalpost shifting!)
+    assert review["analytics"]["final_direction_hit"] is True
+    assert review["analytics"]["revision_outcome"]["code"] == "POSITIVE_FIX"
+    assert len(review["lessons"]) == 1  # Max 1 stock-specific EMPIRICAL_MISS card, zero GLOBAL dogmas
 
-    # 5. Verify per-stock & global scoreboard + memory management endpoints
+    # 5. Verify per-stock & global scoreboard + memory management endpoints (zero cross-stock GLOBAL leakage!)
     sb = client.get("/api/reviews/scoreboard?symbol=600519").json()
     assert sb["stats"]["total_reviews"] == 1
-    assert sb["stats"]["direction_hit_rate_pct"] == 100.0
-    assert len(sb["memories"]) == 2
+    assert sb["stats"]["v1_direction_hit_rate_pct"] == 0.0
+    assert sb["stats"]["positive_revisions"] == 1
+    assert len(sb["memories"]) == 1
+    assert sb["memories"][0]["memory_kind"] == "EMPIRICAL_MISS"
 
     sb_other = client.get("/api/reviews/scoreboard?symbol=000001").json()
     assert sb_other["stats"]["total_reviews"] == 0
-    assert len(sb_other["memories"]) == 1  # only the GLOBAL memory applies to 000001
+    assert len(sb_other["memories"]) == 0  # Zero GLOBAL memory cross-pollution on 000001!
 
     mem_id = sb["memories"][0]["id"]
     assert client.patch(f"/api/memories/{mem_id}", json={"active": False}).status_code == 200
     assert client.delete(f"/api/memories/{mem_id}").status_code == 200
-    assert len(client.get("/api/reviews/scoreboard").json()["memories"]) == 1
+    assert len(client.get("/api/reviews/scoreboard").json()["memories"]) == 0
 
 
 def test_deep_web_research_6_plus_2_and_dedupe(tmp_path: Path) -> None:
@@ -2093,25 +2094,27 @@ def test_weekly_review_per_version_window_holiday_cap_close_guard_and_intraday_a
             )
         )
 
-    # 2) Post-close review caps bars strictly at Friday 2026-12-11 (actual_close=10.75, full week +7.50%, NOT 11.80)
-    #    AND evaluates v2 against its own remaining window (10.70 -> 10.75 = +0.47% inside [-1.0%, +2.0%]),
-    #    even when triggered from v1_id!
+    # 2) Post-close review caps bars strictly at Friday 2026-12-11 (actual_close=10.75, full week +7.50%, NOT 11.80),
+    #    anchors primary truth on v1 (`prediction_id == v1_id`), AND evaluates v2 against its own remaining window
+    #    (10.70 -> 10.75 = +0.47% inside [-1.0%, +2.0%]) in `per_version_eval`!
     rv = asyncio.run(
         run_weekly_review(
             db=db,
-            prediction_id=v1_id,
+            prediction_id=v2_id,
             gemini_client=mock_gm,
             now_dt=datetime(2026, 12, 11, 15, 10, tzinfo=cn_tz),
             skip_fact_fetch=True,
         )
     )
-    assert rv["prediction_id"] == v2_id
+    assert rv["prediction_id"] == v1_id
     assert rv["actual_close"] == 10.75
     assert rv["actual_pct"] == 7.5
-    assert rv["direction_hit"] is True
-    assert rv["range_hit"] is True
+    assert rv["v1_direction_hit"] is False
+    assert rv["direction_hit"] is False
+    assert rv["analytics"]["final_direction_hit"] is True
+    assert rv["analytics"]["final_range_hit"] is True
 
-    # Prompt fed to coach contains both versions' verdict_summary, window_actual_pct, and R2 rebuttals
+    # Prompt fed to auditor contains both versions' verdict_summary, window_actual_pct, and latest R2 rebuttals
     sent_payload = _json.loads(mock_gm.all_prompts[-1][1])
     assert sent_payload["version_trajectory"][0]["window_actual_pct"] == 7.5
     assert sent_payload["version_trajectory"][0]["window_direction_hit"] is False
@@ -2282,60 +2285,94 @@ def test_scientific_review_alpha_atr_whipsaw_facts_scoreboard_and_memory_quarant
     monkeypatch.setattr(review_mod, "fetch_stock_news", _mock_news)
 
     class CustomReviewGemini(MockGemini):
+        def __init__(self, bucket: str, card: dict[str, str] | None):
+            super().__init__()
+            self.bucket = bucket
+            self.card = card
+
         async def generate(self, system_prompt: str, user_prompt: str, **kwargs: Any) -> LLMResponse:
             self.all_prompts.append((system_prompt, user_prompt))
             payload = {
-                "bull_score": 86,
-                "bear_score": 52,
-                "judge_score": 84,
+                "attribution_bucket": self.bucket,
                 "review_markdown": "### 一、实盘与超额 Alpha 对照\n新签合同催化跑出显著超额。",
-                "lessons": [
-                    {
-                        "lesson": "当在手订单释放叠加板块放量时，周中突破前高应及时由防守转为顺势跟随",
-                        "category": "财报事件",
-                        "scope": "STOCK",
-                        "confidence_tier": "STRUCTURAL",
-                    },
-                    {
-                        "lesson": "每逢周三尾盘冲高必卖",
-                        "category": "情绪周期",
-                        "scope": "STOCK",
-                        "confidence_tier": "OBSERVATION",  # LLM classifies single-sample superstition as OBSERVATION (inactive)
-                    },
-                ],
+                "falsified_causal_card": self.card,
             }
             return LLMResponse(text=_json.dumps(payload, ensure_ascii=False), provider="gemini", model="gemini-4-carbon")
 
-    cg = CustomReviewGemini()
+    # Case A: EXOGENOUS_SHOCK (sudden midweek contract announcement) -> quarantined from writing [H#] card!
+    cg_exo = CustomReviewGemini(
+        bucket="EXOGENOUS_SHOCK",
+        card={
+            "failed_assumption": "初判假设本周无新增大额订单落地",
+            "empirical_reality": "周中新签水利相控阵雷达重大合同带动超额+4.0%",
+            "category": "财报事件",
+        },
+    )
     rv = asyncio.run(
         run_weekly_review(
             db=db,
             prediction_id=v2_id,
-            gemini_client=cg,
+            gemini_client=cg_exo,
             now_dt=datetime(2026, 12, 11, 16, 0, tzinfo=cn_tz),
         )
     )
+    assert rv["prediction_id"] == v1_id
     assert rv["benchmark_symbol"] == "sh000688"
     assert rv["benchmark_pct"] == 2.0
     assert rv["alpha_pct"] == 4.0  # +6.0% - +2.0%
     assert rv["v1_direction_hit"] is False
-    assert rv["direction_hit"] is True
+    assert rv["direction_hit"] is False
+    assert rv["analytics"]["final_direction_hit"] is True
     assert rv["analytics"]["revision_outcome"]["code"] == "POSITIVE_FIX"
     assert len(rv["analytics"]["intraweek_facts"]) == 1
     assert "新签水利相控阵雷达重大合同" in rv["analytics"]["intraweek_facts"][0]["title"]
+    assert rv["lessons"] == []  # EXOGENOUS_SHOCK blocks memory pollution!
+
+    # Case B: Dogmatic imperative superstition is deterministically rejected even under ENDOGENOUS_THESIS
+    cg_dogma = CustomReviewGemini(
+        bucket="ENDOGENOUS_THESIS",
+        card={
+            "failed_assumption": "周中冲高未减仓",
+            "empirical_reality": "每逢周三尾盘冲高必卖，果断清仓",
+            "category": "资金筹码",
+        },
+    )
+    rv_dogma = asyncio.run(
+        run_weekly_review(
+            db=db,
+            prediction_id=v2_id,
+            gemini_client=cg_dogma,
+            now_dt=datetime(2026, 12, 11, 16, 5, tzinfo=cn_tz),
+        )
+    )
+    assert rv_dogma["lessons"] == []
+
+    # Case C: Factual ENDOGENOUS_THESIS miss writes exactly 1 active EMPIRICAL_MISS card
+    cg_clean = CustomReviewGemini(
+        bucket="ENDOGENOUS_THESIS",
+        card={
+            "failed_assumption": "初判依据静态PE偏高推断上方估值压制回落",
+            "empirical_reality": "年末合同确收集中期叠加水利雷达订单放量拉升+6.0%，静态PE未反映在手订单弹性",
+            "category": "财报事件",
+        },
+    )
+    rv_clean = asyncio.run(
+        run_weekly_review(
+            db=db,
+            prediction_id=v2_id,
+            gemini_client=cg_clean,
+            now_dt=datetime(2026, 12, 11, 16, 10, tzinfo=cn_tz),
+        )
+    )
+    assert len(rv_clean["lessons"]) == 1
 
     sb = get_review_scoreboard(db, symbol="688522")
     assert sb["stats"]["v1_direction_hit_rate_pct"] == 0.0
-    assert sb["stats"]["direction_hit_rate_pct"] == 100.0
     assert sb["stats"]["positive_revisions"] == 1
     assert sb["stats"]["avg_alpha_pct"] == 4.0
-
-    # Structural lesson is active=1; weekday calendar superstition is quarantined as OBSERVATION (active=0)
-    mems_by_cat = {m["category"]: m for m in sb["memories"]}
-    assert mems_by_cat["财报事件"]["active"] == 1
-    assert mems_by_cat["财报事件"]["confidence_tier"] == "STRUCTURAL"
-    assert mems_by_cat["情绪周期"]["active"] == 0
-    assert mems_by_cat["情绪周期"]["confidence_tier"] == "OBSERVATION"
+    assert len(sb["memories"]) == 1
+    assert sb["memories"][0]["active"] == 1
+    assert sb["memories"][0]["memory_kind"] == "EMPIRICAL_MISS"
 
 
 def test_prompts_workbench_api_runtime_override_and_per_version_review_eval(tmp_path: Path) -> None:
@@ -2447,15 +2484,18 @@ def test_prompts_workbench_api_runtime_override_and_per_version_review_eval(tmp_
 def test_scientific_memory_loop_checklist_isolation_falsification_and_ttl_decay(
     tmp_path: Path,
 ) -> None:
+    """V3.2 Zero-Harness-Debt Empirical Memory Lifecycle:
+    - [H#] citation verification in `audit_stage_citations` (zero false-positive `unverified_refs`);
+    - Temporal Leakage Guard (`origin_week >= target_iso_week` stripped before prompt assembly);
+    - 3-Gate physical lock blocks writing [H#] on hit weeks;
+    - FIFO <= 3 active `EMPIRICAL_MISS` cap + 90-day TTL auto-expiry + manual re-enable renewal;
+    - `MIN_CALIBRATION_WEEKS = 3` cold-start telemetry protection & Matched-Boundary `delta_brier` / `pooled_bss`.
+    """
     import json as _json
     from fastapi.testclient import TestClient
     from src.app.server import create_app
-    from src.debate.prompts import (
-        build_bear_r1_prompts,
-        build_bull_r1_prompts,
-        build_judge_r1_prompts,
-        build_judge_r2_verdict_prompts,
-    )
+    from src.debate.verifiers import audit_stage_citations
+    from src.tracking.review import build_stock_calibration_telemetry
 
     db_file = tmp_path / "mem_lifecycle.db"
     db = Database(db_path=db_file)
@@ -2463,151 +2503,196 @@ def test_scientific_memory_loop_checklist_isolation_falsification_and_ttl_decay(
         conn.execute(
             "INSERT INTO watchlist (symbol, name, market, created_at, updated_at) VALUES ('601975', '招商南油', 'sh', '2026-12-01', '2026-12-01')"
         )
-        # Seed 3 pre-existing active memories:
-        # M1: valid structural checklist item (will be VALIDATED)
-        c1 = conn.execute(
+        # Seed 1 past-TTL EMPIRICAL_MISS card (auto-expires before review) + 1 same/future-week card (blocked by temporal guard)
+        c_exp = conn.execute(
             """
-            INSERT INTO stock_memories (symbol, source_review_id, lesson, category, confidence_tier, regime_tag, expires_at, active, created_at)
-            VALUES ('601975', 901, '核查项：标定支撑止损位时须预留至少1.2倍日ATR缓冲防日内洗盘', '风险控制', 'STRUCTURAL', '缩量震荡期', '2026-12-20', 1, '2026-11-20T18:00:00')
-            """
-        )
-        m1_id = int(c1.lastrowid)
-        # M2: outdated hypothesis (will be FALSIFIED -> auto-retired!)
-        c2 = conn.execute(
-            """
-            INSERT INTO stock_memories (symbol, source_review_id, lesson, category, confidence_tier, regime_tag, expires_at, active, created_at)
-            VALUES ('601975', 902, '旧假设：上方3.55元减持窗口压制无法突破', '资金筹码', 'STRUCTURAL', '事件催化期', '2026-12-25', 1, '2026-11-25T18:00:00')
+            INSERT INTO stock_memories (
+                symbol, source_review_id, lesson, category, confidence_tier, memory_kind,
+                regime_tag, origin_week, expires_at, active, created_at
+            ) VALUES (
+                '601975', 901, '[2026-W36 实盘证伪] 旧假设：亚太MR运费弹性滞后；实盘证伪：三季度检修期运价反弹。',
+                '业务逻辑', 'EMPIRICAL_MISS', 'EMPIRICAL_MISS', '2026-W36', '2026-W36', '2026-11-15', 1, '2026-09-01T18:00:00'
+            )
             """
         )
-        m2_id = int(c2.lastrowid)
-        # M3: already past TTL expiry date -> must auto-expire before review!
-        c3 = conn.execute(
-            """
-            INSERT INTO stock_memories (symbol, source_review_id, lesson, category, confidence_tier, regime_tag, expires_at, active, created_at)
-            VALUES ('601975', 903, '三季报前瞻窗口旧观察', '财报事件', 'STRUCTURAL', '财报窗口期', '2026-11-15', 1, '2026-10-15T18:00:00')
-            """
-        )
-        m3_id = int(c3.lastrowid)
+        expired_id = int(c_exp.lastrowid)
 
-        cur_p = conn.execute(
+        c_valid = conn.execute(
             """
-            INSERT INTO predictions (
-                symbol, week_label, version, parent_id, status,
-                lights_rating, expected_direction, expected_low_pct, expected_high_pct,
-                confidence, support_price, resistance_price,
-                data_packet_json, bull_r1_json, bear_r1_json, judge_r1_json,
-                bull_r2_json, bear_r2_json, judge_r2_json,
-                position_advice_json, invalidation_triggers_json, token_usage_json, created_at
-            ) VALUES ('601975', '2026-W50 (12/07-12/11)', 1, NULL, 'DONE', '小口吃肉', 'UP', -1.0, 4.0, 72, 3.42, 3.68, '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '[]', '{}', '2026-12-06T20:00:00')
+            INSERT INTO stock_memories (
+                symbol, source_review_id, lesson, category, confidence_tier, memory_kind,
+                regime_tag, origin_week, expires_at, active, created_at
+            ) VALUES (
+                '601975', 902, '[2026-W49 实盘证伪] 失效假设：中东VLCC运费暴涨直接拉动公司MR业绩；实盘证伪：公司52%收入在亚太成品油航线且ETF被动减仓对冲涨幅。',
+                '业务逻辑', 'EMPIRICAL_MISS', 'EMPIRICAL_MISS', '2026-W49', '2026-W49', '2027-03-01', 1, '2026-12-05T18:00:00'
+            )
             """
         )
-        pred_id = int(cur_p.lastrowid)
+        valid_h_id = int(c_valid.lastrowid)
 
-    # 1) Epistemic isolation: checklist items NEVER enter Bull/Bear R1 prompts, ONLY Judge R1 & Judge R2!
-    pkt = _mock_packet()
-    pkt["review_checklist"] = [
-        {
-            "id": m1_id,
-            "symbol": "601975",
-            "category": "风险控制",
-            "regime_tag": "缩量震荡期",
-            "validated_count": 2,
-            "lesson": "核查项：标定支撑止损位时须预留至少1.2倍日ATR缓冲防日内洗盘",
-        }
-    ]
-    b_sys, b_usr = build_bull_r1_prompts(pkt, {}, "2026-W50")
-    r_sys, r_usr = build_bear_r1_prompts(pkt, {}, "2026-W50")
-    assert "1.2倍日ATR缓冲" not in b_sys and "1.2倍日ATR缓冲" not in b_usr
-    assert "1.2倍日ATR缓冲" not in r_sys and "1.2倍日ATR缓冲" not in r_usr
+        c_future = conn.execute(
+            """
+            INSERT INTO stock_memories (
+                symbol, source_review_id, lesson, category, confidence_tier, memory_kind,
+                regime_tag, origin_week, expires_at, active, created_at
+            ) VALUES (
+                '601975', 903, '[2026-W51 未来周穿越测试] 绝不可注入2026-W50推演提示词！',
+                '资金筹码', 'EMPIRICAL_MISS', 'EMPIRICAL_MISS', '2026-W51', '2026-W51', '2027-03-15', 1, '2026-12-18T18:00:00'
+            )
+            """
+        )
+        future_h_id = int(c_future.lastrowid)
+        assert future_h_id > valid_h_id
 
-    j1_sys, j1_usr = build_judge_r1_prompts(pkt, {}, {}, {}, "2026-W50")
-    j2_sys, j2_usr = build_judge_r2_verdict_prompts(pkt, {}, {}, {}, {}, {}, {}, "2026-W50")
-    assert "1.2倍日ATR缓冲" not in j1_sys  # Shared prefix cache stays clean!
-    assert "历史复盘盲区与风控带宽核查清单" in j1_usr and "实盘已验证2次" in j1_usr
-    assert "历史复盘盲区与风控带宽核查清单" in j2_usr
+    # 1) Temporal Leakage Guard + [H#] citation verification in `run_weekly_debate` & `audit_stage_citations`
+    mock_gm = MockGemini()
+    mock_ds = MockDeepSeek()
+    mock_bocha = BochaSearchClient("")
+    pkt_601975 = {**_mock_packet(), "symbol": "601975", "name": "招商南油"}
+    w50_pred = asyncio.run(
+        run_weekly_debate(
+            db=db,
+            symbol="601975",
+            week_label="2026-W50 (12/07-12/11)",
+            gemini_client=mock_gm,
+            deepseek_client=mock_ds,
+            bocha_client=mock_bocha,
+            preloaded_packet=pkt_601975,
+        )
+    )
+    sys_prompt_sent = mock_gm.blind_prompts[0][0]
+    assert "2026-W49 实盘证伪" in sys_prompt_sent
+    assert "未来周穿越测试" not in sys_prompt_sent  # Temporal leakage strictly blocked!
+    assert "2026-W36 实盘证伪" not in sys_prompt_sent  # Past-TTL expired before prompt construction!
 
-    # 2) Closed-loop review: M3 auto-expires by TTL; M1 gets VALIDATED (+60d & count=1); M2 gets FALSIFIED (auto-retired!);
-    #    directional dogma in new lessons gets quarantined as OBSERVATION (active=0)
-    class FalsifyingCoachGemini(MockGemini):
+    saved_evs = w50_pred["data_packet"]["evidence_items"]
+    h_ev = next(ev for ev in saved_evs if str(ev["id"]).startswith("H"))
+    cit_check = audit_stage_citations(
+        [[h_ev["id"], "Q1"], [f"对照历史失算机制 [{h_ev['id']}] 与现价 [Q1]"]],
+        w50_pred["data_packet"],
+    )
+    assert h_ev["id"] in cit_check["verified_ids"]
+    assert cit_check["unverified_refs"] == []
+
+    # 2) 3-Gate physical lock blocks writing [H#] when W50 v1 hits (+2.10% on UP [-2.18%, +3.44%])
+    class _AlwaysCardStub(MockGemini):
+        def __init__(self, tag: str):
+            super().__init__()
+            self.tag = tag
+
         async def generate(self, system_prompt: str, user_prompt: str, **kwargs: Any) -> LLMResponse:
-            self.all_prompts.append((system_prompt, user_prompt))
-            sent = _json.loads(user_prompt)
-            # M3 was already expired before prompt construction, so only M1 & M2 are audited
-            active_ids_sent = [m["id"] for m in sent["existing_active_memories"]]
-            assert m1_id in active_ids_sent and m2_id in active_ids_sent and m3_id not in active_ids_sent
             payload = {
-                "bull_score": 82,
-                "bear_score": 70,
-                "judge_score": 85,
-                "review_markdown": "### 一、实盘对照\n放量突破3.55元，旧减持压制假设已证伪。",
-                "memory_audits": [
-                    {"id": m1_id, "verdict": "VALIDATED", "reason": "本周回踩3.43未破1.2倍ATR止损带"},
-                    {"id": m2_id, "verdict": "FALSIFIED", "reason": "减持届满且放量站稳3.60元"},
-                ],
-                "lessons": [
-                    {
-                        "lesson": "一旦突破5日均线必涨，果断满仓买入",
-                        "category": "情绪周期",
-                        "scope": "STOCK",
-                        "confidence_tier": "OBSERVATION",  # LLM classifies directional dogma as OBSERVATION (inactive)
-                        "regime_tag": "放量趋势期",
-                        "ttl_days": 60,
-                    },
-                    {
-                        "lesson": "核查项：推演航运股时须同步核对远东MR日租金周环比与板块超大单流向是否背离",
-                        "category": "板块联动",
-                        "scope": "STOCK",
-                        "confidence_tier": "STRUCTURAL",
-                        "regime_tag": "通用",
-                        "ttl_days": 60,
-                    },
-                ],
+                "attribution_bucket": "ENDOGENOUS_THESIS",
+                "review_markdown": f"### 实盘归因 ({self.tag})\n客观对账。",
+                "falsified_causal_card": {
+                    "failed_assumption": f"{self.tag} 原假设支撑稳固",
+                    "empirical_reality": f"{self.tag} 实盘放量跌破走廊下沿形成反证",
+                    "category": "资金筹码",
+                },
             }
             return LLMResponse(text=_json.dumps(payload, ensure_ascii=False), provider="gemini", model="gemini-4-carbon")
 
-    rv = asyncio.run(
+    rv_hit = asyncio.run(
         run_weekly_review(
             db=db,
-            prediction_id=pred_id,
+            prediction_id=w50_pred["id"],
             actual_override={
-                "actual_open": 3.45,
-                "actual_close": 3.62,
-                "actual_high": 3.65,
-                "actual_low": 3.43,
-                "actual_pct": 3.13,
+                "actual_open": 1513.0,
+                "actual_close": 1544.8,
+                "actual_high": 1552.0,
+                "actual_low": 1505.0,
+                "actual_pct": 2.10,
+                "trading_days": 5,
+                "base_close": 1513.0,
             },
-            gemini_client=FalsifyingCoachGemini(),
+            gemini_client=_AlwaysCardStub("W50_HIT"),
         )
     )
-    assert len(rv["analytics"]["memory_audits"]) == 2
+    assert rv_hit["direction_hit"] is True and rv_hit["range_hit"] is True
+    assert rv_hit["lessons"] == []  # Blocked by 3-Gate lock!
+    assert rv_hit["analytics"]["popperian_calibration"]["delta_brier"] is not None
+
+    # Cold-start telemetry check after 1 reviewed week (< 3 weeks -> ACCUMULATING, pooled_bss is None)
+    telem_1 = build_stock_calibration_telemetry(db, "601975", target_iso_week="2026-W51")
+    assert telem_1["review_count"] == 1
+    assert telem_1["min_sample_reached"] is False
+    assert telem_1["pooled_bss"] is None
+
+    # 3) Run 3 missed weeks (W46, W47, W48) -> verify FIFO <= 3 active EMPIRICAL_MISS cap & telemetry unlock at N >= 3!
+    with db.connect() as conn:
+        conn.execute("DELETE FROM stock_memories WHERE id = ?", (future_h_id,))
+        miss_pred_ids = []
+        for wk_num, start_d, end_d in [(46, "2026-11-09", "2026-11-13"), (47, "2026-11-16", "2026-11-20"), (48, "2026-11-23", "2026-11-27")]:
+            dp_m = {
+                "quote": {"price": 4.00},
+                "technicals": {"atr14": 0.12, "last_close": 4.00},
+                "time_ctx": {
+                    "iso_week": f"2026-W{wk_num}",
+                    "week_label": f"2026-W{wk_num}",
+                    "start_date": start_d,
+                    "end_date": end_d,
+                    "remaining_trading_days": 5,
+                },
+            }
+            arb_m = {
+                "scenarios": [
+                    {"regime": "BULL_BREAKOUT", "probability_pct": 55, "low_pct": 2.0, "high_pct": 6.0},
+                    {"regime": "BASE_REGIME", "probability_pct": 30, "low_pct": -1.5, "high_pct": 2.0},
+                    {"regime": "BEAR_BREAKDOWN", "probability_pct": 15, "low_pct": -5.0, "high_pct": -1.5},
+                ]
+            }
+            cur_m = conn.execute(
+                """
+                INSERT INTO predictions (
+                    symbol, week_label, version, architecture_ver, lights_rating, expected_direction,
+                    expected_low_pct, expected_high_pct, confidence, support_price, resistance_price,
+                    data_packet_json, arbiter_json, invalidation_triggers_json, created_at
+                ) VALUES ('601975', ?, 1, 'stresstest_v3', '小吃一口', 'UP', -1.5, 5.0, 72, 3.94, 4.20, ?, ?, '[]', ?)
+                """,
+                (f"2026-W{wk_num}", _json.dumps(dp_m), _json.dumps(arb_m), f"{start_d}T08:00:00"),
+            )
+            miss_pred_ids.append((f"2026-W{wk_num}", int(cur_m.lastrowid)))
+
+    for wk_lbl, pid in miss_pred_ids:
+        rv_m = asyncio.run(
+            run_weekly_review(
+                db=db,
+                prediction_id=pid,
+                actual_override={
+                    "actual_open": 4.00,
+                    "actual_close": 3.84,
+                    "actual_high": 4.03,
+                    "actual_low": 3.81,
+                    "actual_pct": -4.00,
+                    "trading_days": 5,
+                    "base_close": 4.00,
+                },
+                gemini_client=_AlwaysCardStub(wk_lbl),
+                skip_fact_fetch=True,
+            )
+        )
+        assert len(rv_m["lessons"]) == 1
 
     sb = get_review_scoreboard(db, symbol="601975", today_str="2026-12-12")
-    mem_map = {m["id"]: m for m in sb["memories"]}
-    assert mem_map[m1_id]["active"] == 1
-    assert mem_map[m1_id]["validated_count"] == 1
-    assert mem_map[m1_id]["expires_at"] > "2027-01-15"  # Extended +60d
+    active_emp = [m for m in sb["memories"] if m["active"] == 1 and m["memory_kind"] == "EMPIRICAL_MISS"]
+    assert len(active_emp) == 3  # FIFO hard cap <= 3 active EMPIRICAL_MISS cards!
+    assert sb["stats"]["pooled_bss"] is not None  # N=4 reviews >= 3 unlocks pooled BSS!
 
-    assert mem_map[m2_id]["active"] == 0
-    assert mem_map[m2_id]["contradicted_count"] == 1
-    assert "证伪淘汰" in mem_map[m2_id]["status_note"]
+    telem_4 = build_stock_calibration_telemetry(db, "601975", target_iso_week="2026-W51")
+    assert telem_4["review_count"] == 4
+    assert telem_4["min_sample_reached"] is True
+    assert telem_4["pooled_bss"] is not None
+    assert "历史实盘校准遥测" in telem_4["prompt_block"]
 
-    assert mem_map[m3_id]["active"] == 0
-    assert "半衰期" in mem_map[m3_id]["status_note"]
-
-    dogma_mem = next(m for m in sb["memories"] if m["category"] == "情绪周期")
-    clean_mem = next(m for m in sb["memories"] if m["category"] == "板块联动")
-    assert dogma_mem["active"] == 0 and dogma_mem["confidence_tier"] == "OBSERVATION"
-    assert clean_mem["active"] == 1 and clean_mem["expires_at"] != ""
-
-    # 3) Manual re-enable via API renews TTL by 60 days so it won't immediately re-expire
+    # 4) Manual re-enable via API renews EMPIRICAL_MISS TTL by 90 days
     app = create_app(db_path=db_file, enable_live_quotes=False)
     client = TestClient(app)
-    r_tog = client.patch(f"/api/memories/{m3_id}", json={"active": True})
+    r_tog = client.patch(f"/api/memories/{expired_id}", json={"active": True})
     assert r_tog.status_code == 200
     sb_after = get_review_scoreboard(db, symbol="601975", today_str="2026-12-12")
-    m3_after = next(m for m in sb_after["memories"] if m["id"] == m3_id)
-    assert m3_after["active"] == 1
-    assert m3_after["expires_at"] > "2027-01-15"
+    exp_after = next(m for m in sb_after["memories"] if m["id"] == expired_id)
+    assert exp_after["active"] == 1
+    assert exp_after["expires_at"] > "2027-02-15"
 
 
 def test_w51_audit_regressions_r2_macro_keep_tiering_and_dedupe() -> None:

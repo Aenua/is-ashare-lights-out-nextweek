@@ -449,9 +449,15 @@ def build_bear_r1_prompts(
 
 
 def format_judge_checklist_block(packet: dict[str, Any]) -> str:
-    """Format non-directional historical blind-spot checklist exclusively for Judge R1/R2 (kept out of Bull/Bear R1!)."""
-    items = packet.get("review_checklist") or []
-    if not isinstance(items, list) or not items:
+    """Format non-directional historical blind-spot checklist exclusively for legacy Judge R1/R2.
+    V3.2 EMPIRICAL_MISS cards are already lossless [H#] items inside `evidence_items` and are skipped here.
+    """
+    items = [
+        m
+        for m in (packet.get("review_checklist") or [])
+        if isinstance(m, dict) and str(m.get("memory_kind") or "") != "EMPIRICAL_MISS"
+    ]
+    if not items:
         return ""
     lines = [
         "\n\n【历史复盘盲区与风控带宽核查清单（Checklist · 首轮多空不可见，严禁替代当期硬数据直接预设涨跌方向）】"
@@ -861,17 +867,23 @@ def build_thesis_architect_prompts(
         if has_web
         else "（本次无外部联网增量条目，请完全基于 45 源一手官方数据推理）"
     )
+    h_ids = [str(ev.get("id")) for ev in (packet.get("evidence_items") or []) if str(ev.get("id") or "").startswith("H")]
+    h_hint = (
+        f"\n（注：卷宗含本股历史实盘证伪档案 {', '.join(f'[{hid}]' for hid in h_ids)}，仅供核验当期硬数据是否重蹈同类口径/传导误区，严禁脱离当期 45 源数据机械反推方向）"
+        if h_ids
+        else ""
+    )
 
     custom_role = get_custom_instruction("thesis_architect", prompt_overrides)
     if custom_role:
         role_block = (
             f"【当前角色与任务 · 节点2：首席全景立论架构师（Thesis Architect · {packet['name']}({packet['symbol']}) · {week_label}）】\n"
-            f"基准现价：{last_price} 元 | 覆盖剩余 {rem_days} 个交易日 | 客观波动锚：{vol_line}\n"
+            f"基准现价：{last_price} 元 | 覆盖剩余 {rem_days} 个交易日 | 客观波动锚：{vol_line}{h_hint}\n"
             f"{custom_role}"
         )
     else:
         role_block = f"""【当前角色与任务 · 节点2：首席全景立论架构师（Thesis Architect）】
-你正在对 {packet['name']}({packet['symbol']}，所属行业：{stock_industry}) 进行【全景立论】（推演窗口：`{week_label}`，覆盖剩余 `{rem_days}` 个交易日，基准现价：`{last_price}` 元；客观波动校准：{vol_line}）。{web_hint}
+你正在对 {packet['name']}({packet['symbol']}，所属行业：{stock_industry}) 进行【全景立论】（推演窗口：`{week_label}`，覆盖剩余 `{rem_days}` 个交易日，基准现价：`{last_price}` 元；客观波动校准：{vol_line}）。{web_hint}{h_hint}
 
 立论三大准则（买方首席周报级可读性 + 波普尔可证伪承重支柱）：
 1. **全景无偏洞察**：不预设死多或死空立场，也不知道用户持仓成本（严格盲测）。请深度交叉审视 45 源全量表与 `[G#]` 情报——包括**日/周线量价位置与筹码套牢分布**、**主力超大单/小单与两融连续多日流向**、**行业财务特征（如军工/高端制造订单交付确收季节性、合同负债/存货先导指标、应收账款与现金流成色）**、**除权口径校准**、以及**全市场板块资金虹吸与期指基差生态**，提炼未来 `{rem_days}` 个交易日真正主导定价的【核心主线】。
@@ -957,16 +969,22 @@ def build_stress_tester_prompts(
         if is_tier2_model
         else ""
     )
+    h_ids_stress = [str(ev.get("id")) for ev in (packet.get("evidence_items") or []) if str(ev.get("id") or "").startswith("H")]
+    h_stress_note = (
+        f"\n（若立论触及卷宗中历史实盘证伪档案 {', '.join(f'[{hid}]' for hid in h_ids_stress)} 记录的失算机制，请对照当期 45 源硬数据检验该传导断点是否已被消除，可按 `[H#]` 引用）"
+        if h_ids_stress
+        else ""
+    )
 
     custom_role = get_custom_instruction("stress_tester", prompt_overrides)
     if custom_role:
         role_block = (
             f"【当前角色与任务 · 节点3：极限压力测试官（Stress Tester · {packet['name']}({packet['symbol']}) · {week_label}）】\n"
-            f"{counterfactual_scene}\n{custom_role}\n{search_instruction}{tier2_guard}"
+            f"{counterfactual_scene}{h_stress_note}\n{custom_role}\n{search_instruction}{tier2_guard}"
         )
     else:
         role_block = f"""【当前角色与任务 · 节点3：极限压力测试官（Stress Tester · 无上限深度推演）】
-{counterfactual_scene}
+{counterfactual_scene}{h_stress_note}
 
 压力测试四大准则（专业老辣、可读性强、严禁草木皆兵无脑全杀）：
 1. **方向对称靶向施压**：逐一检验 `P1`~`P4` 的 `falsifiable_premise`，重点穿透：①**样本截断**（如只看单日资金流忽略近5/10日累计流向）；②**行业与会计口径失真**（如军工/高端制造年末集中确收导致静态 PE-TTM 失真，须穿透核对合同负债、存货备产、应收账款与毛利率，**严禁仅因静态市盈率高就机械判压测未过**；航运/周期股须区分净租金与毛运费、高景气预期与估值顶背离）；③**时间窗口错配**（把远期规划或已充分计价的旧闻当未来 `{rem_days}` 天的直接驱动力）；④**微观筹码与交割/流动性滑点**（薄盘口、高融资盘、期指交割贴水或主线虹吸）。

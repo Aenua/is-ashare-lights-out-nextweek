@@ -302,7 +302,41 @@ class Database:
         self._migrate_watchlist_sort_order()
         self._migrate_weekly_reviews_v2()
         self._migrate_stresstest_v3()
+        self._migrate_zero_debt_review_v32()
         self.sync_unlogged_predictions_to_usage_events()
+
+    def _migrate_zero_debt_review_v32(self) -> None:
+        """Upgrade review & memory tables to V3.2 Zero-Harness-Debt schema and archive legacy V2 dogmatic memories once."""
+        ts = now_iso()
+        with self.connect() as conn:
+            rv_cols = {row["name"] for row in conn.execute("PRAGMA table_info(weekly_reviews)").fetchall()}
+            if "horizon_tier" not in rv_cols:
+                conn.execute("ALTER TABLE weekly_reviews ADD COLUMN horizon_tier TEXT NOT NULL DEFAULT 'FULL_WEEK'")
+
+            mem_cols = {row["name"] for row in conn.execute("PRAGMA table_info(stock_memories)").fetchall()}
+            if "memory_kind" not in mem_cols:
+                conn.execute("ALTER TABLE stock_memories ADD COLUMN memory_kind TEXT NOT NULL DEFAULT 'LEGACY_CHECKLIST'")
+
+            done_row = conn.execute(
+                "SELECT value FROM app_settings WHERE key = 'migrated_zero_debt_review_v32'"
+            ).fetchone()
+            if not done_row or str(done_row["value"]) != "1":
+                conn.execute(
+                    """
+                    UPDATE stock_memories
+                    SET active = 0,
+                        status_note = 'V3.2 零债务升级归档：淘汰旧版主观教条记忆，切换至个股实证错题档案[H#]'
+                    WHERE active = 1 AND memory_kind != 'EMPIRICAL_MISS'
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO app_settings (key, value, updated_at)
+                    VALUES ('migrated_zero_debt_review_v32', '1', ?)
+                    ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = excluded.updated_at
+                    """,
+                    (ts,),
+                )
 
     def _migrate_stresstest_v3(self) -> None:
         """Non-destructively add StressTest-Bayesian-V3 dual-track columns while keeping all legacy MAD-v2 rows intact."""

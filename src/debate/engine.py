@@ -1202,6 +1202,73 @@ async def run_weekly_debate(
     target_week = time_ctx["week_label"]
     iso_week = time_ctx["iso_week"]
 
+    # Temporal Leakage Guard & Preloaded Packet Empirical Miss Sync:
+    # Never inject [H#] falsification cards originating from the target week or future weeks (`origin_week >= iso_week`).
+    packet = dict(packet)
+    ev_list = list(packet.get("evidence_items") or [])
+    mem_list = list(packet.get("review_checklist") or [])
+    if not packet.get("empirical_miss_loaded"):
+        from src.db import expire_stale_memories_in_conn
+
+        with db.connect() as conn:
+            expire_stale_memories_in_conn(conn)
+            emp_rows = conn.execute(
+                """
+                SELECT id, symbol, category, lesson, confidence_tier, memory_kind, regime_tag,
+                       origin_week, validated_count, expires_at, created_at
+                FROM stock_memories
+                WHERE active = 1 AND symbol = ? AND memory_kind = 'EMPIRICAL_MISS'
+                ORDER BY origin_week DESC, id DESC LIMIT 3
+                """,
+                (code,),
+            ).fetchall()
+            next_eid = len(ev_list)
+            for mr in emp_rows:
+                md = dict(mr)
+                orig_wk = str(md.get("origin_week") or "").strip()
+                if iso_week and orig_wk and orig_wk >= iso_week:
+                    continue
+                lesson_txt = str(md.get("lesson") or "").strip()
+                if not lesson_txt:
+                    continue
+                next_eid += 1
+                ev_list.append(
+                    {
+                        "id": f"H{next_eid}",
+                        "category": "历史实盘证伪档案",
+                        "source": "empirical_miss_ledger",
+                        "date": orig_wk or str(md.get("created_at") or "")[:10],
+                        "text": lesson_txt,
+                        "origin_week": orig_wk,
+                        "memory_id": md.get("id"),
+                    }
+                )
+                mem_list.append(md)
+    if iso_week:
+        ev_list = [
+            ev
+            for ev in ev_list
+            if not (
+                ev.get("source") == "empirical_miss_ledger"
+                and str(ev.get("origin_week") or "").strip()
+                and str(ev.get("origin_week") or "").strip() >= iso_week
+            )
+        ]
+        mem_list = [
+            m
+            for m in mem_list
+            if not (
+                isinstance(m, dict)
+                and str(m.get("origin_week") or "").strip()
+                and str(m.get("origin_week") or "").strip() >= iso_week
+            )
+        ]
+    packet["evidence_items"] = ev_list
+    packet["review_checklist"] = mem_list
+    packet["applied_memory_ids"] = [
+        int(m["id"]) for m in mem_list if isinstance(m, dict) and m.get("id") is not None
+    ]
+
     # Natural-Week Dossier: automatically chain same-week re-runs as v2, v3... under the same root_id!
     root_id: int | None = None
     next_version = 1
@@ -1388,7 +1455,17 @@ async def run_weekly_debate(
         None,
     )
 
+    from src.tracking.review import build_stock_calibration_telemetry
+
     bayesian_prior = compute_bayesian_base_rate(packet, time_ctx=time_ctx)
+    calibration_telemetry = build_stock_calibration_telemetry(db, code, target_iso_week=iso_week)
+    if calibration_telemetry.get("prompt_block"):
+        bayesian_prior["prompt_block"] = (
+            f"{bayesian_prior.get('prompt_block', '').rstrip()}\n\n{calibration_telemetry['prompt_block']}"
+        ).strip()
+    bayesian_prior["calibration_telemetry"] = {
+        k: v for k, v in calibration_telemetry.items() if k != "prompt_block"
+    }
     bayesian_prior_meta = {k: v for k, v in bayesian_prior.items() if k != "prompt_block"}
     await emit(
         "bayesian_prior",

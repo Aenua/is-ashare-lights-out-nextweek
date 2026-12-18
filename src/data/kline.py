@@ -257,6 +257,70 @@ async def _fetch_sina_kline_async(
         return []
 
 
+async def _fetch_tx_live_spot_bar(tx_code: str, timeout: float = 4.5) -> dict[str, Any] | None:
+    """Fetch today's real-time/post-close OHLC bar from Tencent quote when fqkline lags after 15:00 close."""
+    try:
+        async with httpx.AsyncClient(timeout=timeout, trust_env=False, headers=HEADERS) as client:
+            resp = await client.get(f"https://qt.gtimg.cn/q={tx_code}")
+            resp.raise_for_status()
+            raw_txt = resp.content.decode("gbk", errors="ignore")
+        if "~" not in raw_txt:
+            return None
+        parts = raw_txt.split("~")
+        if len(parts) < 35:
+            return None
+        raw_ts = parts[30].strip()
+        digits = "".join(ch for ch in raw_ts if ch.isdigit())
+        if len(digits) < 8:
+            return None
+        date_str = f"{digits[:4]}-{digits[4:6]}-{digits[6:8]}"
+        close_px = float(parts[3] or 0)
+        open_px = float(parts[5] or 0)
+        high_px = float(parts[33] or 0)
+        low_px = float(parts[34] or 0)
+        if close_px <= 0 or open_px <= 0:
+            return None
+        bar: dict[str, Any] = {
+            "date": date_str,
+            "open": open_px,
+            "close": close_px,
+            "high": high_px if high_px > 0 else max(open_px, close_px),
+            "low": low_px if low_px > 0 else min(open_px, close_px),
+            "volume": float(parts[6] or 0),
+        }
+        try:
+            bar["change_pct"] = float(parts[32])
+        except (TypeError, ValueError):
+            pass
+        return bar
+    except Exception as exc:
+        logger.debug("_fetch_tx_live_spot_bar(%s) skipped: %s", tx_code, exc)
+        return None
+
+
+async def _maybe_stitch_today_spot_bar(
+    bars: list[dict[str, Any]],
+    tx_code: str,
+    period: str,
+) -> list[dict[str, Any]]:
+    """Append today's live post-open/post-close spot bar if daily K-line lags by 1~3 calendar days (e.g. indices at 15:05)."""
+    if period != "day" or not bars:
+        return bars
+    last_d_str = str(bars[-1].get("date") or "")[:10]
+    try:
+        last_d = datetime.strptime(last_d_str, "%Y-%m-%d").date()
+    except ValueError:
+        return bars
+    now_dt = datetime.now()
+    gap_days = (now_dt.date() - last_d).days
+    if gap_days < 1 or gap_days > 4:
+        return bars
+    spot = await _fetch_tx_live_spot_bar(tx_code)
+    if spot and spot["date"] > last_d_str:
+        return [*bars, spot]
+    return bars
+
+
 async def fetch_tx_kline_async(
     symbol: str,
     period: str = "day",
@@ -273,6 +337,8 @@ async def fetch_tx_kline_async(
     # 1. Try Eastmoney first (provides exact per-bar turnover_pct, change_pct, amount in 1 request)
     em_bars = await _fetch_em_kline_async(tx_code, norm_period, count, norm_adjust, timeout=min(timeout, 6.5))
     if em_bars:
+        if norm_adjust in {"none", ""}:
+            em_bars = await _maybe_stitch_today_spot_bar(em_bars, tx_code, norm_period)
         return {
             "status": "ok",
             "source": "eastmoney_kline",
@@ -324,6 +390,8 @@ async def fetch_tx_kline_async(
 
             bars = [merged[d] for d in sorted(merged.keys())][-target_count:]
             if bars:
+                if norm_adjust in {"none", ""}:
+                    bars = (await _maybe_stitch_today_spot_bar(bars, tx_code, norm_period))[-target_count:]
                 return {
                     "status": "ok",
                     "source": "tencent_kline",
@@ -342,6 +410,8 @@ async def fetch_tx_kline_async(
     # 3. 3rd-tier backup: Sina K-line so midnight maintenance on EM+Tencent never kills technicals/chips
     sina_bars = await _fetch_sina_kline_async(tx_code, norm_period, count, timeout=min(timeout, 8.0))
     if sina_bars:
+        if norm_adjust in {"none", ""}:
+            sina_bars = await _maybe_stitch_today_spot_bar(sina_bars, tx_code, norm_period)
         return {
             "status": "ok",
             "source": "sina_kline",

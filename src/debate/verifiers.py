@@ -18,7 +18,7 @@ from typing import Any
 VALID_LIGHTS_RATINGS = ("吃大肉", "小吃一口", "震荡磨人", "关灯预警", "关灯吃面")
 VALID_DIRECTIONS = ("UP", "DOWN", "SIDEWAYS")
 
-_EVIDENCE_ID_RE = re.compile(r"\b(MEM\d+|[QTCFRMANWGV]\d+|WEB\d+)\b|追证(\d+)|压测新证(\d+)")
+_EVIDENCE_ID_RE = re.compile(r"\b(MEM\d+|[QTCFRMANWGVH]\d+|WEB\d+)\b|追证(\d+)|压测新证(\d+)")
 _AIM_PRICE_RE = re.compile(r"(?:目标价|成交价)\s*([0-9]+(?:\.[0-9]+)?)\s*元")
 
 

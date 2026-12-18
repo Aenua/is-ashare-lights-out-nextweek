@@ -496,22 +496,41 @@ def _render_stresstest_v3_markdown(prediction: dict[str, Any]) -> tuple[str, str
         if rev:
             lines.append("### 周末客观概率校准复盘")
             an = rev.get("analytics") if isinstance(rev.get("analytics"), dict) else {}
+            is_v32 = str(an.get("review_engine_ver") or "") == "zero_debt_v32"
             pcal = an.get("popperian_calibration") if isinstance(an.get("popperian_calibration"), dict) else {}
+            cgeom = an.get("corridor_geometry") if isinstance(an.get("corridor_geometry"), dict) else {}
             cal_tail = ""
             if pcal:
+                db_tail = ""
+                if pcal.get("delta_brier") is not None and pcal.get("prior_brier_score") is not None:
+                    db_tail = (
+                        f"（同走廊基准 {_fmt_num(pcal.get('prior_brier_score'), digits=3)}，"
+                        f"ΔBrier {_fmt_num(pcal.get('delta_brier'), digits=3, signed=True)} · {pcal.get('skill_label') or ''}）"
+                    )
                 cal_tail = (
                     f" · 兑现分支：`{pcal.get('realized_regime_label') or pcal.get('realized_regime')}` "
                     f"(先验赋权 {_fmt_num(pcal.get('realized_branch_prob_pct'), '%', digits=1)}) "
-                    f"· Brier 校准分：**{_fmt_num(pcal.get('brier_score'), digits=3)}**"
+                    f"· Brier 校准分：**{_fmt_num(pcal.get('brier_score'), digits=3)}**{db_tail}"
                 )
             lines.append(
-                f"- **实盘涨跌幅**：{_fmt_num(rev.get('actual_pct'), '%', signed=True)} · "
+                f"- **实盘涨跌幅（v1 锚定）**：{_fmt_num(rev.get('actual_pct'), '%', signed=True)} · "
+                f"超额 Alpha：{_fmt_num(rev.get('alpha_pct'), '%', signed=True)} · "
                 f"方向命中：{'是' if rev.get('direction_hit') else '否'} · "
                 f"区间命中：{'是' if rev.get('range_hit') else '否'}{cal_tail}"
             )
-            lines.append(
-                f"- **角色评分**：立论 {rev.get('bull_score', '--')} / 压测 {rev.get('bear_score', '--')} / 终裁 {rev.get('judge_score', '--')}"
-            )
+            if is_v32:
+                geom_tail = (
+                    f" · 走廊几何核验：{cgeom.get('label')} ({cgeom.get('width_ratio')}x 历史波幅)"
+                    if cgeom.get("label") and cgeom.get("width_ratio") is not None
+                    else (f" · 走廊几何核验：{cgeom.get('label')}" if cgeom.get("label") else "")
+                )
+                lines.append(
+                    f"- **归因分类**：{an.get('attribution_label') or an.get('attribution_bucket') or '--'}{geom_tail}"
+                )
+            else:
+                lines.append(
+                    f"- **角色评分**：立论 {rev.get('bull_score', '--')} / 压测 {rev.get('bear_score', '--')} / 终裁 {rev.get('judge_score', '--')}"
+                )
             stress_aud = an.get("stress_audit") if isinstance(an.get("stress_audit"), list) else []
             if stress_aud:
                 sa_txt = "；".join(
@@ -527,7 +546,7 @@ def _render_stresstest_v3_markdown(prediction: dict[str, Any]) -> tuple[str, str
                 lines.append("")
             lessons = rev.get("lessons") or []
             if lessons:
-                lines.append("#### 沉淀防漏查核查项")
+                lines.append("#### 新增个股错题实证卡 [H#]" if is_v32 else "#### 沉淀防漏查核查项")
                 for ls in lessons:
                     lines.append(f"- [{ls.get('scope', 'STOCK')} / {ls.get('category', 'GENERAL')}] {ls.get('lesson')}")
                 lines.append("")

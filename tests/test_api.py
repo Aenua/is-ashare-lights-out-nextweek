@@ -982,10 +982,12 @@ def test_weekly_review_audit_6_fixes(tmp_path, monkeypatch):
                     {"date": "2026-11-24", "title": "11月旧研报不应写入", "snippet": "跨月旧闻", "site": "研报"},
                     {"date": "2026-12-11", "title": "12月11日午后军工板块回流带动反抽", "snippet": "午后反弹+1.08%", "site": "财联社"},
                 ],
-                "memory_audits": [
-                    {"id": global_mem_id, "verdict": "VALIDATED", "reason": "午后缩量企稳反抽印证"}
-                ],
-                "lessons": [],
+                "attribution_bucket": "ENDOGENOUS_THESIS",
+                "falsified_causal_card": {
+                    "failed_assumption": "周二看多假设主力连续吸筹托底 10.45 元",
+                    "empirical_reality": "12/09-12/11 连续三日放量跌破支撑收跌 -4.00%，短期资金兑现抛压未消化",
+                    "category": "资金筹码",
+                },
             }
             return LLMResponse(
                 text=json.dumps(body, ensure_ascii=False),
@@ -1007,7 +1009,9 @@ def test_weekly_review_audit_6_fixes(tmp_path, monkeypatch):
     )
     an = rv["analytics"]
 
-    # 1. Friday midday v3 evaluated against 10.21 -> 10.32 (+1.08%, direction_hit=False!), NOT v1's -4.0%!
+    # 1. Primary truth is anchored on v1 (v1_id), while Friday midday v3 is STILL isolated in per_version_eval!
+    assert rv["prediction_id"] == v1_id
+    assert rv["horizon_tier"] == "SHORT_WINDOW"  # 3-day remaining window (<4d)
     assert rv["v1_direction_hit"] is False
     assert rv["direction_hit"] is False
     per_v = {item["version"]: item for item in an["per_version_eval"]}
@@ -1030,13 +1034,17 @@ def test_weekly_review_audit_6_fixes(tmp_path, monkeypatch):
     assert "12月11日午后军工板块回流带动反抽" in wv_titles
     assert "11月旧研报不应写入" not in wv_titles
 
-    # 4. Same-week (`2026-W50`) cross-stock VALIDATED audit must NOT inflate `validated_count`!
+    # 4. V3.2 abolishes LLM `memory_audits` voting on GLOBAL memories, writes 1 stock-specific EMPIRICAL_MISS card
+    #    on v1's 3-day miss (-4.0%), and blocks writing any card on W51 when v1 hits (-0.39% inside SIDEWAYS [-2%, +2%])!
     with db.connect() as conn:
-        mem_row = conn.execute("SELECT validated_count, status_note FROM stock_memories WHERE id = ?", (global_mem_id,)).fetchone()
+        mem_row = conn.execute("SELECT validated_count FROM stock_memories WHERE id = ?", (global_mem_id,)).fetchone()
         assert int(mem_row["validated_count"]) == 0
-        assert "同周跨标的印证" in str(mem_row["status_note"])
+        emp_rows = conn.execute(
+            "SELECT id, origin_week FROM stock_memories WHERE symbol = '002414' AND memory_kind = 'EMPIRICAL_MISS' AND active = 1"
+        ).fetchall()
+        assert len(emp_rows) == 1
+        assert emp_rows[0]["origin_week"] == "2026-W50"
 
-    # 5. Next-week (`2026-W51`) validation increments `validated_count` to 1, and re-running `2026-W51` stays at 1!
     with db.connect() as conn:
         w51_dp = {
             **v1_dp,
@@ -1064,7 +1072,7 @@ def test_weekly_review_audit_6_fixes(tmp_path, monkeypatch):
         w51_id = int(cur_w51.lastrowid)
 
     for _ in range(2):
-        asyncio.run(
+        rv_w51 = asyncio.run(
             run_weekly_review(
                 db,
                 w51_id,
@@ -1082,13 +1090,15 @@ def test_weekly_review_audit_6_fixes(tmp_path, monkeypatch):
                 skip_fact_fetch=True,
             )
         )
+        assert rv_w51["direction_hit"] is True
+        assert rv_w51["range_hit"] is True
+        assert rv_w51["lessons"] == []  # 3-Gate physical lock blocks empirical miss card on a hit week!
+
     with db.connect() as conn:
-        mem_row_w51 = conn.execute(
-            "SELECT validated_count, validated_weeks_json FROM stock_memories WHERE id = ?",
-            (global_mem_id,),
-        ).fetchone()
-        assert int(mem_row_w51["validated_count"]) == 1
-        assert json.loads(mem_row_w51["validated_weeks_json"]) == ["2026-W51"]
+        emp_rows_after = conn.execute(
+            "SELECT id, origin_week FROM stock_memories WHERE symbol = '002414' AND memory_kind = 'EMPIRICAL_MISS' AND active = 1"
+        ).fetchall()
+        assert len(emp_rows_after) == 1
 
 
 def test_review_fact_declutter_grounding_stem_and_global_memory_cap(tmp_path, monkeypatch):

@@ -2811,7 +2811,7 @@ async def build_stock_evidence_packet(
     chips = compute_chip_distribution(bars) if bars else {"status": "failed", "error": kline_res.get("error")}
     weekly_struct = compute_weekly_structure(bars) if bars else {"status": "failed", "error": kline_res.get("error")}
 
-    # Load active past weekend review checklist items (auto-expire stale entries first; NEVER mix into blind R1 facts!)
+    # Load active stock-specific EMPIRICAL_MISS falsification cards (FIFO <= 3, 90d auto-expiry, zero GLOBAL dogmas)
     memories: list[dict[str, Any]] = []
     if db is not None:
         from src.db import expire_stale_memories_in_conn
@@ -2820,32 +2820,40 @@ async def build_stock_evidence_packet(
             expire_stale_memories_in_conn(conn)
             rows = conn.execute(
                 """
-                SELECT id, symbol, category, lesson, confidence_tier, regime_tag,
-                       validated_count, expires_at, created_at
+                SELECT id, symbol, category, lesson, confidence_tier, memory_kind, regime_tag,
+                       origin_week, validated_count, expires_at, created_at
                 FROM stock_memories
-                WHERE active = 1 AND (symbol = ? OR symbol IS NULL)
-                ORDER BY validated_count DESC, id DESC LIMIT 6
+                WHERE active = 1 AND symbol = ? AND memory_kind = 'EMPIRICAL_MISS'
+                ORDER BY origin_week DESC, id DESC LIMIT 3
                 """,
                 (code,),
             ).fetchall()
             memories = [dict(r) for r in rows]
 
-    # Build numbered evidence index for strict citation by Bull/Bear/Judge
+    # Build numbered evidence index for strict citation by Thesis/Stress/Arbiter
     evidence_items: list[dict[str, Any]] = []
     eid = 0
 
-    def _add_ev(tag: str, category: str, text: str, source: str, date_str: str = "") -> None:
+    def _add_ev(
+        tag: str,
+        category: str,
+        text: str,
+        source: str,
+        date_str: str = "",
+        extra: dict[str, Any] | None = None,
+    ) -> None:
         nonlocal eid
         eid += 1
-        evidence_items.append(
-            {
-                "id": f"{tag}{eid}",
-                "category": category,
-                "source": source,
-                "date": date_str,
-                "text": text,
-            }
-        )
+        item: dict[str, Any] = {
+            "id": f"{tag}{eid}",
+            "category": category,
+            "source": source,
+            "date": date_str,
+            "text": text,
+        }
+        if extra:
+            item.update(extra)
+        evidence_items.append(item)
 
     if quote:
         _add_ev(
@@ -3365,6 +3373,20 @@ async def build_stock_evidence_packet(
         _add_ev("N", "个股资讯", f"{news['title']} — {news['snippet']}", news["source"], news["date"])
     for tel in raw_telegraph[:6]:
         _add_ev("W", "财联社电报", f"{tel['title']} {tel['content']}".strip(), "cls_telegraph", tel["time"])
+    for m in memories:
+        lesson_txt = str(m.get("lesson") or "").strip()
+        if not lesson_txt:
+            continue
+        orig_wk = str(m.get("origin_week") or "").strip()
+        dt_lbl = orig_wk or str(m.get("created_at") or "")[:10]
+        _add_ev(
+            "H",
+            "历史实盘证伪档案",
+            lesson_txt,
+            "empirical_miss_ledger",
+            dt_lbl,
+            extra={"origin_week": orig_wk, "memory_id": m.get("id")},
+        )
 
     # Source health summary
     sources_status = {
@@ -3434,6 +3456,7 @@ async def build_stock_evidence_packet(
         "evidence_items": evidence_items,
         "review_checklist": memories,
         "applied_memory_ids": [int(m["id"]) for m in memories if m.get("id") is not None],
+        "empirical_miss_loaded": db is not None,
         "sources_status": sources_status,
         "ok_source_count": sum(1 for v in sources_status.values() if v in {"ok", "partial"}),
         "total_source_count": len(sources_status),
