@@ -260,9 +260,7 @@ object WorkbenchStore {
         scope.launch {
             PythonBridge.call(appContext, "init_runtime")
             loadSettings()
-            loadWidgetCatalog()
             refreshWatchlist(initialBoot = true)
-            loadSpatialWidgets(refreshData = false)
             startBackgroundQuoteTicker()
         }
     }
@@ -328,10 +326,11 @@ object WorkbenchStore {
     }
 
     /**
-     * Top Tab 1 (`自选`): Close the bottom `DebateWorkbenchWindow`, any open report/widget-catalog popups,
-     * and the `推演` Stage; the 3 cockpit windows stay open untouched and any lights-out dimming is restored.
+     * Top Tab 1 (`自选`) / Closing Debate Cards:
+     * Closes the floating `推演` card deck and any open report overlay while keeping Left Watchlist
+     * & Center Market Window seamlessly in place in Shared Space.
      */
-    fun switchToWatchlistTab(navigator: SpatialNavigator) {
+    fun switchToWatchlistTab(navigator: SpatialNavigator? = null) {
         widgetRefreshJob?.cancel()
         debateStageOpen = false
         _state.update {
@@ -345,28 +344,46 @@ object WorkbenchStore {
                 lightsOutDimmingActive = false,
             )
         }
-        runCatching { navigator.closeWindowContainer(CONTAINER_DEBATE_REPORT, TAG_DEBATE_REPORT) }
-        runCatching { navigator.closeWindowContainer(CONTAINER_WIDGET_CATALOG, TAG_WIDGET_CATALOG) }
-        runCatching { navigator.closeWindowContainer(CONTAINER_DEBATE_WORKBENCH, TAG_DEBATE_WORKBENCH) }
-        scope.launch {
-            runCatching { navigator.closeStage() }
+        if (navigator != null) {
+            runCatching { navigator.closeWindowContainer(CONTAINER_DEBATE_REPORT, TAG_DEBATE_REPORT) }
+            runCatching { navigator.closeWindowContainer(CONTAINER_DEBATE_WORKBENCH, TAG_DEBATE_WORKBENCH) }
         }
     }
 
     /**
      * Top Tab 2 (`推演`):
-     * - Opens `DebateWorkbenchWindow` right below `CenterMarketWindow` (`Placement.bottom`) so the playing cards
-     *   coexist cleanly with all 3 cockpit windows with ZERO occlusion (PICO OS 6 always renders WindowContainers
-     *   in front of Stage).
-     * - Simultaneously opens `STAGE_IMMERSIVE_DEBATE` (`StageStyle.Mixed`, `Brightness.Automatic`) for 45-source
-     *   room-anchored 3D spatial widgets and on-demand smooth `关灯预警` room dimming behind the windows.
+     * - Stays purely in Shared Space (`0` Stage switch, `0` Spatial Widgets overhead):
+     *   Left Watchlist (`左侧的自选`) and Center Market Window (`中间的主体窗口`) remain 100% live and visible!
+     * - Floats the 1:1 desktop-style side-by-side prediction card strip right in front of the cockpit.
+     * - Tapping `推演` again when already open toggles the floating card strip closed.
      */
-    fun switchToDebateImmersiveTab(navigator: SpatialNavigator, autoStartDebate: Boolean = false) {
+    fun switchToDebateImmersiveTab(
+        navigator: SpatialNavigator? = null,
+        autoStartDebate: Boolean = false,
+        toggleIfAlreadyOpen: Boolean = false,
+    ) {
+        val cur = _state.value
+        if (toggleIfAlreadyOpen && cur.activeTopTab == SpatialTopTab.DEBATE && !autoStartDebate) {
+            switchToWatchlistTab(navigator)
+            return
+        }
+        widgetRefreshJob?.cancel()
+        debateStageOpen = false
+        // In `推演` mode, ensure `focusSymbol` aligns with the primary displayed stock on the active board
+        val activeBoard = cur.marketBoards.firstOrNull { it.boardId == cur.activeMarketScreenId }
+            ?: cur.marketBoards.firstOrNull()
+        val syncedFocus = when {
+            cur.focusSymbol.isNotBlank() && (activeBoard == null || activeBoard.selectedSymbols.isEmpty() || cur.focusSymbol in activeBoard.selectedSymbols) -> cur.focusSymbol
+            activeBoard != null && activeBoard.selectedSymbols.isNotEmpty() -> activeBoard.selectedSymbols.first()
+            cur.watchlist.isNotEmpty() -> cur.watchlist.first().symbol
+            else -> cur.focusSymbol
+        }
         _state.update {
             it.copy(
                 activeTopTab = SpatialTopTab.DEBATE,
+                focusSymbol = syncedFocus,
                 workbenchOpen = true,
-                mixedStageActive = true,
+                mixedStageActive = false,
                 widgetDrawerVisible = false,
                 expandedCardKey = null,
                 showWidgetCatalogWindow = false,
@@ -374,34 +391,8 @@ object WorkbenchStore {
             )
         }
         refreshNearStageCards()
-        loadSpatialWidgets(refreshData = true)
-        startWidgetAutoRefresh()
-        // Cards live directly inside CenterMarketWindow's immovable near-field foreground Augment
-        // so they ALWAYS render in front of all 3 windows with zero bottom close bar!
-        if (debateStageOpen) {
-            if (autoStartDebate) {
-                startWeeklyDebate()
-            }
-            return
-        }
-        scope.launch {
-            val res = runCatching {
-                navigator.openStage(
-                    STAGE_IMMERSIVE_DEBATE,
-                    style = StageStyle.Mixed,
-                    upperLimbRenderMode = UpperLimbRenderMode.Visible,
-                )
-            }.getOrNull()
-            if (res is OpenStageResult.Allowed) {
-                debateStageOpen = true
-            } else {
-                debateStageOpen = false
-                widgetRefreshJob?.cancel()
-                _state.update { it.copy(mixedStageActive = false) }
-            }
-            if (autoStartDebate) {
-                startWeeklyDebate()
-            }
+        if (autoStartDebate) {
+            startWeeklyDebate()
         }
     }
 
@@ -424,7 +415,6 @@ object WorkbenchStore {
                 )
             }
             runCatching { navigator.closeWindowContainer(CONTAINER_DEBATE_REPORT, TAG_DEBATE_REPORT) }
-            runCatching { navigator.closeWindowContainer(CONTAINER_WIDGET_CATALOG, TAG_WIDGET_CATALOG) }
             runCatching { navigator.closeWindowContainer(CONTAINER_DEBATE_WORKBENCH, TAG_DEBATE_WORKBENCH) }
         }
     }
@@ -784,6 +774,34 @@ object WorkbenchStore {
     fun toggleMultiSelectStock(symbol: String) {
         prewarmPanelsJob?.cancel()
         val cur = _state.value
+
+        // In `推演` mode, clicking any stock in Left Watchlist behaves like desktop single-stock focus:
+        // switches both Center Main Chart and the floating Debate Cards directly to that stock with 0 height jump!
+        if (cur.activeTopTab == SpatialTopTab.DEBATE) {
+            val targetId = cur.marketBoards.firstOrNull { it.boardId == cur.activeMarketScreenId }?.boardId
+                ?: cur.marketBoards.first().boardId
+            val nextBoards = cur.marketBoards.map { b ->
+                when {
+                    b.boardId == targetId -> b.copy(selectedSymbols = listOf(symbol))
+                    symbol in b.selectedSymbols -> b.copy(selectedSymbols = b.selectedSymbols - symbol)
+                    else -> b
+                }
+            }
+            val focusChanged = cur.focusSymbol != symbol
+            _state.update { stateNow ->
+                val updated = stateNow.copy(
+                    marketBoards = nextBoards,
+                    focusSymbol = symbol,
+                    expandedCardKey = if (focusChanged) null else stateNow.expandedCardKey,
+                    lightsOutDimmingActive = false,
+                )
+                hydrateAllBoardsInstant(updated)
+            }
+            refreshCenterMarketPanels(onlyMissingOrStale = true)
+            refreshNearStageCards()
+            return
+        }
+
         val existingOwner = cur.ownerScreenIdForSymbol(symbol)
         val isRemoving = existingOwner != null
 
@@ -1273,6 +1291,48 @@ object WorkbenchStore {
     }
 
     private const val ENABLE_DEBATE_MOCK_PREVIEW = true
+    private val dismissedMockPreviewKeys = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    fun deletePredictionRecord(predictionId: Int) {
+        val sym = _state.value.focusSymbol
+        if (predictionId < 0) {
+            dismissedMockPreviewKeys.add("$sym:$predictionId")
+            _state.update { cur ->
+                val ns = cur.nearStage ?: return@update cur
+                val remVers = ns.versions.filterNot { it.id == predictionId }
+                val remGroups = ns.weekGroups.mapNotNull { g ->
+                    val vs = g.versions.filterNot { it.id == predictionId }
+                    if (vs.isEmpty()) null else g.copy(versions = vs)
+                }
+                val nextSel = if (ns.selectedPredictionId == predictionId) remVers.firstOrNull()?.id else ns.selectedPredictionId
+                val closePopup = cur.expandedCardKey != null && cur.nearPopupMode == "REPORT" && ns.selectedPredictionId == predictionId
+                cur.copy(
+                    expandedCardKey = if (closePopup) null else cur.expandedCardKey,
+                    nearStage = ns.copy(
+                        hasPrediction = remVers.isNotEmpty(),
+                        selectedPredictionId = nextSel,
+                        versions = remVers,
+                        weekGroups = remGroups,
+                    ),
+                )
+            }
+            return
+        }
+        scope.launch {
+            PythonBridge.call(appContext, "delete_prediction", JSONObject().put("prediction_id", predictionId)).onSuccess {
+                _state.update { cur ->
+                    val closePopup = cur.expandedCardKey != null && cur.nearPopupMode == "REPORT" && cur.nearStage?.selectedPredictionId == predictionId
+                    if (closePopup) cur.copy(expandedCardKey = null) else cur
+                }
+                refreshWatchlist(silent = true)
+                refreshCenterMarketPanels(onlyMissingOrStale = true)
+                refreshNearStageCards()
+                showBanner("已删除该条推演记录")
+            }.onFailure { err ->
+                showBanner("删除失败：${err.message}")
+            }
+        }
+    }
 
     private fun buildMockPreviewCardsForVersion(
         symbol: String,
@@ -1394,40 +1454,41 @@ object WorkbenchStore {
         requestedPredictionId: Int?,
         basePriceHint: Double?,
     ): NearStageState {
-        if (!ENABLE_DEBATE_MOCK_PREVIEW || rawStage.versions.size >= 3) return rawStage
+        // Only inject preview samples when no real SQLite predictions exist yet, and keep 1 flat record per week (never stacked!)
+        if (!ENABLE_DEBATE_MOCK_PREVIEW || rawStage.versions.isNotEmpty()) return rawStage
         val p = (basePriceHint?.takeIf { it > 0.5 } ?: 22.50)
         fun r2(v: Double): Double = kotlin.math.round(v * 100.0) / 100.0
 
-        val w50 = listOf(
+        val flatMockSamples = listOf(
             VersionMeta(
-                id = -9503,
+                id = -9501,
                 weekLabel = "2026-W50",
-                version = 3,
-                lightsRating = "开灯看多",
+                version = 1,
+                lightsRating = "亮灯冲锋",
                 expectedLowPct = -1.6,
                 expectedHighPct = 6.4,
                 supportPrice = r2(p * 0.98),
                 resistancePrice = r2(p * 1.065),
                 confidence = 81,
-                reviewed = true,
+                reviewed = false,
                 createdAt = "2026-12-17 15:20",
             ),
             VersionMeta(
-                id = -9502,
-                weekLabel = "2026-W50",
-                version = 2,
+                id = -9491,
+                weekLabel = "2026-W49",
+                version = 1,
                 lightsRating = "留灯观望",
                 expectedLowPct = -2.8,
                 expectedHighPct = 3.5,
-                supportPrice = r2(p * 0.97),
+                supportPrice = r2(p * 0.968),
                 resistancePrice = r2(p * 1.038),
-                confidence = 68,
-                reviewed = false,
-                createdAt = "2026-12-15 12:30",
+                confidence = 70,
+                reviewed = true,
+                createdAt = "2026-12-09 15:40",
             ),
             VersionMeta(
-                id = -9501,
-                weekLabel = "2026-W50",
+                id = -9481,
+                weekLabel = "2026-W48",
                 version = 1,
                 lightsRating = "关灯预警",
                 expectedLowPct = -5.4,
@@ -1435,114 +1496,36 @@ object WorkbenchStore {
                 supportPrice = r2(p * 0.945),
                 resistancePrice = r2(p * 1.015),
                 confidence = 75,
-                reviewed = false,
-                createdAt = "2026-12-13 20:15",
-            ),
-        )
-        val w49 = listOf(
-            VersionMeta(
-                id = -9492,
-                weekLabel = "2026-W49",
-                version = 2,
-                lightsRating = "开灯冲锋",
-                expectedLowPct = -1.2,
-                expectedHighPct = 7.8,
-                supportPrice = r2(p * 0.965),
-                resistancePrice = r2(p * 1.08),
-                confidence = 84,
-                reviewed = true,
-                createdAt = "2026-12-09 15:40",
-            ),
-            VersionMeta(
-                id = -9491,
-                weekLabel = "2026-W49",
-                version = 1,
-                lightsRating = "留灯分歧",
-                expectedLowPct = -3.1,
-                expectedHighPct = 3.2,
-                supportPrice = r2(p * 0.95),
-                resistancePrice = r2(p * 1.03),
-                confidence = 65,
-                reviewed = false,
-                createdAt = "2026-12-06 21:00",
-            ),
-        )
-        val w48 = listOf(
-            VersionMeta(
-                id = -9481,
-                weekLabel = "2026-W48",
-                version = 1,
-                lightsRating = "留灯观望",
-                expectedLowPct = -2.4,
-                expectedHighPct = 3.9,
-                supportPrice = r2(p * 0.955),
-                resistancePrice = r2(p * 1.04),
-                confidence = 70,
                 reviewed = true,
                 createdAt = "2026-11-29 19:10",
             ),
-        )
-        val w47 = listOf(
             VersionMeta(
                 id = -9471,
                 weekLabel = "2026-W47",
                 version = 1,
-                lightsRating = "关灯吃面",
-                expectedLowPct = -6.8,
-                expectedHighPct = 0.8,
-                supportPrice = r2(p * 0.92),
-                resistancePrice = r2(p * 1.01),
-                confidence = 79,
+                lightsRating = "小吃一口",
+                expectedLowPct = -1.5,
+                expectedHighPct = 4.8,
+                supportPrice = r2(p * 0.955),
+                resistancePrice = r2(p * 1.05),
+                confidence = 76,
                 reviewed = true,
                 createdAt = "2026-11-22 20:45",
             ),
-        )
-        val w46 = listOf(
-            VersionMeta(
-                id = -9461,
-                weekLabel = "2026-W46",
-                version = 1,
-                lightsRating = "开灯看多",
-                expectedLowPct = -1.5,
-                expectedHighPct = 5.6,
-                supportPrice = r2(p * 0.94),
-                resistancePrice = r2(p * 1.055),
-                confidence = 77,
-                reviewed = true,
-                createdAt = "2026-11-15 18:30",
-            ),
-        )
-        val mockGroups = listOf(
-            WeekPredictionGroup("2026-W50", w50),
-            WeekPredictionGroup("2026-W49", w49),
-            WeekPredictionGroup("2026-W48", w48),
-            WeekPredictionGroup("2026-W47", w47),
-            WeekPredictionGroup("2026-W46", w46),
-        )
-        val realWeeks = rawStage.versions.map { it.weekLabel }.toSet()
-        val existingGroups = if (rawStage.weekGroups.isNotEmpty()) {
-            rawStage.weekGroups
-        } else {
-            rawStage.versions.groupBy { it.weekLabel.ifBlank { "本周推演" } }
-                .map { (wk, list) -> WeekPredictionGroup(wk, list) }
-        }
-        val groups = existingGroups + mockGroups.filterNot { it.weekLabel in realWeeks }
-        val allVers = groups.flatMap { it.versions }
-        val chosen = allVers.firstOrNull { it.id == requestedPredictionId }
-            ?: rawStage.versions.firstOrNull { it.id == rawStage.selectedPredictionId }
-            ?: allVers.first()
-        val cardsForChosen = if (chosen.id > 0 && rawStage.cards.isNotEmpty() && chosen.id == rawStage.selectedPredictionId) {
-            rawStage.cards
-        } else {
-            buildMockPreviewCardsForVersion(rawStage.symbol, rawStage.stockName, chosen)
-        }
+        ).filterNot { "${rawStage.symbol}:${it.id}" in dismissedMockPreviewKeys }
+
+        if (flatMockSamples.isEmpty()) return rawStage
+
+        val groups = flatMockSamples.map { WeekPredictionGroup(it.weekLabel, listOf(it)) }
+        val chosen = flatMockSamples.firstOrNull { it.id == requestedPredictionId } ?: flatMockSamples.first()
+        val cardsForChosen = buildMockPreviewCardsForVersion(rawStage.symbol, rawStage.stockName, chosen)
         return rawStage.copy(
             hasPrediction = true,
             selectedPredictionId = chosen.id,
             weekLabel = chosen.weekLabel,
             version = chosen.version,
             lightsRating = chosen.lightsRating,
-            versions = allVers,
+            versions = flatMockSamples,
             weekGroups = groups,
             cards = cardsForChosen,
         )

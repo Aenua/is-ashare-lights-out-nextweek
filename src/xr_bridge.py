@@ -2111,6 +2111,77 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
             conn.execute("DELETE FROM debate_runs WHERE id = ? AND status != 'RUNNING'", (rid,))
         return {"deleted_id": rid}
 
+    if action == "delete_prediction":
+        from src.debate.engine import extract_iso_week_key
+
+        pid = int(payload["prediction_id"])
+        with db.connect() as conn:
+            row = conn.execute(
+                "SELECT id, symbol, parent_id, week_label FROM predictions WHERE id = ?",
+                (pid,),
+            ).fetchone()
+            if not row:
+                return {"deleted_id": pid}
+
+            root_id = int(row["parent_id"] or row["id"])
+            iso_wk = extract_iso_week_key(row["week_label"] or "")
+            survivors = conn.execute(
+                """
+                SELECT id FROM predictions
+                WHERE symbol = ? AND id != ?
+                  AND (id = ? OR parent_id = ? OR week_label LIKE ?)
+                ORDER BY version ASC, id ASC
+                """,
+                (row["symbol"], pid, root_id, root_id, f"{iso_wk}%"),
+            ).fetchall()
+
+            if survivors:
+                new_anchor_id = int(survivors[-1]["id"])
+                conn.execute(
+                    "UPDATE weekly_reviews SET prediction_id = ? WHERE prediction_id = ?",
+                    (new_anchor_id, pid),
+                )
+            else:
+                rv_ids = [
+                    int(r["id"])
+                    for r in conn.execute(
+                        "SELECT id FROM weekly_reviews WHERE prediction_id = ?",
+                        (pid,),
+                    ).fetchall()
+                ]
+                if rv_ids:
+                    ph = ",".join("?" for _ in rv_ids)
+                    conn.execute(f"DELETE FROM stock_memories WHERE source_review_id IN ({ph})", rv_ids)
+                    conn.execute(f"DELETE FROM weekly_reviews WHERE id IN ({ph})", rv_ids)
+
+            conn.execute("DELETE FROM midweek_checks WHERE prediction_id = ?", (pid,))
+            conn.execute(
+                "UPDATE midweek_checks SET revised_prediction_id = NULL WHERE revised_prediction_id = ?",
+                (pid,),
+            )
+            conn.execute(
+                "UPDATE debate_runs SET prediction_id = NULL WHERE prediction_id = ?",
+                (pid,),
+            )
+
+            children = conn.execute(
+                "SELECT id FROM predictions WHERE parent_id = ? ORDER BY version ASC, id ASC",
+                (pid,),
+            ).fetchall()
+            if children:
+                new_root_id = int(children[0]["id"])
+                conn.execute("UPDATE predictions SET parent_id = NULL WHERE id = ?", (new_root_id,))
+                if len(children) > 1:
+                    rest_ids = [int(c["id"]) for c in children[1:]]
+                    r_ph = ",".join("?" for _ in rest_ids)
+                    conn.execute(
+                        f"UPDATE predictions SET parent_id = ? WHERE id IN ({r_ph})",
+                        [new_root_id, *rest_ids],
+                    )
+
+            conn.execute("DELETE FROM predictions WHERE id = ?", (pid,))
+        return {"deleted_id": pid}
+
     if action == "run_midweek_check":
         pid = int(payload["prediction_id"])
         note = str(payload.get("user_note") or "")

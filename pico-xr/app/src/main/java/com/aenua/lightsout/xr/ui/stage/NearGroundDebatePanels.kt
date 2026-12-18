@@ -1537,6 +1537,7 @@ fun NearGroundExpandedDetailPanel(
     busyLabel: String?,
     onSelectCardKey: (String) -> Unit,
     onSelectVersion: (Int) -> Unit = {},
+    onDeleteCurrentVersion: ((Int) -> Unit)? = null,
     onRunMidweekCheck: () -> Unit,
     onRunWeekendReview: () -> Unit,
     onClose: () -> Unit,
@@ -1665,6 +1666,15 @@ fun NearGroundExpandedDetailPanel(
                         style = PicoTheme.typography.bodyTiny.copy(fontSize = 12.sp),
                         color = AppColors.amberEditorialTitle,
                         maxLines = 1,
+                    )
+                }
+                val selPredId = nearStage.selectedPredictionId
+                if (onDeleteCurrentVersion != null && selPredId != null) {
+                    SleekPillButton(
+                        label = "删除此记录",
+                        small = true,
+                        variant = PillVariant.DangerSoft,
+                        onClick = { onDeleteCurrentVersion(selPredId) },
                     )
                 }
                 IconSquareBtn(glyph = "✕", size = 28.dp, onClick = onClose)

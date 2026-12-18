@@ -94,6 +94,9 @@ import com.aenua.lightsout.xr.ui.charts.InteractiveWebStockChartStage
 import com.aenua.lightsout.xr.ui.charts.StockTimelineRangeSlider
 import com.aenua.lightsout.xr.ui.charts.buildUniform5mIntradaySeries
 import com.aenua.lightsout.xr.ui.components.*
+import com.aenua.lightsout.xr.ui.stage.NearGroundExpandedDetailPanel
+import com.aenua.lightsout.xr.ui.stage.NearGroundLiveDebateProgressPopup
+import com.aenua.lightsout.xr.ui.stage.SpatialDebateCarouselScreen
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.design.TextField
@@ -133,6 +136,7 @@ private val AppleSmoothWindowEasing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f
 // Gentle S-curve glide & soft bloom easing so spatial window movement and vertical expansion unfold unhurriedly
 private val SoftSpatialGlideEasing = CubicBezierEasing(0.28f, 0.06f, 0.18f, 1.0f)
 private val LocalCockpitVisibilityState = compositionLocalOf<State<Float>> { mutableFloatStateOf(1f) }
+private val LocalDebateDeckVeilState = compositionLocalOf<State<Float>> { mutableFloatStateOf(0f) }
 private val SoftSpatialRevealEasing = CubicBezierEasing(0.20f, 0.65f, 0.28f, 1.0f)
 
 private val LEFT_WATCHLIST_ARC_WIDTH = 330.dp
@@ -354,6 +358,7 @@ private data class CockpitShellSlice(
     val lightsOutDimmingActive: Boolean,
     val firstBoardTargetHeightDp: Dp,
     val hasModalOpen: Boolean,
+    val hasDebateReportOpen: Boolean,
 )
 
 private fun buildCockpitShellSlice(st: WorkbenchUiState): CockpitShellSlice {
@@ -381,6 +386,7 @@ private fun buildCockpitShellSlice(st: WorkbenchUiState): CockpitShellSlice {
         lightsOutDimmingActive = st.lightsOutDimmingActive,
         firstBoardTargetHeightDp = desiredBoardShellHeightFor(firstBoard),
         hasModalOpen = st.showSettingsModal || st.showTradeModalSymbol != null,
+        hasDebateReportOpen = st.expandedCardKey != null,
     )
 }
 
@@ -1452,31 +1458,65 @@ fun CenterMarketScreen() {
     val glideState: State<Float> = glideController.rawClock
     val mountedSlots = glideController.mountedBoardSlots
     val firstBoardLiveHeightVal = remember { mutableFloatStateOf(shell.firstBoardTargetHeightDp.value) }
-    // Smoothly fade out & hibernate all 2D cockpit Augment windows upon entering Full-Space `推演` Stage,
-    // and smoothly restore them in-place with 0ms cold recreation when returning to `自选`.
-    val cockpitVisibilityState = animateFloatAsState(
+    val alwaysVisiblePanelState = remember { mutableFloatStateOf(1f) }
+    // In `推演` mode, Left Watchlist & Center Main Window stay 100% visible (`1f`), while Right News quietly hides (`0f`)
+    val rightNewsVisibilityState = animateFloatAsState(
         targetValue = if (shell.activeTopTab == SpatialTopTab.DEBATE) 0f else 1f,
-        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
-        label = "cockpitVisibilityFade",
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        label = "rightNewsVisibility",
     )
-    DisposableEffect(activity, shell.activeTopTab == SpatialTopTab.DEBATE) {
-        val hostWin = activity?.window
-        if (shell.activeTopTab == SpatialTopTab.DEBATE) {
-            hostWin?.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+
+    val wantDebateDeck = shell.activeTopTab == SpatialTopTab.DEBATE
+    var debateDeckMounted by remember { mutableStateOf(wantDebateDeck) }
+    if (wantDebateDeck && !debateDeckMounted) {
+        debateDeckMounted = true
+    }
+    val debateDeckAnim = remember { Animatable(if (wantDebateDeck) 1f else 0f) }
+    LaunchedEffect(wantDebateDeck) {
+        if (wantDebateDeck) {
+            debateDeckAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 200, easing = AppleSmoothWindowEasing),
+            )
         } else {
-            hostWin?.clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
-        }
-        onDispose {
-            hostWin?.clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+            debateDeckAnim.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
+            )
+            debateDeckMounted = false
         }
     }
 
-    CompositionLocalProvider(LocalCockpitVisibilityState provides cockpitVisibilityState) {
+    val wantReportOverlay = shell.hasDebateReportOpen
+    var reportOverlayMounted by remember { mutableStateOf(wantReportOverlay) }
+    if (wantReportOverlay && !reportOverlayMounted) {
+        reportOverlayMounted = true
+    }
+    val reportOverlayAnim = remember { Animatable(if (wantReportOverlay) 1f else 0f) }
+    LaunchedEffect(wantReportOverlay) {
+        if (wantReportOverlay) {
+            reportOverlayAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 180, easing = AppleSmoothWindowEasing),
+            )
+        } else {
+            reportOverlayAnim.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 130, easing = FastOutSlowInEasing),
+            )
+            reportOverlayMounted = false
+        }
+    }
+
+    CompositionLocalProvider(
+        LocalCockpitVisibilityState provides alwaysVisiblePanelState,
+        LocalDebateDeckVeilState provides debateDeckAnim.asState(),
+    ) {
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center,
     ) {
-        // 1. Left Watchlist Rail (`自选`, ONLY cockpit panel with `focusable = true` for search TextField -> 0 focus-switch BufferQueue rebuilds!)
+        // 1. Left Watchlist Rail (`自选`, stays 100% live & interactive in both `自选` and `推演`!)
         if (shell.multiWindowExpanded) {
             GlidingSpatialAugmentPanel(
                 anchor = worldCenterAnchor,
@@ -1492,7 +1532,7 @@ fun CenterMarketScreen() {
             }
         }
 
-        // 1b. Dedicated Floating Top Tab Pill (`[ 自选 | 推演 ]`, tracks Board 1's live 2D visual top border with 0 transparent padding on board quads!)
+        // 1b. Dedicated Floating Top Tab Pill (`[ 自选 | 推演 ]`, stays 100% live in both `自选` and `推演`!)
         IsolatedFloatingTopTabHost(
             anchor = worldCenterAnchor,
             fromPose = glideController.topTabFromPose,
@@ -1505,10 +1545,7 @@ fun CenterMarketScreen() {
             navigator = navigator,
         )
 
-        // 2. Unified Active + Outgoing Market Board Slots (`@wide` = 1280.dp immutable, `@multi` = 780.dp immutable):
-        // - IMPORTANT: Pass ONLY stable value/state arguments inside `key(slot.instanceKey)` — NEVER pass a conditional
-        //   inline lambda (`if (...) { ... } else null`), which makes Kotlin 2.0's Compose compiler emit an asymmetric
-        //   `startReplaceGroup` that shifts the movable group's Slot Table and cold-recreates `SpatialWindow` Dialogs!
+        // 2. Unified Active + Outgoing Market Board Slots (`中间的主体窗口`, stays 100% live in both `自选` and `推演`!)
         val sharedTwoBoardEnvelope = if (activeCount <= 2) shell.oneOrTwoBoardEnvelopeDp else null
         mountedSlots.forEach { slot ->
             key(slot.instanceKey) {
@@ -1534,24 +1571,26 @@ fun CenterMarketScreen() {
             }
         }
 
-        // 3. Right News Drawer (`资讯`, `focusable = false`, stays 100% opaque & glides smoothly along the 3D arc)
+        // 3. Right News Drawer (`资讯`, visible in `自选`, quietly parked at alpha=0f in `推演` without destroying Dialog)
         if (shell.multiWindowExpanded) {
-            GlidingSpatialAugmentPanel(
-                anchor = worldCenterAnchor,
-                fromPose = glideController.rightFromPose,
-                toPose = glideController.rightToPose,
-                glideProgressState = glideState,
-                mode = PanelTransitionMode.STEADY_GLIDE,
-                widthDp = RIGHT_NEWS_ARC_WIDTH,
-                heightDp = SINGLE_STOCK_SHELL_HEIGHT,
-                focusable = false,
-            ) {
-                RightNewsScreen()
+            CompositionLocalProvider(LocalCockpitVisibilityState provides rightNewsVisibilityState) {
+                GlidingSpatialAugmentPanel(
+                    anchor = worldCenterAnchor,
+                    fromPose = glideController.rightFromPose,
+                    toPose = glideController.rightToPose,
+                    glideProgressState = glideState,
+                    mode = PanelTransitionMode.STEADY_GLIDE,
+                    widthDp = RIGHT_NEWS_ARC_WIDTH,
+                    heightDp = SINGLE_STOCK_SHELL_HEIGHT,
+                    focusable = false,
+                ) {
+                    RightNewsScreen()
+                }
             }
         }
 
         // 4. Foreground Centered Settings & Quick-Trade Modal Overlay (`focusable = true` for API key / price input)
-        if (shell.hasModalOpen && shell.activeTopTab != SpatialTopTab.DEBATE) {
+        if (shell.hasModalOpen) {
             Augment(
                 anchor = worldCenterAnchor,
                 alignment = AugmentContentAlignment.Center,
@@ -1562,6 +1601,95 @@ fun CenterMarketScreen() {
                 focusable = true,
             ) {
                 IsolatedCockpitModalHost()
+            }
+        }
+
+        // 5. Floating 1:1 Desktop-Style Flat Side-by-Side Debate Cards (`推演`, mounted AFTER boards so SPR draws boards first)
+        if (debateDeckMounted) {
+            val liveFirstHeightDp = firstBoardLiveHeightVal.floatValue.dp
+                .coerceIn(SINGLE_STOCK_SHELL_HEIGHT, MAX_BOARD_SHELL_HEIGHT)
+            val deckYOffsetDp = (liveFirstHeightDp * 0.5f - 158.dp).coerceAtLeast(180.dp)
+            key("floating-debate-deck-${activeIds.size}") {
+                Augment(
+                    anchor = worldCenterAnchor,
+                    alignment = AugmentContentAlignment.Center,
+                    offset = DpOffset3D(x = 0.dp, y = deckYOffsetDp, z = 54.dp),
+                    rotation3D = null,
+                    cornerRadius = 16.dp,
+                    enableMaterialBackground = false,
+                    focusable = false,
+                ) {
+                    val view = LocalView.current
+                    val densityPx = LocalDensity.current.density
+                    SideEffect {
+                        val win = (view as? DialogWindowProvider)?.window
+                            ?: (view.parent as? DialogWindowProvider)?.window
+                        if (win != null) {
+                            val wantNotTouchable = !wantDebateDeck
+                            val hasNotTouchable = (win.attributes.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0
+                            if (wantNotTouchable != hasNotTouchable) {
+                                val mask = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                                win.setFlags(if (wantNotTouchable) mask else 0, mask)
+                            }
+                        }
+                    }
+                    Box(
+                        modifier = Modifier.graphicsLayer {
+                            val v = debateDeckAnim.value.coerceIn(0f, 1f)
+                            alpha = v
+                            translationY = (1f - v) * 10f * densityPx
+                            val sc = 0.98f + 0.02f * v
+                            scaleX = sc
+                            scaleY = sc
+                        },
+                    ) {
+                        IsolatedFloatingDebateDeckHost(navigator = navigator)
+                    }
+                }
+            }
+        }
+
+        // 6. Centered Foreground Editorial Research Report / Live Progress Overlay
+        if (reportOverlayMounted) {
+            key("floating-debate-report-${activeIds.size}") {
+                Augment(
+                    anchor = worldCenterAnchor,
+                    alignment = AugmentContentAlignment.Center,
+                    offset = DpOffset3D(x = 0.dp, y = 0.dp, z = 195.dp),
+                    rotation3D = null,
+                    cornerRadius = 28.dp,
+                    enableMaterialBackground = false,
+                    focusable = false,
+                ) {
+                    val view = LocalView.current
+                    val densityPx = LocalDensity.current.density
+                    SideEffect {
+                        val win = (view as? DialogWindowProvider)?.window
+                            ?: (view.parent as? DialogWindowProvider)?.window
+                        if (win != null) {
+                            val wantNotTouchable = !wantReportOverlay
+                            val hasNotTouchable = (win.attributes.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0
+                            if (wantNotTouchable != hasNotTouchable) {
+                                val mask = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                                win.setFlags(if (wantNotTouchable) mask else 0, mask)
+                            }
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(width = 960.dp, height = 620.dp)
+                            .graphicsLayer {
+                                val v = reportOverlayAnim.value.coerceIn(0f, 1f)
+                                alpha = v
+                                translationY = (1f - v) * 8f * densityPx
+                                val sc = 0.982f + 0.018f * v
+                                scaleX = sc
+                                scaleY = sc
+                            },
+                    ) {
+                        IsolatedDebateReportOverlayHost()
+                    }
+                }
             }
         }
     }
@@ -1599,7 +1727,10 @@ private fun IsolatedFloatingTopTabHost(
             onSelectTab = { tab ->
                 when (tab) {
                     SpatialTopTab.WATCHLIST -> WorkbenchStore.switchToWatchlistTab(navigator)
-                    SpatialTopTab.DEBATE -> WorkbenchStore.switchToDebateImmersiveTab(navigator)
+                    SpatialTopTab.DEBATE -> WorkbenchStore.switchToDebateImmersiveTab(
+                        navigator = navigator,
+                        toggleIfAlreadyOpen = true,
+                    )
                 }
             },
             trailingContent = if (activeTab == SpatialTopTab.DEBATE && lightsOutDimmingActive) {
@@ -2535,6 +2666,36 @@ private fun IsolatedMarketBoardHost(
                     isSessionDriver = isSessionDriver,
                 )
             }
+
+            if (!isDormantHidden) {
+                val debateVeilState = LocalDebateDeckVeilState.current
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawBehind {
+                            val v = debateVeilState.value.coerceIn(0f, 1f)
+                            if (v > 0.002f) {
+                                val topFadeY = (size.height - 352.dp.toPx()).coerceAtLeast(0f)
+                                val solidStartY = (size.height - 290.dp.toPx()).coerceAtLeast(topFadeY + 1f)
+                                val veilH = (size.height - topFadeY).coerceAtLeast(1f)
+                                val midStop = ((solidStartY - topFadeY) / veilH).coerceIn(0.05f, 0.95f)
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        colorStops = arrayOf(
+                                            0.0f to Color.Transparent,
+                                            midStop to AppColors.bgCanvas.copy(alpha = 0.985f * v),
+                                            1.0f to AppColors.bgCanvas.copy(alpha = 1.0f * v),
+                                        ),
+                                        startY = topFadeY,
+                                        endY = size.height,
+                                    ),
+                                    topLeft = Offset(0f, topFadeY),
+                                    size = Size(size.width, veilH),
+                                )
+                            }
+                        },
+                )
+            }
         }
     }
 }
@@ -2565,6 +2726,87 @@ private fun IsolatedCockpitModalHost() {
                 onClose = { WorkbenchStore.openTradeModal(null) },
             )
         }
+    }
+}
+
+@Composable
+private fun IsolatedFloatingDebateDeckHost(navigator: SpatialNavigator) {
+    val state by WorkbenchStore.state.collectAsState()
+    val focusStockName = state.nearStage?.takeIf { it.symbol == state.focusSymbol }?.stockName
+        ?: state.watchlist.firstOrNull { it.symbol == state.focusSymbol }?.name
+        ?: state.focusSymbol
+    SpatialDebateCarouselScreen(
+        focusSymbol = state.focusSymbol,
+        focusStockName = focusStockName,
+        nearStage = state.nearStage?.takeIf { it.symbol == state.focusSymbol },
+        activeRun = state.activeDebateRun?.takeIf { it.symbol == state.focusSymbol },
+        busyActionLabel = state.busyActionLabel,
+        selectedReportPredId = if (state.expandedCardKey != null && state.nearPopupMode == "REPORT") {
+            state.nearStage?.selectedPredictionId
+        } else null,
+        onStartDebate = { customFocus ->
+            WorkbenchStore.startWeeklyDebate(customFocus = customFocus)
+        },
+        onOpenPredictionReport = { predId ->
+            WorkbenchStore.openNearReportPopup(predictionId = predId, sectionKey = "VERDICT")
+        },
+        onOpenLiveRunPopup = { runId ->
+            WorkbenchStore.openNearLiveRunPopup(runId = runId)
+        },
+        onDismissFailedRun = { runId ->
+            WorkbenchStore.dismissDebateRun(runId)
+        },
+        onTriggerMidweekCheck = { predId ->
+            WorkbenchStore.selectPredictionVersion(predId)
+            WorkbenchStore.runMidweekPatrol()
+        },
+        onTriggerWeekendReview = { predId ->
+            WorkbenchStore.selectPredictionVersion(predId)
+            WorkbenchStore.runWeekendReview()
+        },
+        onCloseWorkbench = {
+            WorkbenchStore.switchToWatchlistTab(navigator)
+        },
+    )
+}
+
+@Composable
+private fun IsolatedDebateReportOverlayHost() {
+    val state by WorkbenchStore.state.collectAsState()
+    if (state.nearPopupMode == "LIVE_LOG") {
+        val targetRun = state.inspectingRunId?.let { rid ->
+            state.activeDebateRun?.takeIf { it.id == rid }
+                ?: state.nearStage?.failedRuns?.firstOrNull { it.id == rid }
+        } ?: state.activeDebateRun ?: state.nearStage?.failedRuns?.firstOrNull()
+
+        NearGroundLiveDebateProgressPopup(
+            stockName = state.nearStage?.stockName ?: state.focusSymbol,
+            symbol = state.focusSymbol,
+            run = targetRun,
+            onOpenCompletedReport = { predId ->
+                WorkbenchStore.openNearReportPopup(predictionId = predId, sectionKey = "VERDICT")
+            },
+            onRetryDebate = {
+                WorkbenchStore.startWeeklyDebate()
+            },
+            onClose = {
+                WorkbenchStore.setExpandedNearCardExplicit(null)
+            },
+        )
+    } else {
+        NearGroundExpandedDetailPanel(
+            nearStage = state.nearStage,
+            expandedCardKey = state.expandedCardKey?.takeIf { it != "LIVE_LOG" } ?: "VERDICT",
+            busyLabel = state.busyActionLabel,
+            onSelectCardKey = { key -> WorkbenchStore.setExpandedNearCardExplicit(key) },
+            onSelectVersion = { pid -> WorkbenchStore.selectPredictionVersion(pid) },
+            onDeleteCurrentVersion = { pid -> WorkbenchStore.deletePredictionRecord(pid) },
+            onRunMidweekCheck = { WorkbenchStore.runMidweekPatrol() },
+            onRunWeekendReview = { WorkbenchStore.runWeekendReview() },
+            onClose = {
+                WorkbenchStore.setExpandedNearCardExplicit(null)
+            },
+        )
     }
 }
 
