@@ -1276,16 +1276,17 @@ function renderStockScoreboard(sb) {
       `<span class="${dbCls}">${dbv >= 0 ? "+" : ""}${dbv.toFixed(3)}</span> · ${esc(st.credibility_label || "样本积累中")}`,
     ];
   }
-  const stressTotal =
-    Number(st.stress_true_kills || 0) +
-    Number(st.stress_false_alarms || 0) +
-    Number(st.stress_missed_risks || 0) +
-    Number(st.stress_true_survivals || 0);
+  const sc = st.stress_confusion && typeof st.stress_confusion === "object" ? st.stress_confusion : {};
+  const sTrueKills = Number(sc.true_kills ?? st.stress_true_kills ?? 0);
+  const sFalseKills = Number(sc.false_kills ?? st.stress_false_alarms ?? 0);
+  const sMissed = Number(sc.missed_blindspots ?? st.stress_missed_risks ?? 0);
+  const sSurvivals = Number(sc.true_survivals ?? st.stress_true_survivals ?? 0);
+  const stressTotal = sTrueKills + sFalseKills + sMissed + sSurvivals;
   const tailRow =
     hasRev && stressTotal > 0
       ? [
           "压测排雷 / 误杀 / 漏检",
-          `排雷 ${st.stress_true_kills || 0} · 误杀 ${st.stress_false_alarms || 0} · 漏检 ${st.stress_missed_risks || 0}`,
+          `排雷 ${sTrueKills} · 误杀 ${sFalseKills} · 漏检 ${sMissed}`,
         ]
       : [
           "立论 / 压测 / 终裁均分",
