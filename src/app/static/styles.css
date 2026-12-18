@@ -9357,371 +9357,187 @@ html:not(.is-desktop-client) .window-root {
 }
 
 
-/* ========== StressTest-Bayesian-V3 Editorial Report Components ========== */
+/* ========== StressTest-Bayesian-V3 Editorial Report System (Aligned with Report Editorial System v2) ========== */
 
-.v3-prior-banner {
+/* Open-canvas Python Historical Base Rate strip in 采集 (#stage-gather) */
+#prediction-report-view .ed-prior-strip {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px 18px;
-  padding: 13px 16px;
-  margin-bottom: 14px;
-  border-radius: 12px;
-  background: linear-gradient(135deg, rgba(96, 165, 250, 0.09), rgba(255, 255, 255, 0.025));
-  border: 1px solid rgba(96, 165, 250, 0.22);
+  flex-wrap: wrap;
+  gap: 14px 28px;
+  margin: 18px 0 22px;
+  padding: 15px 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.085);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.085);
 }
 
-.v3-prior-left {
+#prediction-report-view .ed-prior-meta {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-}
-
-.v3-prior-kicker {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  color: #93c5fd;
-}
-
-.v3-prior-sub {
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.v3-prior-pills {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.v3-prior-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  border-radius: 8px;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  color: #e4e4ec;
-}
-
-.v3-prior-pill strong.up { color: #fda4af; }
-.v3-prior-pill strong.down { color: #6ee7b7; }
-.v3-prior-pill strong.neutral { color: #fcd34d; }
-
-.v3-narrative-card {
-  padding: 18px 20px;
-  margin-bottom: 16px;
-  border-radius: 14px;
-  background: rgba(255, 255, 255, 0.032);
-  border: 1px solid rgba(255, 255, 255, 0.085);
-}
-
-.v3-narrative-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-  margin-bottom: 10px;
-}
-
-.v3-headline-text {
-  font-size: 16px;
-  font-weight: 720;
-  line-height: 1.45;
-  color: #f4f4f8;
-  margin: 0 0 10px;
-}
-
-.v3-narrative-prose {
-  font-size: 14px;
-  line-height: 1.78;
-  color: #dcdce6;
-}
-
-.v3-pillar-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  margin-bottom: 16px;
-}
-
-@media (max-width: 760px) {
-  .v3-pillar-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
-.v3-pillar-card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 16px 17px;
-  border-radius: 13px;
-  background: rgba(255, 255, 255, 0.028);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-}
-
-.v3-pillar-top {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.v3-pillar-title-wrap {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  gap: 4px;
   min-width: 0;
 }
 
-.v3-pillar-id {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 28px;
-  height: 22px;
-  padding: 0 6px;
-  border-radius: 6px;
-  font-size: 11.5px;
-  font-weight: 750;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  background: rgba(255, 255, 255, 0.09);
-  color: #f4f4f8;
-  flex-shrink: 0;
-}
-
-.v3-pillar-title {
-  font-size: 14.5px;
-  font-weight: 700;
-  color: #f2f2f7;
-  line-height: 1.35;
-}
-
-.v3-weight-pill {
-  flex-shrink: 0;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
-  background: rgba(255, 255, 255, 0.06);
-  color: #b8b8c6;
-}
-
-.v3-pillar-body {
-  font-size: 13.3px;
-  line-height: 1.68;
-  color: #d2d2de;
-}
-
-.v3-pillar-premise {
-  padding: 9px 11px;
-  border-radius: 9px;
-  background: rgba(245, 166, 35, 0.075);
-  border-left: 2.5px solid rgba(245, 166, 35, 0.55);
-  font-size: 12.4px;
-  line-height: 1.55;
-  color: #e6d7b8;
-}
-
-.v3-pillar-premise strong {
-  color: #fcd34d;
-  margin-right: 4px;
-}
-
-.v3-stamp {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 9px;
-  border-radius: 7px;
-  font-size: 11.5px;
-  font-weight: 720;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.v3-stamp.survived {
-  background: rgba(52, 211, 153, 0.14);
-  border: 1px solid rgba(52, 211, 153, 0.34);
-  color: #6ee7b7;
-}
-
-.v3-stamp.weakened {
-  background: rgba(245, 166, 35, 0.15);
-  border: 1px solid rgba(245, 166, 35, 0.36);
-  color: #fcd34d;
-}
-
-.v3-stamp.falsified {
-  background: rgba(244, 63, 94, 0.16);
-  border: 1px solid rgba(244, 63, 94, 0.38);
-  color: #fda4af;
-}
-
-.v3-survival-hero {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px 20px;
-  padding: 15px 18px;
-  margin-bottom: 14px;
-  border-radius: 13px;
-  background: rgba(255, 255, 255, 0.035);
-  border: 1px solid rgba(255, 255, 255, 0.09);
-}
-
-.v3-survival-pct {
-  font-size: 24px;
-  font-weight: 780;
-  font-variant-numeric: tabular-nums;
-  color: #f4f4f8;
-}
-
-.v3-regime-bar-wrap {
-  margin: 14px 0 16px;
-}
-
-.v3-regime-bar {
-  display: flex;
-  width: 100%;
-  height: 11px;
-  border-radius: 999px;
-  overflow: hidden;
-  background: rgba(255, 255, 255, 0.06);
-  gap: 2px;
-}
-
-.v3-regime-seg.bull { background: linear-gradient(90deg, #e25352, #fb7185); }
-.v3-regime-seg.base { background: linear-gradient(90deg, #d99b26, #f5b942); }
-.v3-regime-seg.bear { background: linear-gradient(90deg, #22a05b, #34d399); }
-
-.v3-scenario-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-  margin-bottom: 16px;
-}
-
-@media (max-width: 860px) {
-  .v3-scenario-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
-.v3-scenario-card {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-  padding: 15px 16px;
-  border-radius: 13px;
-  background: rgba(255, 255, 255, 0.028);
-  border: 1px solid rgba(255, 255, 255, 0.085);
-}
-
-.v3-scenario-card.tone-up { border-top: 2.5px solid rgba(226, 83, 82, 0.72); }
-.v3-scenario-card.tone-neutral { border-top: 2.5px solid rgba(245, 166, 35, 0.72); }
-.v3-scenario-card.tone-down { border-top: 2.5px solid rgba(46, 184, 107, 0.72); }
-
-.v3-sc-head {
+#prediction-report-view .ed-prior-title-row {
   display: flex;
   align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 5px 12px;
 }
 
-.v3-sc-name {
-  font-size: 13.5px;
-  font-weight: 720;
-  color: #f0f0f6;
+#prediction-report-view .ed-prior-title {
+  font-size: 14px;
+  font-weight: 680;
+  letter-spacing: -0.01em;
+  color: #f5f5f7;
 }
 
-.v3-sc-prob {
-  font-size: 19px;
-  font-weight: 780;
-  font-variant-numeric: tabular-nums;
-}
-
-.v3-sc-band {
-  font-size: 12.5px;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-secondary);
-}
-
-.v3-sc-trigger {
-  padding: 7px 10px;
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.042);
+#prediction-report-view .ed-prior-window {
   font-size: 12px;
-  line-height: 1.5;
-  color: #e2e2ec;
+  color: #848490;
+  font-variant-numeric: tabular-nums;
 }
 
-.v3-sc-prose {
-  font-size: 12.8px;
-  line-height: 1.62;
-  color: #c6c6d4;
+#prediction-report-view .ed-prior-range {
+  font-size: 11.5px;
+  color: #6c6c78;
+  font-variant-numeric: tabular-nums;
 }
 
-.v3-human-notes {
+#prediction-report-view .ed-prior-rates {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(84px, auto));
+}
+
+#prediction-report-view .ed-prior-rate {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  padding: 13px 16px;
-  margin: 12px 0 16px;
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid rgba(255, 255, 255, 0.075);
-  font-size: 12.8px;
-  line-height: 1.58;
-  color: #d6d6e2;
+  gap: 3px;
+  padding: 2px 20px;
+  border-left: 1px solid rgba(255, 255, 255, 0.075);
 }
 
-.v3-payoff-ribbon {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  padding: 12px 15px;
-  margin: 10px 0 14px;
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.028);
-  border: 1px solid rgba(255, 255, 255, 0.075);
+#prediction-report-view .ed-prior-rate:first-child {
+  padding-left: 0;
+  border-left: none;
 }
 
-@media (max-width: 640px) {
-  .v3-payoff-ribbon {
+#prediction-report-view .ed-prior-rate:last-child {
+  padding-right: 0;
+}
+
+#prediction-report-view .ed-prior-rate-k {
+  font-size: 11.5px;
+  color: #848490;
+  white-space: nowrap;
+}
+
+#prediction-report-view .ed-prior-rate-v {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  color: #f2f2f6;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+#prediction-report-view .ed-prior-rate-v.up {
+  color: #ff8f8d;
+}
+
+#prediction-report-view .ed-prior-rate-v.down {
+  color: #6fdca4;
+}
+
+/* Pixel-aligned secondary 3-column figure row on 结论 & 复盘 (exact 1:1 hairline grid alignment with row 1) */
+#prediction-report-view .ed-front-figures.is-sub-row {
+  margin-top: 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+/* Open 3-column stage figure strip on 压测 & 终裁 */
+#prediction-report-view .ed-front-figures.is-stage-strip {
+  margin: 18px 0 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.085);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.085);
+}
+
+#prediction-report-view .ed-front-figures.is-stage-strip .ed-front-fig {
+  padding-top: 16px;
+  padding-bottom: 16px;
+}
+
+#prediction-report-view .ed-front-figures.is-stage-strip .ed-front-fig-v {
+  font-size: 23px;
+}
+
+#prediction-report-view .ed-front-figures.is-stage-strip .ed-front-fig-v i {
+  font-size: 13.5px;
+}
+
+/* Judge/neutral side-box & thesis-banner accents for V3 立论 */
+#prediction-report-view .side-box.judge .ed-side-title {
+  color: #f6d38b;
+}
+
+#prediction-report-view .ed-thesis-banner.judge {
+  border-left-color: #e5ad4c;
+  background: none;
+}
+
+#prediction-report-view .ed-premise-row {
+  margin-top: 10px;
+}
+
+/* Subtle editorial text-only status tones on numbered claim rows */
+#prediction-report-view .arg-conf.tone-ok {
+  color: #6fdca4;
+}
+
+#prediction-report-view .arg-conf.tone-warn {
+  color: #e5b866;
+}
+
+#prediction-report-view .arg-conf.tone-err {
+  color: #ff8f8d;
+}
+
+/* 3-State Scenario rows in 终裁 */
+#prediction-report-view .ed-scenario-row {
+  grid-template-columns: 166px minmax(0, 1fr);
+}
+
+/* Quiet pillar health tags in 快检 */
+#prediction-report-view .ed-ph-tag strong {
+  font-weight: 620;
+}
+
+#prediction-report-view .ed-ph-tag.is-intact strong {
+  color: #82e3af;
+}
+
+#prediction-report-view .ed-ph-tag.is-challenged strong {
+  color: #f6d38b;
+}
+
+#prediction-report-view .ed-ph-tag.is-broken strong {
+  color: #ff9e9c;
+}
+
+@media (max-width: 820px) {
+  #prediction-report-view .ed-prior-rates {
+    width: 100%;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  #prediction-report-view .ed-prior-rate {
+    padding: 2px 12px;
+  }
+
+  #prediction-report-view .ed-scenario-row {
     grid-template-columns: 1fr;
+    gap: 8px;
   }
 }
-
-.v3-ph-strip {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 10px 0 14px;
-}
-
-.v3-ph-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border-radius: 8px;
-  font-size: 12px;
-  background: rgba(255, 255, 255, 0.045);
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  color: #e2e2ec;
-}
-
-.v3-ph-chip.intact { border-color: rgba(52, 211, 153, 0.35); color: #a7f3d0; }
-.v3-ph-chip.challenged { border-color: rgba(245, 166, 35, 0.38); color: #fde68a; }
-.v3-ph-chip.broken { border-color: rgba(244, 63, 94, 0.42); color: #fecdd3; }

@@ -4749,10 +4749,14 @@ function renderClaimCard({
   tone = "neutral",
   kindTag = "",
   conf = null,
+  rightMeta = "",
+  rightMetaTone = "",
   defaultOpen = true,
   evLookup = null,
 }) {
   const idxStr = String(index).padStart(2, "0");
+  const metaText = rightMeta || (conf != null ? `把握 ${conf}%` : "");
+  const metaCls = rightMetaTone ? ` tone-${rightMetaTone}` : "";
   const hasEvidence = Boolean((evidenceHtml && evidenceHtml.trim()) || (evidence && evidence.trim()) || (refs && refs.length));
   if (!hasEvidence) {
     return `
@@ -4762,7 +4766,7 @@ function renderClaimCard({
           ${kindTag ? `<span class="arg-kind-tag ${tone}">${esc(kindTag)}</span>` : ""}
           <span class="arg-claim">${esc(claim)}</span>
         </div>
-        ${conf != null ? `<span class="arg-conf">把握 ${conf}%</span>` : ""}
+        ${metaText ? `<span class="arg-conf${metaCls}">${esc(metaText)}</span>` : ""}
       </div>
     `;
   }
@@ -4780,7 +4784,7 @@ function renderClaimCard({
           <span class="arg-claim">${esc(claim)}</span>
         </div>
         <div class="arg-right">
-          ${conf != null ? `<span class="arg-conf">把握 ${conf}%</span>` : ""}
+          ${metaText ? `<span class="arg-conf${metaCls}">${esc(metaText)}</span>` : ""}
           ${CHEVRON_SVG}
         </div>
       </div>
@@ -5537,22 +5541,35 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
       ].filter((f) => f.key === "all" || f.count > 0);
 
       const bp = dp.bayesian_prior && typeof dp.bayesian_prior === "object" ? dp.bayesian_prior : (arb.bayesian_prior && typeof arb.bayesian_prior === "object" ? arb.bayesian_prior : null);
+      const priorRangeText = bp
+        ? bp.p10_pct != null && bp.p90_pct != null
+          ? `历史 P10 ~ P90 区间 ${fmtPct(bp.p10_pct)} ~ ${fmtPct(bp.p90_pct)}${bp.historical_ev_pct != null ? ` · 样本均值 ${fmtPct(bp.historical_ev_pct)}` : ""}`
+          : Array.isArray(bp.empirical_iqr_pct) && bp.empirical_iqr_pct.length === 2
+            ? `历史四分位带 ${fmtPct(bp.empirical_iqr_pct[0])} ~ ${fmtPct(bp.empirical_iqr_pct[1])}`
+            : ""
+        : "";
       const priorBannerHtml = bp
-        ? `<div class="v3-prior-banner">
-            <div class="v3-prior-left">
-              <span class="v3-prior-kicker">PYTHON 历史基准率锚（0 Token 外部视角先验）</span>
-              <span class="v3-prior-sub">近 ${bp.sample_count ?? bp.sample_size ?? "--"} 个滚动 ${bp.horizon_days ?? bp.window_days ?? "--"} 日窗口实证统计 · 波动分界 ±${bp.threshold_pct ?? "--"}%${
-                bp.p10_pct != null && bp.p90_pct != null
-                  ? ` · 历史 P10~P90 ${fmtPct(bp.p10_pct)} ~ ${fmtPct(bp.p90_pct)}`
-                  : Array.isArray(bp.empirical_iqr_pct) && bp.empirical_iqr_pct.length === 2
-                    ? ` · 历史四分位带 ${fmtPct(bp.empirical_iqr_pct[0])} ~ ${fmtPct(bp.empirical_iqr_pct[1])}`
-                    : ""
-              }</span>
+        ? `<div class="ed-prior-strip" aria-label="Python 历史基准">
+            <div class="ed-prior-meta">
+              <div class="ed-prior-title-row">
+                <span class="ed-prior-title">Python 历史基准</span>
+                <span class="ed-prior-window">近 ${bp.sample_count ?? bp.sample_size ?? "--"} 个 ${bp.horizon_days ?? bp.window_days ?? "--"} 日滚动窗口 · 波动分界 ±${bp.threshold_pct ?? "--"}%</span>
+              </div>
+              ${priorRangeText ? `<div class="ed-prior-range">${esc(priorRangeText)}</div>` : ""}
             </div>
-            <div class="v3-prior-pills">
-              <span class="v3-prior-pill">上行突破 <strong class="up">${bp.prior_bull_pct ?? bp.up_pct ?? "--"}%</strong></span>
-              <span class="v3-prior-pill">基准震荡 <strong class="neutral">${bp.prior_base_pct ?? bp.flat_pct ?? "--"}%</strong></span>
-              <span class="v3-prior-pill">下行回撤 <strong class="down">${bp.prior_bear_pct ?? bp.down_pct ?? "--"}%</strong></span>
+            <div class="ed-prior-rates">
+              <div class="ed-prior-rate">
+                <span class="ed-prior-rate-k">上行突破</span>
+                <span class="ed-prior-rate-v up">${bp.prior_bull_pct ?? bp.up_pct ?? "--"}%</span>
+              </div>
+              <div class="ed-prior-rate">
+                <span class="ed-prior-rate-k">基准震荡</span>
+                <span class="ed-prior-rate-v">${bp.prior_base_pct ?? bp.flat_pct ?? "--"}%</span>
+              </div>
+              <div class="ed-prior-rate">
+                <span class="ed-prior-rate-k">下行回撤</span>
+                <span class="ed-prior-rate-v down">${bp.prior_bear_pct ?? bp.down_pct ?? "--"}%</span>
+              </div>
             </div>
           </div>`
         : "";
@@ -5652,11 +5669,11 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
       `;
     }
 
-    // V3 Sub-node 02: 全景因果立论 ("thesis")
+    // V3 Sub-node 02: 全景因果立论 ("thesis") — Editorial magazine layout matching original 立论
     if (nodeKey === "thesis") {
-      const thDirMap = { UP: "看多上行假设", DOWN: "看空防守假设", SIDEWAYS: "区间震荡假设" };
+      const thDirMap = { UP: "看多上行假说", DOWN: "看空防守假说", SIDEWAYS: "区间震荡假说" };
       const thDir = String(thesis.primary_direction || p.expected_direction || "SIDEWAYS").toUpperCase();
-      const thDirTone = thDir === "UP" ? "up" : thDir === "DOWN" ? "down" : "neutral";
+      const thSideCls = thDir === "UP" ? "bull" : thDir === "DOWN" ? "bear" : "judge";
       const pillars = Array.isArray(thesis.pillars) ? thesis.pillars : [];
       const thCit = thesis.citation_audit || null;
       const sanityNotes = Array.isArray(thesis.raw_data_sanity_check)
@@ -5664,73 +5681,87 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
         : thesis.raw_data_sanity_check
           ? [String(thesis.raw_data_sanity_check)]
           : [];
+      const thMetaParts = [
+        thesis.prior_confidence != null ? `初始把握 ${thesis.prior_confidence}%` : "",
+        thCit
+          ? `引证命中 ${(thCit.verified_ids || []).length} 项${
+              (thCit.unverified_refs || []).length ? ` · 存疑 ${thCit.unverified_refs.length}` : ""
+            }`
+          : "",
+      ].filter(Boolean);
 
       return `
         <section class="ed-chapter ed-stage-panel" id="stage-v3-thesis">
           <header class="ed-chapter-head">
             <div>
-              <h3 class="ed-chapter-title">全景因果立论</h3>
+              <h3 class="ed-chapter-title">全景立论</h3>
               <div class="ed-chapter-sub">无预设立场通盘审视 45 源证据与历史基准率锚，提炼 4 根附带可证伪前提的承重支柱</div>
             </div>
-            <span class="ed-meta-stat">${esc(thDirMap[thDir] || thDir)}${thesis.prior_confidence != null ? ` · 初始把握 ${thesis.prior_confidence}%` : ""}</span>
+            <button type="button" class="toggle-all-btn" data-toggle-scope="#stage-v3-thesis">收起全部</button>
           </header>
 
-          <div class="v3-narrative-card">
-            <div class="v3-narrative-head">
-              <div class="ed-side-title">
-                <span class="ed-dot ${thDir === "UP" ? "bull" : thDir === "DOWN" ? "bear" : "judge"}"></span>
-                <span>立论主叙事与核心假说</span>
+          <div class="inner-block ed-panel ed-versus-panel">
+            <div class="side-box ${thSideCls}">
+              <div class="ed-side-head">
+                <div class="ed-side-title">
+                  <span class="ed-dot ${thSideCls}"></span>
+                  <span>${esc(thDirMap[thDir] || "核心假说与主叙事")}</span>
+                </div>
+                ${thMetaParts.length ? `<span class="ed-meta-stat">${esc(thMetaParts.join(" · "))}</span>` : ""}
               </div>
               ${
-                thCit
-                  ? `<span class="ed-meta-stat">一手引证命中 ${(thCit.verified_ids || []).length} 项${
-                      (thCit.unverified_refs || []).length ? ` · 存疑 ${thCit.unverified_refs.length}` : ""
-                    }</span>`
+                thesis.core_hypothesis
+                  ? `<div class="ed-thesis-banner ${thSideCls}">${formatReadableProseHtml(thesis.core_hypothesis, evLookup)}</div>`
+                  : ""
+              }
+              ${
+                thesis.thesis_narrative
+                  ? clampBlock(`<div class="ed-observation-prose">${formatReadableProseHtml(thesis.thesis_narrative, evLookup)}</div>`, 5)
                   : ""
               }
             </div>
-            ${thesis.core_hypothesis ? `<h4 class="v3-headline-text ${thDirTone}">${esc(thesis.core_hypothesis)}</h4>` : ""}
-            ${
-              thesis.thesis_narrative
-                ? `<div class="v3-narrative-prose">${formatReadableProseHtml(thesis.thesis_narrative, evLookup)}</div>`
-                : ""
-            }
           </div>
 
           ${
             pillars.length
-              ? `<div class="v3-pillar-grid">
-                  ${pillars
-                    .map((pl, idx) => {
-                      const pid = pl.id || `P${idx + 1}`;
-                      const rawW = Number(pl.weight);
-                      const wPct =
-                        pl.weight != null && Number.isFinite(rawW)
-                          ? Math.round(rawW > 0 && rawW <= 1.0 ? rawW * 100 : rawW)
-                          : null;
-                      return `
-                        <article class="v3-pillar-card">
-                          <div class="v3-pillar-top">
-                            <div class="v3-pillar-title-wrap">
-                              <span class="v3-pillar-id">${esc(pid)}</span>
-                              <span class="v3-pillar-title">${esc(pl.title || "核心承重支柱")}</span>
-                            </div>
-                            ${wPct != null ? `<span class="v3-weight-pill">权重 ${wPct}%</span>` : ""}
-                          </div>
-                          ${
-                            pl.causal_chain
-                              ? `<div class="v3-pillar-body">${formatReadableProseHtml(pl.causal_chain, evLookup)}</div>`
-                              : ""
-                          }
-                          ${
-                            pl.falsifiable_premise
-                              ? `<div class="v3-pillar-premise"><strong>可证伪前提：</strong>${formatReadableProseHtml(pl.falsifiable_premise, evLookup)}</div>`
-                              : ""
-                          }
-                          ${renderEvidenceRefPills(pl.evidence_refs || [], evLookup)}
-                        </article>`;
-                    })
-                    .join("")}
+              ? `<div class="ed-panel">
+                  <div class="ed-section-label">
+                    <span>承重逻辑支柱 (${pillars.length})</span>
+                    <span class="ed-meta-stat">悬停或点击文内标号可溯源原件</span>
+                  </div>
+                  <div class="ed-hairline-claims">
+                    ${pillars
+                      .map((pl, idx) => {
+                        const pid = pl.id || `P${idx + 1}`;
+                        const rawW = Number(pl.weight);
+                        const wPct =
+                          pl.weight != null && Number.isFinite(rawW)
+                            ? Math.round(rawW > 0 && rawW <= 1.0 ? rawW * 100 : rawW)
+                            : null;
+                        const detailRows = [
+                          pl.causal_chain
+                            ? `<div class="arg-evidence-text">${formatReadableProseHtml(pl.causal_chain, evLookup)}</div>`
+                            : "",
+                          pl.falsifiable_premise
+                            ? `<div class="ed-dispute-row ed-premise-row"><span class="ed-dispute-k judge">证伪前提</span><div>${formatReadableProseHtml(pl.falsifiable_premise, evLookup)}</div></div>`
+                            : "",
+                        ]
+                          .filter(Boolean)
+                          .join("");
+                        return renderClaimCard({
+                          index: idx + 1,
+                          claim: pl.title || "核心承重支柱",
+                          kindTag: pid,
+                          evidenceHtml: detailRows,
+                          refs: pl.evidence_refs || [],
+                          tone: thSideCls,
+                          rightMeta: wPct != null ? `权重 ${wPct}%` : "",
+                          defaultOpen: true,
+                          evLookup,
+                        });
+                      })
+                      .join("")}
+                  </div>
                 </div>`
               : `<div class="ed-quiet-note">当前记录未包含结构化立论支柱明细。</div>`
           }
@@ -5738,7 +5769,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
           ${
             sanityNotes.length
               ? foldSection(
-                  "底层数据常识校验与口径排雷",
+                  "数据口径与排雷核查",
                   `${sanityNotes.length} 项`,
                   `<div class="ed-sub-drawer">${sanityNotes
                     .map((sn) => `<div class="ed-footnote-row"><span class="ed-micro-k">口径核查</span><span>${formatReadableProseHtml(sn, evLookup)}</span></div>`)
@@ -5751,7 +5782,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
       `;
     }
 
-    // V3 Sub-node 03: 满血极限压测 ("stress")
+    // V3 Sub-node 03: 满血极限压测 ("stress") — Editorial magazine layout matching original 一审/辩论
     if (nodeKey === "stress") {
       const surv =
         stress.survival && typeof stress.survival === "object"
@@ -5760,6 +5791,9 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
             ? stress.survival_ledger
             : {};
       const survCounts = surv.counts && typeof surv.counts === "object" ? surv.counts : {};
+      const cSurv = survCounts.SURVIVED ?? surv.survived_count ?? 0;
+      const cWeak = survCounts.WEAKENED ?? surv.weakened_count ?? 0;
+      const cFail = survCounts.FALSIFIED ?? surv.falsified_count ?? 0;
       const audits = Array.isArray(stress.pillar_audits) ? stress.pillar_audits : [];
       const tailRisks = Array.isArray(stress.unpriced_tail_risks) ? stress.unpriced_tail_risks.filter(Boolean) : [];
       const thPillarMap = new Map(
@@ -5767,54 +5801,66 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
       );
       const stampSpec = (verdictStr) => {
         const v = String(verdictStr || "SURVIVED").toUpperCase();
-        if (v === "FALSIFIED") return { cls: "falsified", text: "✗ 压测未过" };
-        if (v === "WEAKENED") return { cls: "weakened", text: "⚠ 承压预警" };
-        return { cls: "survived", text: "✓ 压测通过" };
+        if (v === "FALSIFIED") return { tone: "bull", metaTone: "err", text: "压测未过" };
+        if (v === "WEAKENED") return { tone: "judge", metaTone: "warn", text: "承压预警" };
+        return { tone: "bear", metaTone: "ok", text: "压测通过" };
       };
       const stressModelStr = stress.stress_model || stress.stress_provider_name || "";
       const collabLabel = stressModelStr
-        ? `${stressModelStr}${stress.fallback_note || stress.stress_fallback_used ? "（已自动回退主引擎）" : stress.is_heterogeneous || stress.stress_heterogeneous ? " · 异构盲审" : ""}`
+        ? `${stressModelStr}${stress.fallback_note || stress.stress_fallback_used ? " · 回退主引擎" : stress.is_heterogeneous || stress.stress_heterogeneous ? " · 异构盲审" : ""}`
         : "";
 
       return `
         <section class="ed-chapter ed-stage-panel" id="stage-v3-stress">
           <header class="ed-chapter-head">
             <div>
-              <h3 class="ed-chapter-title">满血极限压测</h3>
+              <h3 class="ed-chapter-title">压力测试</h3>
               <div class="ed-chapter-sub">无上限深度推理 + 按需实时联网搜证，对主假设做方向对称的反向破坏性压力测试</div>
             </div>
-            ${collabLabel ? `<span class="ed-meta-stat">压测引擎：${esc(collabLabel)}</span>` : ""}
+            <button type="button" class="toggle-all-btn" data-toggle-scope="#stage-v3-stress">收起全部</button>
           </header>
 
-          <div class="v3-survival-hero">
-            <div>
-              <div class="ed-quant-k">支柱加权压测存活率</div>
-              <div style="display:flex;align-items:baseline;gap:12px;margin-top:3px;">
-                <span class="v3-survival-pct">${surv.weighted_survival_pct != null ? `${surv.weighted_survival_pct}%` : "--"}</span>
-                ${surv.human_interpretation ? `<span class="muted small">${esc(surv.human_interpretation)}</span>` : ""}
-              </div>
+          <div class="ed-front-figures is-stage-strip" aria-label="支柱压测概览">
+            <div class="ed-front-fig">
+              <span class="ed-front-fig-k">加权压测存活率</span>
+              <span class="ed-front-fig-v">${surv.weighted_survival_pct != null ? `${surv.weighted_survival_pct}%` : "--"}</span>
+              <span class="ed-front-fig-s">按立论支柱权重折算</span>
             </div>
-            <div style="display:flex;flex-wrap:wrap;gap:8px;">
-              <span class="v3-stamp survived">✓ 压测通过 ${survCounts.SURVIVED ?? surv.survived_count ?? 0}</span>
-              <span class="v3-stamp weakened">⚠ 承压预警 ${survCounts.WEAKENED ?? surv.weakened_count ?? 0}</span>
-              <span class="v3-stamp falsified">✗ 压测未过 ${survCounts.FALSIFIED ?? surv.falsified_count ?? 0}</span>
+            <div class="ed-front-fig">
+              <span class="ed-front-fig-k">支柱核验分布</span>
+              <span class="ed-front-fig-v"><span class="down">${cSurv}</span> <i>/</i> <span>${cWeak}</span> <i>/</i> <span class="up">${cFail}</span></span>
+              <span class="ed-front-fig-s">通过 · 承压 · 未过</span>
+            </div>
+            <div class="ed-front-fig">
+              <span class="ed-front-fig-k">实时联网追证</span>
+              <span class="ed-front-fig-v">${vWebItems.length} <i>条</i></span>
+              <span class="ed-front-fig-s">${esc(collabLabel || "深度反向破坏性核查")}</span>
             </div>
           </div>
 
           ${
-            stress.stress_headline || stress.stress_narrative
-              ? `<div class="v3-narrative-card">
-                  <div class="v3-narrative-head">
+            stress.stress_headline || stress.stress_narrative || surv.human_interpretation
+              ? `<div class="ed-panel">
+                  <div class="ed-side-head">
                     <div class="ed-side-title">
                       <span class="ed-dot bear"></span>
-                      <span>压力测试总评与反事实推演</span>
+                      <span>反向压测总评与反事实推演</span>
                     </div>
-                    ${vWebItems.length ? `<span class="ed-meta-stat">联网增量搜证 ${vWebItems.length} 条</span>` : ""}
+                    <span class="ed-meta-stat">逐项审计 ${audits.length} 根支柱</span>
                   </div>
-                  ${stress.stress_headline ? `<h4 class="v3-headline-text">${esc(stress.stress_headline)}</h4>` : ""}
+                  ${
+                    stress.stress_headline
+                      ? `<div class="ed-thesis-banner bear">${formatReadableProseHtml(stress.stress_headline, evLookup)}</div>`
+                      : ""
+                  }
                   ${
                     stress.stress_narrative
-                      ? `<div class="v3-narrative-prose">${formatReadableProseHtml(stress.stress_narrative, evLookup)}</div>`
+                      ? clampBlock(`<div class="ed-observation-prose">${formatReadableProseHtml(stress.stress_narrative, evLookup)}</div>`, 5)
+                      : ""
+                  }
+                  ${
+                    surv.human_interpretation
+                      ? `<div class="ed-audit-strip"><span class="ed-micro-k">存活评估</span><span>${esc(surv.human_interpretation)}</span></div>`
                       : ""
                   }
                 </div>`
@@ -5823,46 +5869,51 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
 
           ${
             audits.length
-              ? `<div class="v3-pillar-grid">
-                  ${audits
-                    .map((au, idx) => {
-                      const pid = String(au.pillar_id || `P${idx + 1}`).toUpperCase();
-                      const origP = thPillarMap.get(pid) || {};
-                      const st = stampSpec(au.verdict);
-                      const pTitle = au.target_claim || au.pillar_title || origP.title || "立论支柱核查";
-                      const attackDim = au.audit_dimension || au.attack_angle || "";
-                      const rawRefs = au.counter_evidence_refs || au.evidence_refs || [];
-                      const refs = Array.isArray(rawRefs) && rawRefs.length
-                        ? rawRefs
-                        : extractInlineEvidenceRefs(`${au.stress_finding || ""} ${au.impact_on_thesis || ""}`);
-                      return `
-                        <article class="v3-pillar-card">
-                          <div class="v3-pillar-top">
-                            <div class="v3-pillar-title-wrap">
-                              <span class="v3-pillar-id">${esc(pid)}</span>
-                              <span class="v3-pillar-title">${esc(pTitle)}</span>
-                            </div>
-                            <span class="v3-stamp ${st.cls}">${esc(st.text)}</span>
-                          </div>
-                          ${
-                            attackDim
-                              ? `<div class="ed-footnote-row"><span class="ed-micro-k">施压切口</span><span>${esc(attackDim)}</span></div>`
-                              : ""
-                          }
-                          ${
-                            au.stress_finding
-                              ? `<div class="v3-pillar-body">${formatReadableProseHtml(au.stress_finding, evLookup)}</div>`
-                              : ""
-                          }
-                          ${
-                            au.impact_on_thesis
-                              ? `<div class="v3-pillar-premise"><strong>对主逻辑冲击：</strong>${formatReadableProseHtml(au.impact_on_thesis, evLookup)}</div>`
-                              : ""
-                          }
-                          ${renderEvidenceRefPills(refs, evLookup)}
-                        </article>`;
-                    })
-                    .join("")}
+              ? `<div class="ed-panel">
+                  <div class="ed-section-label">
+                    <span>承重支柱逐项核验 (${audits.length})</span>
+                    <span class="ed-meta-stat">点击标号可跳转原件</span>
+                  </div>
+                  <div class="ed-hairline-claims">
+                    ${audits
+                      .map((au, idx) => {
+                        const pid = String(au.pillar_id || `P${idx + 1}`).toUpperCase();
+                        const origP = thPillarMap.get(pid) || {};
+                        const st = stampSpec(au.verdict);
+                        const pTitle = au.target_claim || au.pillar_title || origP.title || "立论支柱核查";
+                        const attackDim = au.audit_dimension || au.attack_angle || "";
+                        const rawRefs = au.counter_evidence_refs || au.evidence_refs || [];
+                        const refs = Array.isArray(rawRefs) && rawRefs.length
+                          ? rawRefs
+                          : extractInlineEvidenceRefs(`${au.stress_finding || ""} ${au.impact_on_thesis || ""}`);
+                        const structuredRows = [
+                          attackDim
+                            ? `<div class="ed-dispute-row"><span class="ed-dispute-k">施压切口</span><div><p class="ed-prose-p">${esc(attackDim)}</p></div></div>`
+                            : "",
+                          au.stress_finding
+                            ? `<div class="ed-dispute-row"><span class="ed-dispute-k bear">核查发现</span><div>${formatReadableProseHtml(au.stress_finding, evLookup)}</div></div>`
+                            : "",
+                          au.impact_on_thesis
+                            ? `<div class="ed-dispute-row"><span class="ed-dispute-k judge">逻辑冲击</span><div>${formatReadableProseHtml(au.impact_on_thesis, evLookup)}</div></div>`
+                            : "",
+                        ]
+                          .filter(Boolean)
+                          .join("");
+                        return renderClaimCard({
+                          index: idx + 1,
+                          claim: pTitle,
+                          kindTag: pid,
+                          evidenceHtml: `<div class="ed-dispute-grid">${structuredRows}</div>`,
+                          refs,
+                          tone: st.tone,
+                          rightMeta: st.text,
+                          rightMetaTone: st.metaTone,
+                          defaultOpen: true,
+                          evLookup,
+                        });
+                      })
+                      .join("")}
+                  </div>
                 </div>`
               : ""
           }
@@ -5872,7 +5923,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
               ? `<section class="ed-mag-section" aria-label="未定价尾部暗礁">
                   <header class="ed-mag-head">
                     <h4 class="ed-mag-title">立论遗漏的未定价暗礁</h4>
-                    <span class="ed-mag-sub">立论支柱之外潜在的流动性、制度或日历催化冲击</span>
+                    <span class="ed-mag-sub">支柱之外潜在的流动性、制度或日历催化冲击</span>
                   </header>
                   <div class="ed-mag-list">
                     ${tailRisks
@@ -5897,10 +5948,11 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
 
           ${
             vWebItems.length
-              ? `<div class="ed-panel ed-ledger-card" data-ev-section="web" style="margin-top:14px;">
-                  <div class="ed-section-label">压测阶段实时联网搜证台账 (V1 ~ V${vWebItems.length})</div>
-                  ${renderWebSourcesLedgerHtml(vWebItems, "V", "压测核查", "web")}
-                </div>`
+              ? foldSection(
+                  "压测实时联网追证",
+                  `${vWebItems.length} 条`,
+                  renderWebSourcesLedgerHtml(vWebItems, "V", "压测核查", "web")
+                )
               : ""
           }
           ${renderSubStageStepperHtml(nodeKey)}
@@ -5908,7 +5960,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
       `;
     }
 
-    // V3 Sub-node 04: 贝叶斯三态终裁 ("arbiter")
+    // V3 Sub-node 04: 贝叶斯三态终裁 ("arbiter") — Editorial magazine layout matching original 终审
     if (nodeKey === "arbiter") {
       const payoff = arb.payoff_ledger && typeof arb.payoff_ledger === "object" ? arb.payoff_ledger : {};
       const scenarios = Array.isArray(payoff.scenarios) && payoff.scenarios.length
@@ -5921,47 +5973,79 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
 
       const byReg = new Map(scenarios.map((s) => [String(s.regime || "").toUpperCase(), s]));
       const orderedRegimes = [
-        { key: "BULL_BREAKOUT", fallbackLabel: "上行突破分支", segCls: "bull", cardTone: "tone-up", probCls: "up" },
-        { key: "BASE_REGIME", fallbackLabel: "基准运行分支", segCls: "base", cardTone: "tone-neutral", probCls: "" },
-        { key: "BEAR_BREAKDOWN", fallbackLabel: "下行破位分支", segCls: "bear", cardTone: "tone-down", probCls: "down" },
+        { key: "BULL_BREAKOUT", fallbackLabel: "上行突破", sideTone: "tone-up" },
+        { key: "BASE_REGIME", fallbackLabel: "基准运行", sideTone: "tone-warn" },
+        { key: "BEAR_BREAKDOWN", fallbackLabel: "下行破位", sideTone: "tone-down" },
       ];
+      const bullProb = byReg.get("BULL_BREAKOUT")?.probability_pct;
+      const baseProb = byReg.get("BASE_REGIME")?.probability_pct;
+      const bearProb = byReg.get("BEAR_BREAKDOWN")?.probability_pct;
+      const erVal = payoff.expected_return_pct != null ? Number(payoff.expected_return_pct) : null;
+      const erTone = erVal != null ? (erVal > 0.15 ? "up" : erVal < -0.15 ? "down" : "") : "";
+      const prVal = payoff.payoff_asymmetry_ratio != null ? Number(payoff.payoff_asymmetry_ratio) : null;
+      const prTone = prVal != null ? (prVal >= 1.25 ? "up" : prVal <= 0.8 ? "down" : "") : "";
 
       return `
         <section class="ed-chapter ed-stage-panel" id="stage-v3-arbiter">
           <header class="ed-chapter-head">
             <div>
-              <h3 class="ed-chapter-title">贝叶斯三态终裁</h3>
+              <h3 class="ed-chapter-title">三态终裁</h3>
               <div class="ed-chapter-sub">以历史基准率为锚，按支柱压测存活率完成贝叶斯概率位移与连续无断层赔率树精算</div>
             </div>
-            ${
-              payoff.expected_return_pct != null
-                ? `<span class="ed-meta-stat">期望 E[R] ${fmtPct(payoff.expected_return_pct)} · 赔率比 ${payoff.payoff_asymmetry_ratio ?? "--"}x</span>`
-                : ""
-            }
+            <button type="button" class="toggle-all-btn" data-toggle-scope="#stage-v3-arbiter">收起全部</button>
           </header>
 
           ${
-            arb.arbiter_narrative || arb.bayesian_shift_reason || arb.prior_version_audit
-              ? `<div class="v3-narrative-card">
-                  <div class="v3-narrative-head">
+            erVal != null || scenarios.length
+              ? `<div class="ed-front-figures is-stage-strip" aria-label="终裁量化精算概览">
+                  <div class="ed-front-fig">
+                    <span class="ed-front-fig-k">数学期望 E[R]</span>
+                    <span class="ed-front-fig-v ${erTone}">${erVal != null ? fmtPct(erVal) : "--"}</span>
+                    <span class="ed-front-fig-s">三态连续概率加权</span>
+                  </div>
+                  <div class="ed-front-fig">
+                    <span class="ed-front-fig-k">盈亏赔率比</span>
+                    <span class="ed-front-fig-v ${prTone}">${prVal != null ? `${prVal.toFixed(2)}x` : "--"}</span>
+                    <span class="ed-front-fig-s">${
+                      payoff.weighted_upside_pct != null && payoff.weighted_downside_pct != null
+                        ? `上行 +${payoff.weighted_upside_pct}% / 下行 -${payoff.weighted_downside_pct}%`
+                        : "潜在盈亏空间对称度"
+                    }</span>
+                  </div>
+                  <div class="ed-front-fig">
+                    <span class="ed-front-fig-k">后验三态分布</span>
+                    <span class="ed-front-fig-v"><span class="up">${bullProb ?? "--"}%</span> <i>/</i> <span>${baseProb ?? "--"}%</span> <i>/</i> <span class="down">${bearProb ?? "--"}%</span></span>
+                    <span class="ed-front-fig-s">上行 · 基准 · 下行</span>
+                  </div>
+                </div>`
+              : ""
+          }
+
+          ${
+            arb.arbiter_narrative || arb.bayesian_shift_reason || arb.prior_version_audit || humanNotes.bayesian
+              ? `<div class="ed-panel">
+                  <div class="ed-side-head">
                     <div class="ed-side-title">
                       <span class="ed-dot judge"></span>
-                      <span>终裁概率位移与裁决综述</span>
+                      <span>概率位移与终裁综述</span>
                     </div>
+                    ${p.confidence != null ? `<span class="ed-meta-stat">终裁置信度 ${p.confidence}%</span>` : ""}
                   </div>
                   ${
                     arb.arbiter_narrative
-                      ? `<div class="v3-narrative-prose">${formatReadableProseHtml(arb.arbiter_narrative, evLookup)}</div>`
+                      ? clampBlock(`<div class="ed-observation-prose">${formatReadableProseHtml(arb.arbiter_narrative, evLookup)}</div>`, 5)
                       : ""
                   }
                   ${
                     arb.bayesian_shift_reason
-                      ? `<div class="ed-footnote-row" style="margin-top:10px;"><span class="ed-micro-k">先验位移</span><span>${formatReadableProseHtml(arb.bayesian_shift_reason, evLookup)}</span></div>`
-                      : ""
+                      ? `<div class="ed-audit-strip"><span class="ed-micro-k">先验位移</span><span>${formatReadableProseHtml(arb.bayesian_shift_reason, evLookup)}</span></div>`
+                      : humanNotes.bayesian
+                        ? `<div class="ed-audit-strip"><span class="ed-micro-k">先验校准</span><span>${esc(humanNotes.bayesian)}</span></div>`
+                        : ""
                   }
                   ${
                     arb.prior_version_audit
-                      ? `<div class="ed-prior-delta in-box" style="margin-top:10px;"><span class="ed-micro-k">版本修正依据</span><span>${esc(arb.prior_version_audit)}</span></div>`
+                      ? `<div class="ed-footnote-row" style="margin-top:8px;"><span class="ed-micro-k">版本修正</span><span>${esc(arb.prior_version_audit)}</span></div>`
                       : ""
                   }
                 </div>`
@@ -5970,70 +6054,56 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
 
           ${
             scenarios.length
-              ? `<div class="v3-regime-bar-wrap">
-                  <div class="v3-regime-bar" role="img" aria-label="三态情景后验概率分布">
+              ? `<section class="ed-mag-section" aria-label="三态情景与触发边界">
+                  <header class="ed-mag-head">
+                    <h4 class="ed-mag-title">三态情景与触发边界</h4>
+                    <span class="ed-mag-sub">连续无断层赔率走廊 · 后验概率合计 100%</span>
+                  </header>
+                  <div class="ed-mag-list">
                     ${orderedRegimes
                       .map((rg) => {
-                        const sc = byReg.get(rg.key) || {};
-                        const w = Math.max(2, Number(sc.probability_pct || 0));
-                        return `<div class="v3-regime-seg ${rg.segCls}" style="width:${w}%" title="${esc(sc.label || rg.fallbackLabel)} ${sc.probability_pct ?? 0}%"></div>`;
+                        const sc = byReg.get(rg.key);
+                        if (!sc) return "";
+                        const deltaVal = sc.prior_delta_pct != null ? Number(sc.prior_delta_pct) : null;
+                        const deltaStr =
+                          deltaVal != null ? ` · 较先验 ${deltaVal >= 0 ? "+" : ""}${deltaVal.toFixed(1)}%` : "";
+                        const pxBand =
+                          Array.isArray(sc.price_band) && sc.price_band.length === 2
+                            ? `（¥${fmtPrice(sc.price_band[0])} ~ ¥${fmtPrice(sc.price_band[1])}）`
+                            : "";
+                        return `
+                          <div class="ed-mag-row ed-scenario-row">
+                            <div class="ed-mag-side ${rg.sideTone}">
+                              <span class="ed-mag-label">${esc(sc.label || rg.fallbackLabel)} · ${sc.probability_pct ?? "--"}%</span>
+                              <span class="ed-mag-hint">${fmtPct(sc.low_pct)} ~ ${fmtPct(sc.high_pct)}${esc(deltaStr)}</span>
+                            </div>
+                            <div class="ed-mag-body">
+                              ${
+                                sc.scenario_prose
+                                  ? clampBlock(formatReadableProseHtml(sc.scenario_prose, evLookup), 3)
+                                  : ""
+                              }
+                              ${
+                                sc.trigger_condition
+                                  ? `<div class="ed-footnote-row" style="margin-top:6px;"><span class="ed-micro-k">盘口触发</span><span>${esc(sc.trigger_condition)}${pxBand ? ` ${esc(pxBand)}` : ""}</span></div>`
+                                  : ""
+                              }
+                            </div>
+                          </div>`;
                       })
                       .join("")}
                   </div>
-                </div>
-                <div class="v3-scenario-grid">
-                  ${orderedRegimes
-                    .map((rg) => {
-                      const sc = byReg.get(rg.key);
-                      if (!sc) return "";
-                      const deltaVal = sc.prior_delta_pct != null ? Number(sc.prior_delta_pct) : null;
-                      const deltaStr =
-                        deltaVal != null ? `较历史先验 ${deltaVal >= 0 ? "+" : ""}${deltaVal.toFixed(1)}%` : "";
-                      const pxBand =
-                        Array.isArray(sc.price_band) && sc.price_band.length === 2
-                          ? `（¥${fmtPrice(sc.price_band[0])} ~ ¥${fmtPrice(sc.price_band[1])}）`
-                          : "";
-                      return `
-                        <article class="v3-scenario-card ${rg.cardTone}">
-                          <div class="v3-sc-head">
-                            <span class="v3-sc-name">${esc(sc.label || rg.fallbackLabel)}</span>
-                            <span class="v3-sc-prob ${rg.probCls}">${sc.probability_pct ?? "--"}%</span>
-                          </div>
-                          <div class="v3-sc-band">
-                            <span>区间 <strong>${fmtPct(sc.low_pct)} ~ ${fmtPct(sc.high_pct)}</strong> ${esc(pxBand)}</span>
-                            ${deltaStr ? `<div class="muted small" style="margin-top:2px;">${esc(deltaStr)}</div>` : ""}
-                          </div>
-                          ${
-                            sc.trigger_condition
-                              ? `<div class="v3-sc-trigger"><strong>盘口触发：</strong>${esc(sc.trigger_condition)}</div>`
-                              : ""
-                          }
-                          ${
-                            sc.scenario_prose
-                              ? `<div class="v3-sc-prose">${formatReadableProseHtml(sc.scenario_prose, evLookup)}</div>`
-                              : ""
-                          }
-                        </article>`;
-                    })
-                    .join("")}
-                </div>`
-              : ""
-          }
-
-          ${
-            humanNotes.er || humanNotes.asymmetry || humanNotes.bayesian
-              ? `<div class="v3-human-notes">
-                  ${humanNotes.er ? `<div><strong>期望解读：</strong>${esc(humanNotes.er)}</div>` : ""}
-                  ${humanNotes.asymmetry ? `<div><strong>赔率解读：</strong>${esc(humanNotes.asymmetry)}</div>` : ""}
-                  ${humanNotes.bayesian ? `<div><strong>先验校准：</strong>${esc(humanNotes.bayesian)}</div>` : ""}
-                </div>`
+                </section>`
               : ""
           }
 
           ${
             rationaleClaims.length
               ? `<div class="ed-panel">
-                  <div class="ed-section-label">分项终裁依据 (${rationaleClaims.length})</div>
+                  <div class="ed-section-label">
+                    <span>分项终裁依据 (${rationaleClaims.length})</span>
+                    <span class="ed-meta-stat">综合立论与压测后的采信要点</span>
+                  </div>
                   <div class="ed-hairline-claims" id="verdict-rationale-block">
                     ${rationaleClaims
                       .map((c, idx) =>
@@ -6444,24 +6514,39 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
                   const prCls = prNum >= 1.25 ? "up" : prNum <= 0.8 ? "down" : "";
                   const survObj = stress?.survival || stress?.survival_ledger || {};
                   const survPct = survObj.weighted_survival_pct ?? arb.pillar_survival_pct;
-                  const erNote = pl.human_interpretations?.er || "三态连续情景概率加权精算";
-                  const prNote = pl.human_interpretations?.asymmetry || `上行加权 +${pl.weighted_upside_pct ?? "--"}% / 下行 -${pl.weighted_downside_pct ?? "--"}%`;
+                  const sCounts = survObj.counts && typeof survObj.counts === "object" ? survObj.counts : null;
+                  const scArr = Array.isArray(pl.scenarios) ? pl.scenarios : [];
+                  const scMap = new Map(scArr.map((s) => [String(s.regime || "").toUpperCase(), s]));
+                  const bUpP = scMap.get("BULL_BREAKOUT")?.probability_pct;
+                  const bMidP = scMap.get("BASE_REGIME")?.probability_pct;
+                  const bDnP = scMap.get("BEAR_BREAKDOWN")?.probability_pct;
+                  const erSub =
+                    bUpP != null && bMidP != null && bDnP != null
+                      ? `三态概率 ${bUpP}% · ${bMidP}% · ${bDnP}%`
+                      : "三态情景概率加权精算";
+                  const prSub =
+                    pl.weighted_upside_pct != null && pl.weighted_downside_pct != null
+                      ? `上行 +${pl.weighted_upside_pct}% / 下行 -${pl.weighted_downside_pct}%`
+                      : "潜在盈亏空间对称度";
+                  const survSub = sCounts
+                    ? `通过 ${sCounts.SURVIVED ?? 0} · 承压 ${sCounts.WEAKENED ?? 0} · 未过 ${sCounts.FALSIFIED ?? 0}`
+                    : "承重支柱加权存活";
                   return `
-                    <div class="v3-payoff-ribbon" aria-label="贝叶斯三态赔率精算">
+                    <div class="ed-front-figures is-sub-row" aria-label="贝叶斯三态赔率精算">
                       <div class="ed-front-fig">
                         <span class="ed-front-fig-k">数学期望 E[R]</span>
                         <span class="ed-front-fig-v ${erCls}">${fmtPct(erNum)}</span>
-                        <span class="ed-front-fig-s">${esc(erNote)}</span>
+                        <span class="ed-front-fig-s">${esc(erSub)}</span>
                       </div>
                       <div class="ed-front-fig">
-                        <span class="ed-front-fig-k">盈亏不对称赔率比</span>
+                        <span class="ed-front-fig-k">盈亏赔率比</span>
                         <span class="ed-front-fig-v ${prCls}">${prNum.toFixed(2)}x</span>
-                        <span class="ed-front-fig-s">${esc(prNote)}</span>
+                        <span class="ed-front-fig-s">${esc(prSub)}</span>
                       </div>
                       <div class="ed-front-fig">
-                        <span class="ed-front-fig-k">支柱压测存活率</span>
+                        <span class="ed-front-fig-k">压测存活率</span>
                         <span class="ed-front-fig-v">${survPct != null ? `${survPct}%` : "--"}</span>
-                        <span class="ed-front-fig-s">${esc(survObj.human_interpretation || "满血极限压测核验")}</span>
+                        <span class="ed-front-fig-s">${esc(survSub)}</span>
                       </div>
                     </div>`;
                 })()
@@ -6630,13 +6715,16 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
 
               ${
                 phList.length
-                  ? `<div class="v3-ph-strip" aria-label="立论承重支柱盘中健康度">
-                      ${phList
-                        .map((ph) => {
-                          const st = phStMap[String(ph.status || "INTACT").toUpperCase()] || phStMap.INTACT;
-                          return `<span class="v3-ph-chip ${st.cls}"><strong>${esc(ph.pillar_id || "")} · ${st.txt}</strong>${ph.note ? `<span>${esc(ph.note)}</span>` : ""}</span>`;
-                        })
-                        .join("")}
+                  ? `<div class="ed-check-signals" aria-label="立论承重支柱盘中健康度">
+                      <span class="ed-check-signals-k">支柱状态</span>
+                      <div class="ed-check-signals-list">
+                        ${phList
+                          .map((ph) => {
+                            const st = phStMap[String(ph.status || "INTACT").toUpperCase()] || phStMap.INTACT;
+                            return `<span class="ev-tag ed-ph-tag is-${st.cls}"><strong>${esc(ph.pillar_id || "")} · ${st.txt}</strong>${ph.note ? ` · ${esc(ph.note)}` : ""}</span>`;
+                          })
+                          .join("")}
+                      </div>
                     </div>`
                   : ""
               }
@@ -7016,7 +7104,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
         </div>
         ${
           popCal && popCal.brier_score != null
-            ? `<div class="v3-payoff-ribbon" aria-label="三态概率校准复盘">
+            ? `<div class="ed-front-figures is-sub-row" aria-label="三态概率校准复盘">
                 <div class="ed-front-fig">
                   <span class="ed-front-fig-k">实盘兑现分支</span>
                   <span class="ed-front-fig-v">${esc(popCal.realized_regime_label || popCal.realized_regime || "--")}</span>
@@ -7027,7 +7115,7 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
                   <span class="ed-front-fig-v">${popCal.realized_branch_prob_pct ?? "--"}%</span>
                   <span class="ed-front-fig-s">${
                     popCal.expected_return_pct != null
-                      ? `事前期望 E[R] ${fmtPct(popCal.expected_return_pct)}${popCal.er_error_pct != null ? ` · 偏差 ${fmtPct(popCal.er_error_pct)}` : ""}`
+                      ? `事前期望 ${fmtPct(popCal.expected_return_pct)}${popCal.er_error_pct != null ? ` · 偏差 ${fmtPct(popCal.er_error_pct)}` : ""}`
                       : "三态后验概率核验"
                   }</span>
                 </div>
@@ -7036,8 +7124,8 @@ function renderPredictionReportPage(p, initialTab = "verdict", prevBranchCtx = n
                   <span class="ed-front-fig-v">${Number(popCal.brier_score).toFixed(3)}</span>
                   <span class="ed-front-fig-s">${esc(
                     popCal.delta_brier != null && popCal.prior_brier_score != null
-                      ? `同走廊基准 ${Number(popCal.prior_brier_score).toFixed(3)} · ΔBrier ${Number(popCal.delta_brier) >= 0 ? "+" : ""}${Number(popCal.delta_brier).toFixed(3)} (${popCal.skill_label || ""})`
-                      : "0 为完美校准 · 越低代表概率分布越准"
+                      ? `基准 ${Number(popCal.prior_brier_score).toFixed(3)} · Δ ${Number(popCal.delta_brier) >= 0 ? "+" : ""}${Number(popCal.delta_brier).toFixed(3)}`
+                      : "0 为完美校准 · 越低越准"
                   )}</span>
                 </div>
               </div>`
