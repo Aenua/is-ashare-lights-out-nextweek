@@ -9221,7 +9221,7 @@ function openProviderConfigView(providerId, originView = "primary") {
 
   const rLabel = document.getElementById("cfg-reasoning-model-label");
   const isVolc = spec.id === "volcengine";
-  if (rLabel) rLabel.textContent = "模型选择";
+  if (rLabel) rLabel.textContent = "模型";
 
   const configured = hasProviderKeyConfigured(spec);
   const unifiedModels = getUnifiedProviderModels(spec);
@@ -9658,9 +9658,9 @@ document.getElementById("settings-form").addEventListener("submit", async (e) =>
       await loadSettings({ resetToPrimary: true });
       await loadUsageSummary();
       if (shouldActivateAsPrimary) {
-        showToast(`${spec.name} (${unifiedModelVal}) 已保存并设为主模型`);
+        showToast(`${spec.name} (${unifiedModelVal}) 已保存`);
       } else {
-        showToast(`${spec.name} API 已保存（可在右上角「⋯ → 主模型与压测」分配角色）`);
+        showToast(`${spec.name} API 已保存（可在右上角「⋯ → 模型选择」切换）`);
       }
     } else {
       showConnErrorModal(res.results || {});
@@ -9678,10 +9678,21 @@ document.getElementById("settings-form").addEventListener("submit", async (e) =>
   }
 });
 
+function formatCleanProviderModelOption(sp) {
+  const mId = state.settings?.[sp.reasoning_model_field] || sp.reasoning_models?.[0]?.id || "";
+  const preset = getUnifiedProviderModels(sp).find((m) => m.id === mId);
+  const cleanModel = stripParentheticalNotes(preset?.label || mId) || sp.name;
+  const low = cleanModel.toLowerCase();
+  const knownPrefixes = ["gemini", "gpt", "o1", "o3", "o4", "claude", "deepseek", "qwen", "kimi", "glm", "doubao"];
+  if (low.includes(sp.name.toLowerCase()) || knownPrefixes.some((p) => low.startsWith(p))) {
+    return cleanModel;
+  }
+  return `${sp.name} · ${cleanModel}`;
+}
+
 function populateRoleRoutingModal() {
   const pSel = document.getElementById("routing-primary-provider-select");
   const sSel = document.getElementById("routing-stress-provider-select");
-  const noteEl = document.getElementById("routing-collab-summary");
   const saveBtn = document.getElementById("btn-save-role-routing");
   if (!pSel || !sSel) return;
 
@@ -9689,12 +9700,9 @@ function populateRoleRoutingModal() {
   const configuredSpecs = allSpecs.filter((sp) => hasProviderKeyConfigured(sp));
 
   if (configuredSpecs.length === 0) {
-    pSel.innerHTML = `<option value="">请先返回配置至少 1 个 API Key</option>`;
-    sSel.innerHTML = `<option value="same">跟随主模型</option>`;
+    pSel.innerHTML = `<option value="">请先配置 API Key</option>`;
+    sSel.innerHTML = `<option value="">请先配置 API Key</option>`;
     if (saveBtn) saveBtn.disabled = true;
-    if (noteEl) {
-      noteEl.textContent = "当前尚未保存任何服务商 API Key；请先在「模型和费用」列表中点击任意模型服务商填写并保存 API Key。";
-    }
     enhanceSettingsSelects();
     syncCustomSelect(pSel);
     syncCustomSelect(sSel);
@@ -9703,67 +9711,24 @@ function populateRoleRoutingModal() {
 
   if (saveBtn) saveBtn.disabled = false;
   const curPrimary = state.settings?.resolved_provider || state.settings?.reasoning_provider || configuredSpecs[0].id;
-  const curStressRaw = String(state.settings?.stress_tester_provider || "same").trim().toLowerCase();
+  const effPrimary = configuredSpecs.some((sp) => sp.id === curPrimary) ? curPrimary : configuredSpecs[0].id;
+  const curResolvedStress = state.settings?.resolved_stress_provider || effPrimary;
+  const effStress = configuredSpecs.some((sp) => sp.id === curResolvedStress) ? curResolvedStress : effPrimary;
 
-  const modelOf = (sp) => state.settings?.[sp.reasoning_model_field] || sp.reasoning_models?.[0]?.id || "";
-  pSel.innerHTML = configuredSpecs
-    .map((sp) => `<option value="${esc(sp.id)}">${esc(sp.name)} · ${esc(modelOf(sp))}</option>`)
+  const optionsHtml = configuredSpecs
+    .map((sp) => `<option value="${esc(sp.id)}">${esc(formatCleanProviderModelOption(sp))}</option>`)
     .join("");
-  pSel.value = configuredSpecs.some((sp) => sp.id === curPrimary) ? curPrimary : configuredSpecs[0].id;
 
-  const rebuildStressOptions = (keepVal = null) => {
-    const chosenP = getProviderSpec(pSel.value);
-    const otherSpecs = configuredSpecs.filter((sp) => sp.id !== chosenP.id);
-    const sOpts = [
-      { value: "same", label: `跟随主模型（由 ${chosenP.name} 同源满血压测）` },
-    ];
-    if (otherSpecs.length > 0) {
-      sOpts.push({
-        value: "auto",
-        label: "智能异构协同（自动匹配另一已配顶级模型交叉压测）",
-      });
-      for (const sp of otherSpecs) {
-        const tag =
-          sp.tier === "primary" && chosenP.tier === "primary"
-            ? "双旗舰异构压测"
-            : sp.tier === "primary"
-            ? "顶级模型护航"
-            : chosenP.tier === "primary"
-            ? "下位压测 · 不建议"
-            : "异构交叉压测";
-        sOpts.push({ value: sp.id, label: `${sp.name} · ${modelOf(sp)}（${tag}）` });
-      }
-    }
-    sSel.innerHTML = sOpts.map((o) => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join("");
-    const targetVal = keepVal !== null ? keepVal : curStressRaw;
-    const allowed = new Set(sOpts.map((o) => o.value));
-    sSel.value = allowed.has(targetVal) && targetVal !== chosenP.id ? targetVal : "same";
-    syncCustomSelect(sSel);
-    updateNote();
-  };
-
-  const updateNote = () => {
-    if (!noteEl) return;
-    const pSpec = getProviderSpec(pSel.value);
-    const sVal = sSel.value;
-    const pModel = modelOf(pSpec);
-    if (sVal === "same" || sVal === pSpec.id) {
-      noteEl.textContent = `全流程单模型统一驱动：立论、节点 3 无上限满血压测、终裁、周中巡检与周末复盘均由 ${pSpec.name} (${pModel}) 执行，共享无损卷宗前缀缓存。`;
-    } else if (sVal === "auto") {
-      noteEl.textContent = `智能异构协同：主推理由 ${pSpec.name} (${pModel}) 负责，系统自动指派另一已配顶级模型独立执行节点 3 满血压测（下位绝不自动审上位，异常自动无缝回退主模型）。`;
-    } else {
-      const sSpec = getProviderSpec(sVal);
-      const sModel = modelOf(sSpec);
-      noteEl.textContent = `异构双模交叉压测：采集策展、节点 2 立论、节点 4/5 终裁及复盘由 ${pSpec.name} (${pModel}) 主导；节点 3 反事实极限压测交由 ${sSpec.name} (${sModel}) 独立联网审计（异常自动回退主模型）。`;
-    }
-  };
-
-  pSel.onchange = () => rebuildStressOptions(sSel.value);
-  sSel.onchange = updateNote;
+  pSel.innerHTML = optionsHtml;
+  sSel.innerHTML = optionsHtml;
+  pSel.value = effPrimary;
+  sSel.value = effStress;
+  pSel.onchange = null;
+  sSel.onchange = null;
 
   enhanceSettingsSelects();
   syncCustomSelect(pSel);
-  rebuildStressOptions(curStressRaw);
+  syncCustomSelect(sSel);
 }
 
 document.getElementById("role-routing-form")?.addEventListener("submit", async (e) => {
@@ -9777,18 +9742,18 @@ document.getElementById("role-routing-form")?.addEventListener("submit", async (
     return;
   }
   const pSpec = getProviderSpec(primaryId);
-  const stressVal = (sSel?.value || "same").trim();
+  const stressId = (sSel?.value || primaryId).trim();
   const values = {
     compute_mode: "byok",
     reasoning_provider: pSpec.id,
     cleaning_provider: pSpec.id,
     search_provider: pSpec.search_provider_id || "native_search",
-    stress_tester_provider: stressVal === pSpec.id ? "same" : stressVal || "same",
+    stress_tester_provider: !stressId || stressId === pSpec.id ? "same" : stressId,
   };
 
   if (saveBtn) {
     saveBtn.disabled = true;
-    saveBtn.textContent = "验证分工中...";
+    saveBtn.textContent = "验证中...";
   }
   try {
     const res = await api("/api/settings/verify-and-save", {
@@ -9799,24 +9764,18 @@ document.getElementById("role-routing-form")?.addEventListener("submit", async (
       closeModal("modal-role-routing");
       await loadSettings({ resetToPrimary: true });
       await loadUsageSummary();
-      const resolvedStress = res.settings?.resolved_stress_provider || pSpec.id;
-      const sSpec = getProviderSpec(resolvedStress);
-      const msg =
-        resolvedStress !== pSpec.id
-          ? `模型分工已生效：主推理 ${pSpec.name} + 压测官 ${sSpec.name}`
-          : `模型分工已生效：${pSpec.name} 全流程驱动`;
-      showToast(msg);
+      showToast("模型选择已保存");
     } else {
       showConnErrorModal(res.results || {});
     }
   } catch (err) {
     showConnErrorModal({
-      gemini: { ok: false, label: "模型分工校验", message: err.message || "验证请求失败" },
+      gemini: { ok: false, label: "模型连接校验", message: err.message || "验证请求失败" },
     });
   } finally {
     if (saveBtn) {
       saveBtn.disabled = false;
-      saveBtn.textContent = "保存并应用";
+      saveBtn.textContent = "保存";
     }
   }
 });

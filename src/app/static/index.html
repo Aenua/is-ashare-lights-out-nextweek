@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>大A下周关灯吗？</title>
-  <link rel="stylesheet" href="static/styles.css?v=20261218v9" />
+  <link rel="stylesheet" href="static/styles.css?v=20261218v10" />
 </head>
 <body>
   <div class="window-root">
@@ -448,7 +448,7 @@
             <button type="button" class="icon-close icon-more ed-icon-ghost-btn" id="btn-settings-more" title="更多选项" aria-label="更多选项">⋯</button>
             <div class="more-dropdown ed-more-popover" id="settings-more-menu">
               <button type="button" class="more-dropdown-item ed-more-popover-item" id="btn-open-role-routing">
-                <span>主模型与压测</span>
+                <span>模型选择</span>
                 <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"></line><polyline points="13 6 19 12 13 18"></polyline></svg>
               </button>
               <button type="button" class="more-dropdown-item ed-more-popover-item" id="btn-open-fees">
@@ -517,7 +517,7 @@
               </div>
 
               <label class="field ed-config-field">
-                <span id="cfg-reasoning-model-label">模型选择</span>
+                <span id="cfg-reasoning-model-label">模型</span>
                 <select id="cfg-reasoning-model-select"></select>
                 <input type="text" id="cfg-reasoning-model-input" placeholder="输入模型 ID" style="display:none; margin-top:6px;" autocomplete="off" />
               </label>
@@ -560,32 +560,30 @@
     </div>
   </div>
 
-  <!-- Modal: Primary & Stress-Tester Model Role Assignment (Editorial Magazine Sheet) -->
+  <!-- Modal: Primary & Stress-Tester Model Selection (Editorial Magazine Sheet) -->
   <div class="modal-backdrop modal-backdrop-sub" id="modal-role-routing">
     <div class="modal modal-settings-compact ed-settings-modal">
       <div class="modal-header ed-settings-masthead">
-        <h3>主模型与压测</h3>
+        <h3>模型选择</h3>
         <button type="button" class="icon-close ed-icon-ghost-btn" data-close-modal="modal-role-routing" title="关闭">✕</button>
       </div>
       <form id="role-routing-form" class="modal-scroll-form">
         <div class="modal-scroll-body ed-settings-body">
           <div class="form-stack ed-config-sheet">
             <label class="field ed-config-field">
-              <span>主推理模型（立论 / 终裁 / 巡检 / 复盘）</span>
+              <span>主推理</span>
               <select id="routing-primary-provider-select"></select>
             </label>
 
             <label class="field ed-config-field">
-              <span>压力测试模型（节点 3 · 满血反事实压测）</span>
+              <span>压力测试</span>
               <select id="routing-stress-provider-select"></select>
             </label>
-
-            <div class="ed-routing-note" id="routing-collab-summary"></div>
           </div>
         </div>
         <div class="modal-sticky-footer ed-settings-footer">
           <button type="button" class="pill-btn ghost sm" data-close-modal="modal-role-routing">取消</button>
-          <button type="submit" class="pill-btn primary sm" id="btn-save-role-routing">保存并应用</button>
+          <button type="submit" class="pill-btn primary sm" id="btn-save-role-routing">保存</button>
         </div>
       </form>
     </div>
@@ -994,6 +992,6 @@
   </div>
 
   <div class="toast" id="toast"></div>
-  <script src="static/app.js?v=20261218v9"></script>
+  <script src="static/app.js?v=20261218v10"></script>
 </body>
 </html>
