@@ -33,25 +33,37 @@ def test_xr_runtime_init_watchlist_and_t1_ledger(tmp_path: Path) -> None:
     assert init_res["widget_catalog_count"] == 45
 
     wl = _rpc("list_watchlist", {"refresh_quotes": False})
-    assert len(wl["items"]) == 6
-    assert [x["symbol"] for x in wl["items"]] == [
-        "002241",
-        "688781",
-        "688301",
-        "874660",
-        "603029",
-        "00752",
+    assert len(wl["items"]) == 9
+    expected_9 = [
+        "601975",
+        "002414",
+        "688522",
+        "601890",
+        "600372",
+        "000519",
+        "600764",
+        "002389",
+        "600506",
     ]
+    assert [x["symbol"] for x in wl["items"]] == expected_9
     by_sym = {x["symbol"]: x for x in wl["items"]}
-    assert by_sym["002241"]["min_lot"] == 100
-    assert by_sym["688781"]["min_lot"] == 200
-    assert by_sym["688781"]["limit_pct"] == 20
-    assert by_sym["874660"]["limit_pct"] == 30
-    assert by_sym["00752"]["market"] == "hk"
-    assert by_sym["00752"]["limit_pct"] == 0
+    assert by_sym["601975"]["min_lot"] == 100
+    assert by_sym["688522"]["min_lot"] == 200
+    assert by_sym["688522"]["limit_pct"] == 20
+    assert by_sym["601975"]["latest_prediction"] is not None
+
+    # Verify full online report `prediction_detail` payload and version payoff metrics are returned by `get_near_stage_cards`
+    near_601975 = _rpc("get_near_stage_cards", {"symbol": "601975"})
+    assert near_601975["has_prediction"] is True
+    assert near_601975["prediction_detail"]["id"] > 0
+    assert len(near_601975["prediction_detail"]["versions"]) >= 1
+    assert all(
+        v.get("expected_return_pct") is not None and v.get("payoff_asymmetry_ratio") is not None
+        for v in near_601975["versions"]
+    )
 
     # Reorder watchlist via long-press drag persistence RPC
-    reordered = ["688781", "002241", "00752", "688301", "874660", "603029"]
+    reordered = list(reversed(expected_9))
     reorder_res = _rpc("reorder_watchlist", {"symbols": reordered})
     assert reorder_res["order"] == reordered
     wl_after = _rpc("list_watchlist", {"refresh_quotes": False})
@@ -225,8 +237,8 @@ def test_xr_eight_providers_settings_and_verify_and_save(tmp_path: Path, monkeyp
 
     gs = _rpc("get_settings")
     providers = gs["providers"]
-    assert [p["id"] for p in providers if p["tier"] == "primary"] == ["gemini", "chatgpt", "claude", "volcengine"]
-    assert [p["id"] for p in providers if p["tier"] == "more"] == ["kimi", "qwen", "deepseek", "glm"]
+    assert [p["id"] for p in providers if p["tier"] == "primary"] == ["gemini", "chatgpt", "claude"]
+    assert [p["id"] for p in providers if p["tier"] == "more"] == ["kimi", "qwen", "deepseek", "glm", "volcengine"]
     assert gs["unrecommended_warning"] == UNRECOMMENDED_MODELS_WARNING
 
     # Missing key blocks verify_and_save_settings without corrupting DB

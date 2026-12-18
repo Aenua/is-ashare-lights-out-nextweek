@@ -96,14 +96,20 @@ from src.db import Database, expire_stale_memories_in_conn, now_iso
 from src.debate.engine import (
     append_debate_run_log,
     create_debate_run,
+    extract_iso_week_key,
     finish_debate_run,
     get_debate_run,
     get_prediction_detail,
+    infer_target_week_context,
     list_debate_runs,
     list_predictions,
     run_weekly_debate,
 )
-from src.llm.clients import GeminiSearchClient, build_clients_from_settings
+from src.llm.clients import (
+    GeminiSearchClient,
+    build_clients_from_settings,
+    build_stress_tester_client_from_settings,
+)
 from src.llm.pricing import aggregate_usage_summaries
 from src.portfolio import FeeConfig, compute_position, estimate_a_share_fee
 from src.tracking.midweek import (
@@ -251,16 +257,20 @@ class _XRRuntime:
                 )
                 if seed_defaults:
                     ts = now_iso()
+                    # Synced 1:1 with server website https://stop-dreaming.com/lights/api/watchlist
                     starters = [
-                        ("002241", "歌尔股份", "sz", "XR声学光学", 1),
-                        ("688781", "视涯科技", "sh", "Micro-OLED微显示", 2),
-                        ("688301", "奕瑞科技", "sh", "数字化X线探测器", 3),
-                        ("874660", "小鸟科技", "bj", "专业视听显控", 4),
-                        ("603029", "天鹅股份", "sh", "农机装备", 5),
-                        ("00752", "笔克远东", "hk", "展览及品牌体验", 6),
+                        ("601975", "招商南油", "sh", "航运港口", 1),
+                        ("002414", "高德红外", "sz", "军工电子", 2),
+                        ("688522", "纳睿雷达", "sh", "相控阵雷达", 3),
+                        ("601890", "亚星锚链", "sh", "船舶海工", 4),
+                        ("600372", "中航机载", "sh", "航空装备", 5),
+                        ("000519", "中兵红箭", "sz", "兵器装备", 6),
+                        ("600764", "中国海防", "sh", "水声防务", 7),
+                        ("002389", "航天彩虹", "sz", "军用无人机", 8),
+                        ("600506", "统一股份", "sh", "特种润滑油", 9),
                     ]
-                    already_v3 = conn.execute(
-                        "SELECT value FROM app_settings WHERE key = 'xr_default_watchlist_v3'"
+                    already_v4 = conn.execute(
+                        "SELECT value FROM app_settings WHERE key = 'xr_default_watchlist_v4'"
                     ).fetchone() is not None
                     w_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM watchlist").fetchone()["c"])
                     p_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM predictions").fetchone()["c"])
@@ -275,12 +285,16 @@ class _XRRuntime:
                                 (sym, nm, mkt, ind, order, ts, ts),
                             )
                         conn.execute(
-                            "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES ('xr_default_watchlist_v3', '1', ?)",
+                            "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES ('xr_default_watchlist_v4', '1', ?)",
                             (ts,),
                         )
-                    elif not already_v3:
-                        # One-time migration to the 6-stock starter order while preserving user-added stocks/trades
-                        for legacy_sym in ("600519", "300750", "688981"):
+                    elif not already_v4:
+                        # One-time migration to the 9-stock server website watchlist while preserving user-added trades/predictions
+                        legacy_seeds = (
+                            "600519", "300750", "688981",
+                            "002241", "688781", "688301", "874660", "603029", "00752",
+                        )
+                        for legacy_sym in legacy_seeds:
                             has_t = conn.execute("SELECT 1 FROM trades WHERE symbol = ? LIMIT 1", (legacy_sym,)).fetchone()
                             has_p = conn.execute("SELECT 1 FROM predictions WHERE symbol = ? LIMIT 1", (legacy_sym,)).fetchone()
                             if not has_t and not has_p:
@@ -303,9 +317,10 @@ class _XRRuntime:
                                     (sym, nm, mkt, ind, order, ts, ts),
                                 )
                         conn.execute(
-                            "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES ('xr_default_watchlist_v3', '1', ?)",
+                            "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES ('xr_default_watchlist_v4', '1', ?)",
                             (ts,),
                         )
+                    _seed_bundled_server_predictions_in_conn(conn, ts)
             return self.db
 
     def require_db(self) -> Database:
@@ -315,6 +330,360 @@ class _XRRuntime:
 
 
 _RUNTIME = _XRRuntime()
+_REMOTE_LIGHTS_BASE_URL = "https://stop-dreaming.com"
+
+
+def _upsert_remote_prediction_bundle_in_conn(
+    conn: Any,
+    pred: dict[str, Any],
+    checks: list[dict[str, Any]] | None = None,
+    review: dict[str, Any] | None = None,
+) -> tuple[bool, int, int]:
+    """Insert or sync a single remote server prediction + its midweek_checks & weekly_review into SQLite."""
+    pid = int(pred["id"])
+    sym = str(pred.get("symbol") or "").strip()
+    if pid <= 0 or not sym:
+        return False, 0, 0
+
+    existing = conn.execute("SELECT id, symbol FROM predictions WHERE id = ?", (pid,)).fetchone()
+    inserted_pred = False
+    if existing is None:
+        conn.execute(
+            """
+            INSERT INTO predictions (
+                id, symbol, week_label, version, parent_id, status, architecture_ver,
+                model_config_json, data_packet_json, thesis_json, stress_test_json, arbiter_json,
+                bull_r1_json, bear_r1_json, judge_r1_json, bull_r2_json, bear_r2_json, judge_r2_json,
+                position_advice_json, lights_rating, expected_direction, expected_low_pct, expected_high_pct,
+                confidence, support_price, resistance_price, invalidation_triggers_json, token_usage_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                pid,
+                sym,
+                str(pred.get("week_label") or ""),
+                int(pred.get("version") or 1),
+                int(pred["parent_id"]) if pred.get("parent_id") else None,
+                str(pred.get("status") or "COMPLETED"),
+                str(pred.get("architecture_ver") or "mad_v2"),
+                json.dumps(pred.get("model_config") or {}, ensure_ascii=False),
+                json.dumps(pred.get("data_packet") or {}, ensure_ascii=False),
+                json.dumps(pred.get("thesis") or {}, ensure_ascii=False),
+                json.dumps(pred.get("stress_test") or {}, ensure_ascii=False),
+                json.dumps(pred.get("arbiter") or {}, ensure_ascii=False),
+                json.dumps(pred.get("bull_r1") or {}, ensure_ascii=False),
+                json.dumps(pred.get("bear_r1") or {}, ensure_ascii=False),
+                json.dumps(pred.get("judge_r1") or {}, ensure_ascii=False),
+                json.dumps(pred.get("bull_r2") or {}, ensure_ascii=False),
+                json.dumps(pred.get("bear_r2") or {}, ensure_ascii=False),
+                json.dumps(pred.get("judge_r2") or {}, ensure_ascii=False),
+                json.dumps(pred.get("position_advice") or {}, ensure_ascii=False),
+                str(pred.get("lights_rating") or ""),
+                str(pred.get("expected_direction") or ""),
+                pred.get("expected_low_pct"),
+                pred.get("expected_high_pct"),
+                pred.get("confidence"),
+                pred.get("support_price"),
+                pred.get("resistance_price"),
+                json.dumps(pred.get("invalidation_triggers") or [], ensure_ascii=False),
+                json.dumps(pred.get("token_usage") or {}, ensure_ascii=False),
+                str(pred.get("created_at") or now_iso()),
+            ),
+        )
+        inserted_pred = True
+        run_logs = pred.get("run_logs")
+        if isinstance(run_logs, list) and run_logs:
+            conn.execute(
+                """
+                INSERT INTO debate_runs (
+                    symbol, stock_name, custom_focus, status, current_step, progress_pct,
+                    prediction_id, error_message, error_traceback, logs_json, started_at, finished_at
+                ) VALUES (?, '', '', 'COMPLETED', 'done', 100, ?, '', '', ?, ?, ?)
+                """,
+                (
+                    sym,
+                    pid,
+                    json.dumps(run_logs, ensure_ascii=False),
+                    str(pred.get("created_at") or now_iso()),
+                    str(pred.get("created_at") or now_iso()),
+                ),
+            )
+    elif str(existing["symbol"]) != sym:
+        # Local table has an unrelated prediction at this ID; skip rather than overwrite user data
+        return False, 0, 0
+
+    inserted_checks = 0
+    for mc in checks or []:
+        if not isinstance(mc, dict) or not mc.get("id"):
+            continue
+        mc_id = int(mc["id"])
+        mc_pid = int(mc.get("prediction_id") or pid)
+        if conn.execute("SELECT 1 FROM predictions WHERE id = ?", (mc_pid,)).fetchone() is None:
+            continue
+        if conn.execute("SELECT 1 FROM midweek_checks WHERE id = ?", (mc_id,)).fetchone() is not None:
+            continue
+        ph_raw = mc.get("pillar_health_json")
+        if not isinstance(ph_raw, str) or not ph_raw.strip():
+            ph_raw = json.dumps(mc.get("pillar_health") or [], ensure_ascii=False)
+        rn_raw = mc.get("raw_news_json")
+        if not isinstance(rn_raw, str) or not rn_raw.strip():
+            rn_raw = "{}"
+        rev_pid = int(mc["revised_prediction_id"]) if mc.get("revised_prediction_id") else None
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO midweek_checks (
+                id, prediction_id, symbol, check_time, current_price, pct_since_pred,
+                trigger_hit, severity, active_regime, pillar_health_json, summary, raw_news_json, revised_prediction_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                mc_id,
+                mc_pid,
+                str(mc.get("symbol") or sym),
+                str(mc.get("check_time") or ""),
+                mc.get("current_price"),
+                mc.get("pct_since_pred"),
+                int(mc.get("trigger_hit") or 0),
+                str(mc.get("severity") or "NORMAL"),
+                str(mc.get("active_regime") or ""),
+                ph_raw,
+                str(mc.get("summary") or ""),
+                rn_raw,
+                rev_pid,
+            ),
+        )
+        inserted_checks += 1
+
+    inserted_reviews = 0
+    if isinstance(review, dict) and review.get("id"):
+        rv_id = int(review["id"])
+        rv_pid = int(review.get("prediction_id") or pid)
+        if (
+            conn.execute("SELECT 1 FROM predictions WHERE id = ?", (rv_pid,)).fetchone() is not None
+            and conn.execute("SELECT 1 FROM weekly_reviews WHERE id = ?", (rv_id,)).fetchone() is None
+        ):
+            ls_raw = review.get("lessons_json")
+            if not isinstance(ls_raw, str) or not ls_raw.strip():
+                ls_raw = json.dumps(review.get("lessons") or [], ensure_ascii=False)
+            an_raw = review.get("analytics_json")
+            if not isinstance(an_raw, str) or not an_raw.strip():
+                an_raw = json.dumps(review.get("analytics") or {}, ensure_ascii=False)
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO weekly_reviews (
+                    id, prediction_id, symbol, week_label, actual_open, actual_close, actual_high, actual_low,
+                    actual_pct, direction_hit, range_hit, v1_direction_hit, v1_range_hit,
+                    benchmark_symbol, benchmark_pct, alpha_pct, bull_score, bear_score, judge_score,
+                    review_markdown, lessons_json, analytics_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rv_id,
+                    rv_pid,
+                    str(review.get("symbol") or sym),
+                    str(review.get("week_label") or ""),
+                    review.get("actual_open"),
+                    review.get("actual_close"),
+                    review.get("actual_high"),
+                    review.get("actual_low"),
+                    review.get("actual_pct"),
+                    review.get("direction_hit"),
+                    review.get("range_hit"),
+                    review.get("v1_direction_hit"),
+                    review.get("v1_range_hit"),
+                    str(review.get("benchmark_symbol") or ""),
+                    review.get("benchmark_pct"),
+                    review.get("alpha_pct"),
+                    review.get("bull_score"),
+                    review.get("bear_score"),
+                    review.get("judge_score"),
+                    str(review.get("review_markdown") or ""),
+                    ls_raw,
+                    an_raw,
+                    str(review.get("created_at") or now_iso()),
+                ),
+            )
+            inserted_reviews += 1
+
+    return inserted_pred, inserted_checks, inserted_reviews
+
+
+def _bump_sqlite_sequences_in_conn(conn: Any) -> None:
+    for tbl in ("predictions", "midweek_checks", "weekly_reviews", "trades"):
+        row = conn.execute(f"SELECT COALESCE(MAX(id), 0) AS m FROM {tbl}").fetchone()
+        max_id = int(row["m"] or 0) if row else 0
+        if max_id > 0:
+            seq_row = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = ?", (tbl,)).fetchone()
+            if seq_row is None:
+                conn.execute("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", (tbl, max_id))
+            elif int(seq_row["seq"] or 0) < max_id:
+                conn.execute("UPDATE sqlite_sequence SET seq = ? WHERE name = ?", (max_id, tbl))
+
+
+def _seed_bundled_server_predictions_in_conn(conn: Any, ts: str) -> None:
+    """One-time offline seed of authentic predictions, midweek checks, reviews, and trades from server_predictions_seed.json."""
+    already = conn.execute(
+        "SELECT value FROM app_settings WHERE key = 'xr_server_predictions_seed_v1'"
+    ).fetchone()
+    if already is not None:
+        return
+    seed_path = Path(__file__).resolve().parent / "data" / "server_predictions_seed.json"
+    if not seed_path.is_file():
+        return
+    try:
+        bundle = json.loads(seed_path.read_text(encoding="utf-8"))
+    except Exception:
+        return
+
+    preds = bundle.get("predictions") or []
+    all_checks = bundle.get("midweek_checks") or []
+    all_reviews = bundle.get("weekly_reviews") or []
+    all_trades = bundle.get("trades") or []
+
+    seeded_ids: list[int] = []
+    for pred in preds:
+        if not isinstance(pred, dict) or not pred.get("id"):
+            continue
+        _upsert_remote_prediction_bundle_in_conn(conn, pred, checks=None, review=None)
+        seeded_ids.append(int(pred["id"]))
+
+    for mc in all_checks:
+        if isinstance(mc, dict) and mc.get("prediction_id"):
+            _upsert_remote_prediction_bundle_in_conn(
+                conn,
+                {"id": int(mc["prediction_id"]), "symbol": str(mc.get("symbol") or "000000")},
+                checks=[mc],
+                review=None,
+            )
+
+    for rv in all_reviews:
+        if isinstance(rv, dict) and rv.get("prediction_id"):
+            _upsert_remote_prediction_bundle_in_conn(
+                conn,
+                {"id": int(rv["prediction_id"]), "symbol": str(rv.get("symbol") or "000000")},
+                checks=None,
+                review=rv,
+            )
+
+    existing_trades_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM trades").fetchone()["c"])
+    if existing_trades_cnt == 0 and all_trades:
+        for tr in all_trades:
+            if not isinstance(tr, dict) or not tr.get("symbol"):
+                continue
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO trades (
+                    id, symbol, trade_type, trade_date, shares, price, amount, fee, note, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(tr["id"]),
+                    str(tr["symbol"]),
+                    str(tr.get("trade_type") or "BUY"),
+                    str(tr.get("trade_date") or ""),
+                    float(tr.get("shares") or 0.0),
+                    float(tr.get("price") or 0.0),
+                    float(tr.get("amount") or 0.0),
+                    float(tr.get("fee") or 0.0),
+                    str(tr.get("note") or ""),
+                    str(tr.get("created_at") or ts),
+                ),
+            )
+
+    _bump_sqlite_sequences_in_conn(conn)
+    conn.execute(
+        "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES ('xr_server_predictions_seed_v1', '1', ?)",
+        (ts,),
+    )
+    conn.execute(
+        "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES ('xr_synced_remote_pred_ids_json', ?, ?)",
+        (json.dumps(sorted(set(seeded_ids))), ts),
+    )
+
+
+async def _sync_server_predictions_async(db: Database) -> dict[str, Any]:
+    """Incrementally pull any new or updated predictions, midweek checks, and weekly reviews from stop-dreaming.com/lights."""
+    if not _RUNTIME.enable_live_quotes:
+        return {"synced_predictions": 0, "synced_checks": 0, "synced_reviews": 0, "skipped": True}
+
+    with db.connect() as conn:
+        seen_row = conn.execute(
+            "SELECT value FROM app_settings WHERE key = 'xr_synced_remote_pred_ids_json'"
+        ).fetchone()
+        try:
+            seen_ids: set[int] = {int(x) for x in json.loads(seen_row["value"])} if seen_row and seen_row["value"] else set()
+        except Exception:
+            seen_ids = set()
+
+        local_rows = conn.execute(
+            """
+            SELECT p.id,
+                   (SELECT COUNT(*) FROM midweek_checks mc WHERE mc.prediction_id = p.id) AS check_cnt,
+                   (SELECT COUNT(*) FROM weekly_reviews wr WHERE wr.prediction_id = p.id) AS rev_cnt
+            FROM predictions p
+            """
+        ).fetchall()
+        local_counts = {int(r["id"]): (int(r["check_cnt"] or 0), int(r["rev_cnt"] or 0)) for r in local_rows}
+
+    to_fetch_ids: list[int] = []
+    async with httpx.AsyncClient(base_url=_REMOTE_LIGHTS_BASE_URL, timeout=15.0, follow_redirects=True) as cli:
+        r_gate = await cli.post("/api/gate", json={"target": "lights", "answer": "关灯"})
+        r_gate.raise_for_status()
+
+        r_list = await cli.get("/lights/api/predictions?limit=150")
+        r_list.raise_for_status()
+        remote_items = r_list.json().get("items") or []
+
+        for item in remote_items:
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            pid = int(item["id"])
+            r_chk = int(item.get("check_count") or 0)
+            r_rev = int(item.get("review_count") or 0)
+            if pid not in seen_ids:
+                to_fetch_ids.append(pid)
+            elif pid in local_counts:
+                l_chk, l_rev = local_counts[pid]
+                if r_chk > l_chk or (r_rev > 0 and l_rev == 0):
+                    to_fetch_ids.append(pid)
+
+        to_fetch_ids = sorted(set(to_fetch_ids))
+        if not to_fetch_ids:
+            return {"synced_predictions": 0, "synced_checks": 0, "synced_reviews": 0}
+
+        fetched_details: list[dict[str, Any]] = []
+        for pid in to_fetch_ids[:30]:
+            rp = await cli.get(f"/lights/api/predictions/{pid}")
+            if rp.status_code != 200:
+                continue
+            raw_d = rp.json()
+            d = raw_d.get("prediction") if isinstance(raw_d.get("prediction"), dict) else raw_d
+            if isinstance(d, dict) and d.get("id"):
+                fetched_details.append(d)
+
+    new_p = 0
+    new_c = 0
+    new_r = 0
+    ts = now_iso()
+    with db.connect() as conn:
+        for d in fetched_details:
+            ip, ic, ir = _upsert_remote_prediction_bundle_in_conn(
+                conn,
+                d,
+                checks=d.get("midweek_checks") if isinstance(d.get("midweek_checks"), list) else [],
+                review=d.get("weekly_review") if isinstance(d.get("weekly_review"), dict) else None,
+            )
+            if ip:
+                new_p += 1
+            new_c += ic
+            new_r += ir
+            seen_ids.add(int(d["id"]))
+        _bump_sqlite_sequences_in_conn(conn)
+        conn.execute(
+            "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES ('xr_synced_remote_pred_ids_json', ?, ?)",
+            (json.dumps(sorted(seen_ids)), ts),
+        )
+    return {"synced_predictions": new_p, "synced_checks": new_c, "synced_reviews": new_r}
 
 
 def _board_min_lot(symbol: str) -> int:
@@ -432,27 +801,38 @@ async def _cloud_http_request(
 def _list_watchlist_sync(db: Database, refresh_quotes: bool = True) -> dict[str, Any]:
     with db.connect() as conn:
         stocks = conn.execute("SELECT * FROM watchlist ORDER BY sort_order ASC, id ASC").fetchall()
-        latest_preds = conn.execute(
+        all_recent_preds = conn.execute(
             """
             SELECT p.id, p.symbol, p.week_label, p.version, p.lights_rating,
                    p.expected_direction, p.expected_low_pct, p.expected_high_pct,
                    p.support_price, p.resistance_price, p.invalidation_triggers_json,
                    p.confidence, p.created_at
             FROM predictions p
-            INNER JOIN (
-                SELECT symbol, MAX(id) AS max_id FROM predictions GROUP BY symbol
-            ) latest ON p.id = latest.max_id
+            ORDER BY p.id DESC
             """
         ).fetchall()
 
+    today_iso = date.today().isocalendar()
+    today_week_key = f"{today_iso.year}-W{today_iso.week:02d}"
+    target_week_key = infer_target_week_context()["iso_week"]
+    active_week_keys = {k for k in (today_week_key, target_week_key) if k}
+
     pred_by_symbol: dict[str, dict[str, Any]] = {}
-    for row in latest_preds:
+    cur_week_pred_by_symbol: dict[str, dict[str, Any]] = {}
+    for row in all_recent_preds:
+        sym_k = row["symbol"]
+        if sym_k in pred_by_symbol and sym_k in cur_week_pred_by_symbol:
+            continue
         d = dict(row)
         try:
             d["invalidation_triggers"] = json.loads(d.pop("invalidation_triggers_json", "[]") or "[]")
         except Exception:
             d["invalidation_triggers"] = []
-        pred_by_symbol[d["symbol"]] = d
+        if sym_k not in pred_by_symbol:
+            pred_by_symbol[sym_k] = d
+        row_wk = extract_iso_week_key(d.get("week_label") or "")
+        if sym_k not in cur_week_pred_by_symbol and row_wk in active_week_keys:
+            cur_week_pred_by_symbol[sym_k] = d
 
     symbols = [row["symbol"] for row in stocks]
     quotes: dict[str, dict[str, Any]] = {}
@@ -483,6 +863,7 @@ def _list_watchlist_sync(db: Database, refresh_quotes: bool = True) -> dict[str,
             day_pnl = round(float(t1_pos["shares"]) * float(quote["change"]), 2)
 
         pred = pred_by_symbol.get(sym)
+        cur_week_pred = cur_week_pred_by_symbol.get(sym)
         support_broken = bool(
             pred
             and last_price is not None
@@ -510,6 +891,7 @@ def _list_watchlist_sync(db: Database, refresh_quotes: bool = True) -> dict[str,
                 "quote": quote,
                 "position": {**t1_pos, "day_pnl": day_pnl},
                 "latest_prediction": pred,
+                "current_week_prediction": cur_week_pred,
                 "support_broken": support_broken,
             }
         )
@@ -602,6 +984,154 @@ async def _cached_tx_kline(tx_code: str, period: str, count: int, adjust: str, f
     if res.get("bars"):
         _xr_mem_set(ck, res, ttl_sec=120.0)
     return res
+
+
+async def _fetch_single_weekly_trend(symbol: str, fresh: bool = False) -> tuple[str, dict[str, Any]]:
+    norm = normalize_a_share_symbol(symbol)
+    ck = f"wk_trend5d:{norm.code}"
+    if not fresh:
+        cached = _xr_mem_get(ck)
+        if isinstance(cached, dict) and cached.get("points"):
+            return norm.code, cached
+
+    points: list[float] = []
+    day_breaks: list[int] = []
+    dates: list[str] = []
+    base_pre_close: float | None = None
+
+    if _RUNTIME.enable_live_quotes:
+        try:
+            intra = await _cached_intraday(norm.tx_code, days=6, fresh=fresh)
+        except Exception:
+            intra = {}
+        raw_pts = list(intra.get("points_5m") or intra.get("points_1m") or intra.get("points") or [])
+        if raw_pts:
+            all_dates = sorted({str(p.get("date") or "") for p in raw_pts if p.get("date")})
+            target_dates = set(all_dates[-5:]) if all_dates else set()
+            # Exact 1-week baseline: closing price of the trading day immediately preceding the 5-day window
+            if len(all_dates) >= 6:
+                prev_week_date = all_dates[-6]
+                for p in reversed(raw_pts):
+                    if str(p.get("date") or "") == prev_week_date:
+                        try:
+                            cand_pc = float(p.get("price") or 0.0)
+                            if cand_pc > 0:
+                                base_pre_close = cand_pc
+                                break
+                        except (TypeError, ValueError):
+                            pass
+            filtered = [p for p in raw_pts if not target_dates or str(p.get("date") or "") in target_dates]
+            if filtered:
+                # Sample ~10 representative points per trading day (~50 total across 5 days) while keeping daily extremes
+                by_day: dict[str, list[float]] = {}
+                day_order: list[str] = []
+                for p in filtered:
+                    d_str = str(p.get("date") or "")
+                    px = p.get("price")
+                    if px is None:
+                        continue
+                    try:
+                        f_px = float(px)
+                    except (TypeError, ValueError):
+                        continue
+                    if f_px <= 0:
+                        continue
+                    if base_pre_close is None:
+                        pc = p.get("prev_close") or intra.get("pre_close")
+                        if pc is not None:
+                            try:
+                                base_pre_close = float(pc)
+                            except (TypeError, ValueError):
+                                base_pre_close = f_px
+                        else:
+                            base_pre_close = f_px
+                    if d_str not in by_day:
+                        by_day[d_str] = []
+                        day_order.append(d_str)
+                    by_day[d_str].append(f_px)
+
+                for d_idx, d_str in enumerate(day_order):
+                    d_vals = by_day[d_str]
+                    if not d_vals:
+                        continue
+                    if d_idx > 0 and points:
+                        day_breaks.append(len(points))
+                    dates.append(d_str)
+                    if len(d_vals) <= 11:
+                        points.extend(round(v, 3) for v in d_vals)
+                    else:
+                        step = max(1, len(d_vals) // 10)
+                        for idx_v, val in enumerate(d_vals):
+                            if idx_v == 0 or idx_v == len(d_vals) - 1 or idx_v % step == 0:
+                                points.append(round(val, 3))
+
+        if len(points) < 3:
+            try:
+                kl = await _cached_tx_kline(norm.tx_code, period="day", count=7, adjust="qfq", fresh=fresh)
+                all_bars = list(kl.get("bars") or [])
+                if len(all_bars) >= 6 and base_pre_close is None:
+                    try:
+                        pc6 = float(all_bars[-6].get("close") or 0.0)
+                        if pc6 > 0:
+                            base_pre_close = pc6
+                    except (TypeError, ValueError):
+                        pass
+                bars = all_bars[-5:]
+                points = []
+                day_breaks = []
+                dates = []
+                for b_idx, b in enumerate(bars):
+                    o = float(b.get("open") or b.get("close") or 0.0)
+                    h = float(b.get("high") or o)
+                    l = float(b.get("low") or o)
+                    c = float(b.get("close") or o)
+                    if c <= 0:
+                        continue
+                    if base_pre_close is None:
+                        base_pre_close = o
+                    if b_idx > 0 and points:
+                        day_breaks.append(len(points))
+                    dates.append(str(b.get("date") or ""))
+                    if c >= o:
+                        points.extend([round(o, 3), round(l, 3), round(h, 3), round(c, 3)])
+                    else:
+                        points.extend([round(o, 3), round(h, 3), round(l, 3), round(c, 3)])
+            except Exception:
+                pass
+
+    res_obj = {
+        "points": points,
+        "day_breaks": day_breaks,
+        "dates": dates,
+        "pre_close": round(base_pre_close, 3) if base_pre_close else None,
+    }
+    if len(points) >= 3:
+        _xr_mem_set(ck, res_obj, ttl_sec=45.0)
+    return norm.code, res_obj
+
+
+async def _fetch_watchlist_weekly_trends(db: Database, symbols: list[str], fresh: bool = False) -> dict[str, Any]:
+    if not symbols:
+        with db.connect() as conn:
+            symbols = [r["symbol"] for r in conn.execute("SELECT symbol FROM watchlist ORDER BY sort_order ASC, id ASC").fetchall()]
+    clean: list[str] = []
+    seen: set[str] = set()
+    for s in symbols[:16]:
+        try:
+            c = normalize_a_share_symbol(s).code
+            if c not in seen:
+                seen.add(c)
+                clean.append(c)
+        except Exception:
+            continue
+    tasks = [_fetch_single_weekly_trend(c, fresh=fresh) for c in clean]
+    pairs = await asyncio.gather(*tasks, return_exceptions=True)
+    trends: dict[str, Any] = {}
+    for item in pairs:
+        if isinstance(item, tuple) and len(item) == 2:
+            code, obj = item
+            trends[code] = obj
+    return {"trends": trends, "as_of": now_iso()}
 
 
 async def _cached_intraday(tx_code: str, days: int = 30, fresh: bool = False) -> dict[str, Any]:
@@ -841,13 +1371,13 @@ def _build_near_stage_cards(db: Database, symbol: str, prediction_id: int | None
             dict(r)
             for r in conn.execute(
                 """
-                SELECT id, symbol, category, regime_tag, lesson, validated_count, expires_at
+                SELECT id, symbol, category, memory_kind, origin_week, regime_tag, lesson, validated_count, expires_at
                 FROM stock_memories
-                WHERE active = 1 AND (symbol = ? OR symbol IS NULL)
-                ORDER BY CASE WHEN symbol = ? THEN 0 ELSE 1 END, validated_count DESC, id DESC
-                LIMIT 11
+                WHERE active = 1 AND symbol = ? AND memory_kind = 'EMPIRICAL_MISS'
+                ORDER BY origin_week DESC, id DESC
+                LIMIT 3
                 """,
-                (code, code),
+                (code,),
             ).fetchall()
         ]
         active_run_row = conn.execute(
@@ -1099,7 +1629,17 @@ def _build_near_stage_cards(db: Database, symbol: str, prediction_id: int | None
     mw_regime_tag = f" · 轨道 {latest_mw['active_regime']}" if (isinstance(latest_mw, dict) and latest_mw.get("active_regime")) else ""
     rv_an = (review.get("analytics") or {}) if isinstance(review, dict) else {}
     rv_cal = (rv_an.get("popperian_calibration") or {}) if isinstance(rv_an, dict) else {}
-    rv_brier_tail = f" · Brier {_fmt_num(rv_cal.get('brier_score'), digits=3)}" if rv_cal.get("brier_score") is not None else ""
+    rv_is_v32 = str(rv_an.get("review_engine_ver") or "") == "zero_debt_v32"
+    rv_brier_tail = (
+        f" · Brier {_fmt_num(rv_cal.get('brier_score'), digits=3)}"
+        + (
+            f" (Δ {_fmt_num(rv_cal.get('delta_brier'), digits=3, signed=True)})"
+            if rv_cal.get("delta_brier") is not None
+            else ""
+        )
+        if rv_cal.get("brier_score") is not None
+        else ""
+    )
 
     cards = [
         bull_card,
@@ -1145,12 +1685,14 @@ def _build_near_stage_cards(db: Database, symbol: str, prediction_id: int | None
             ),
             "subline": (
                 (
-                    f"立论 {_fmt_num(review.get('bull_score'), digits=0)} / 压测 {_fmt_num(review.get('bear_score'), digits=0)} / 终裁 {_fmt_num(review.get('judge_score'), digits=0)} · 盲点 {len(mem_rows)} 条"
+                    f"{rv_an.get('attribution_label') or '客观实证归因'} · 错题档案 {len(mem_rows)} 张"
+                    if rv_is_v32
+                    else f"立论 {_fmt_num(review.get('bull_score'), digits=0)} / 压测 {_fmt_num(review.get('bear_score'), digits=0)} / 终裁 {_fmt_num(review.get('judge_score'), digits=0)} · 错题档案 {len(mem_rows)} 张"
                     if is_v3
-                    else f"裁判评分 {_fmt_num(review.get('judge_score'))} · 盲点清单 {len(mem_rows)} 条"
+                    else f"裁判评分 {_fmt_num(review.get('judge_score'))} · 错题档案 {len(mem_rows)} 张"
                 )
                 if isinstance(review, dict)
-                else f"当前生效结构性盲点清单 {len(mem_rows)} 条"
+                else f"当前生效个股错题实证卡 {len(mem_rows)} 张"
             ),
             "detail": {
                 "review": review,
@@ -1159,22 +1701,65 @@ def _build_near_stage_cards(db: Database, symbol: str, prediction_id: int | None
         },
     ]
 
-    versions_meta = [
-        {
-            "id": int(p["id"]),
-            "week_label": p.get("week_label"),
-            "version": int(p.get("version") or 1),
-            "lights_rating": p.get("lights_rating"),
-            "expected_low_pct": p.get("expected_low_pct"),
-            "expected_high_pct": p.get("expected_high_pct"),
-            "support_price": p.get("support_price"),
-            "resistance_price": p.get("resistance_price"),
-            "confidence": p.get("confidence"),
-            "reviewed": bool(p.get("review_count")),
-            "created_at": str(p.get("created_at") or "")[:16],
-        }
-        for p in preds
-    ]
+    def _resolve_payoff_pair(p_row: dict[str, Any]) -> tuple[float | None, float | None]:
+        er_raw = p_row.get("expected_return_pct")
+        pr_raw = p_row.get("payoff_asymmetry_ratio")
+        er_val = float(er_raw) if er_raw is not None else None
+        pr_val = float(pr_raw) if pr_raw is not None else None
+        if er_val is not None and pr_val is not None:
+            return round(er_val, 2), round(pr_val, 2)
+        lo_raw = p_row.get("expected_low_pct")
+        hi_raw = p_row.get("expected_high_pct")
+        if lo_raw is None or hi_raw is None:
+            return er_val, pr_val
+        try:
+            lo = float(lo_raw)
+            hi = float(hi_raw)
+        except (TypeError, ValueError):
+            return er_val, pr_val
+        if lo > hi:
+            lo, hi = hi, lo
+        conf_raw = p_row.get("confidence")
+        try:
+            conf = max(50.0, min(95.0, float(conf_raw if conf_raw is not None else 68.0))) / 100.0
+        except (TypeError, ValueError):
+            conf = 0.68
+        direction = str(p_row.get("expected_direction") or "SIDEWAYS").strip().upper()
+        skew = 0.35 * ((conf - 0.50) / 0.45)
+        if direction in {"UP", "BULLISH"}:
+            w_hi = min(0.85, 0.50 + skew)
+        elif direction in {"DOWN", "BEARISH"}:
+            w_hi = max(0.15, 0.50 - skew)
+        else:
+            w_hi = 0.50
+        if er_val is None:
+            er_val = round(lo * (1.0 - w_hi) + hi * w_hi, 2)
+        if pr_val is None:
+            upside = max(0.0, hi)
+            downside = abs(min(0.0, lo))
+            pr_val = round(upside / max(0.12, downside), 2)
+        return er_val, pr_val
+
+    versions_meta = []
+    for p in preds:
+        er_v, pr_v = _resolve_payoff_pair(p)
+        versions_meta.append(
+            {
+                "id": int(p["id"]),
+                "week_label": p.get("week_label"),
+                "version": int(p.get("version") or 1),
+                "lights_rating": p.get("lights_rating"),
+                "expected_low_pct": p.get("expected_low_pct"),
+                "expected_high_pct": p.get("expected_high_pct"),
+                "support_price": p.get("support_price"),
+                "resistance_price": p.get("resistance_price"),
+                "expected_return_pct": er_v,
+                "payoff_asymmetry_ratio": pr_v,
+                "confidence": p.get("confidence"),
+                "reviewed": bool(p.get("review_count")),
+                "created_at": str(p.get("created_at") or "")[:16],
+            }
+        )
 
     # Group predictions by natural week (`week_label`) while keeping `versions` untouched for backwards compatibility
     week_order: list[str] = []
@@ -1213,6 +1798,7 @@ def _build_near_stage_cards(db: Database, symbol: str, prediction_id: int | None
         "position": t1_pos,
         "active_memories": mem_rows,
         "cards": cards,
+        "prediction_detail": detail,
     }
 
 
@@ -2243,7 +2829,7 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
         raw_s = db.get_all_settings()
         return {
             "settings": sanitize_settings_for_client(raw_s),
-            "providers": XR_PROVIDER_CATALOG,
+            "providers": PROVIDER_CATALOG,
             "unrecommended_warning": UNRECOMMENDED_MODELS_WARNING,
             "cloud": {
                 "logged_in": bool((raw_s.get("cloud_auth_token") or "").strip()),
@@ -2266,13 +2852,15 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
         updated = db.update_settings(clean_updates)
         return {
             "settings": sanitize_settings_for_client(updated),
-            "providers": XR_PROVIDER_CATALOG,
+            "providers": PROVIDER_CATALOG,
             "unrecommended_warning": UNRECOMMENDED_MODELS_WARNING,
         }
 
     if action == "verify_and_save_settings":
         vals = payload.get("values") or {}
         do_verify = bool(payload.get("verify", True))
+        target_provider_id = str(payload.get("verify_provider_id") or "").strip().lower()
+        scoped_pid = target_provider_id if target_provider_id in PROVIDER_BY_ID else ""
         clean_updates_v: dict[str, str] = {}
         for k, v in vals.items():
             if k not in DEFAULT_SETTINGS:
@@ -2286,78 +2874,118 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
         candidate.update(clean_updates_v)
 
         async def _verify_candidate() -> dict[str, Any]:
-            r_cli, c_cli, s_cli = build_clients_from_settings(candidate)
+            eff_settings = dict(candidate)
+            if scoped_pid:
+                p_spec = PROVIDER_BY_ID[scoped_pid]
+                eff_settings["compute_mode"] = "byok"
+                eff_settings["reasoning_provider"] = scoped_pid
+                eff_settings["cleaning_provider"] = scoped_pid
+                eff_settings["search_provider"] = str(p_spec.get("search_provider_id") or "native_search")
+
+            r_cli, c_cli, s_cli = build_clients_from_settings(eff_settings)
+            stress_cli: Any = None
+            stress_pid = ""
+            is_hetero = False
+            if not scoped_pid:
+                stress_cli, stress_pid, is_hetero = build_stress_tester_client_from_settings(eff_settings, r_cli)
+
+            async def _ping_llm(cli: Any, role_label: str) -> dict[str, Any]:
+                p_lbl = getattr(cli, "provider_label", role_label)
+                lbl = f"{role_label} ({p_lbl})" if p_lbl and p_lbl not in role_label else role_label
+                if not getattr(cli, "api_key", ""):
+                    return {"ok": False, "label": lbl, "message": f"未配置 {p_lbl} API Key"}
+                t0 = time.perf_counter()
+                try:
+                    if hasattr(cli, "generate"):
+                        r = await cli.generate(
+                            system_prompt="简短回复",
+                            user_prompt="请只回复 OK",
+                            temperature=0.0,
+                            use_google_search=False,
+                            timeout=25.0,
+                        )
+                    else:
+                        r = await cli.chat(
+                            system_prompt="简短回复",
+                            user_prompt="请只回复 OK",
+                            temperature=0.0,
+                            timeout=20.0,
+                        )
+                    return {
+                        "ok": True,
+                        "label": lbl,
+                        "model": getattr(cli, "model", ""),
+                        "latency_ms": int((time.perf_counter() - t0) * 1000),
+                        "reply": str(getattr(r, "text", "") or "")[:40],
+                    }
+                except Exception as exc:
+                    msg = str(exc)
+                    m_name = getattr(cli, "model", "")
+                    if "(429)" in msg or "RESOURCE_EXHAUSTED" in msg or "insufficient_quota" in msg.lower():
+                        msg = f"当前模型（{m_name}）配额不足或无免费额度 (429)，请切换其他模型或在服务商后台检查计费额度。原始信息：{msg}"
+                    return {"ok": False, "label": lbl, "model": m_name, "message": msg}
 
             async def _chk_r() -> dict[str, Any]:
-                lbl = getattr(r_cli, "provider_label", "推理模型")
-                if not r_cli.api_key:
-                    return {"ok": False, "message": f"未配置 {lbl} API Key"}
-                t0 = time.perf_counter()
-                try:
-                    r = await r_cli.generate(
-                        system_prompt="简短回复",
-                        user_prompt="请只回复 OK",
-                        temperature=0.0,
-                        use_google_search=False,
-                        timeout=25.0,
-                    )
-                    return {
-                        "ok": True,
-                        "model": r_cli.model,
-                        "latency_ms": int((time.perf_counter() - t0) * 1000),
-                        "reply": r.text[:40],
-                    }
-                except Exception as exc:
-                    return {"ok": False, "model": r_cli.model, "message": str(exc)}
+                lbl = f"{PROVIDER_BY_ID.get(scoped_pid, {}).get('name', '模型')} 模型连接" if scoped_pid else "主推理模型"
+                return await _ping_llm(r_cli, lbl)
 
             async def _chk_c() -> dict[str, Any]:
-                lbl = getattr(c_cli, "provider_label", "轻量模型")
-                if not c_cli.api_key:
-                    return {"ok": False, "message": f"未配置 {lbl} API Key"}
-                t0 = time.perf_counter()
-                try:
-                    r = await c_cli.chat(
-                        system_prompt="简短回复",
-                        user_prompt="请只回复 OK",
-                        temperature=0.0,
-                        timeout=20.0,
-                    )
-                    return {
-                        "ok": True,
-                        "model": c_cli.model,
-                        "latency_ms": int((time.perf_counter() - t0) * 1000),
-                        "reply": r.text[:40],
-                    }
-                except Exception as exc:
-                    return {"ok": False, "model": c_cli.model, "message": str(exc)}
+                if scoped_pid:
+                    return {"ok": True, "skipped": True, "model": getattr(c_cli, "model", ""), "message": "单模型统一驱动"}
+                same_channel = (
+                    getattr(c_cli, "api_key", "") == getattr(r_cli, "api_key", "")
+                    and getattr(c_cli, "model", "") == getattr(r_cli, "model", "")
+                    and getattr(c_cli, "base_url", "") == getattr(r_cli, "base_url", "")
+                )
+                if same_channel and getattr(r_cli, "api_key", ""):
+                    return {"ok": True, "skipped": True, "model": getattr(c_cli, "model", ""), "message": "与主模型共用同一通道"}
+                return await _ping_llm(c_cli, "辅助清洗模型")
 
             async def _chk_s() -> dict[str, Any]:
                 if isinstance(s_cli, GeminiSearchClient):
                     s_lbl = getattr(s_cli, "search_label", "联网检索")
                     if not s_cli.api_key:
-                        return {"ok": False, "model": s_cli.model, "message": f"未配置 {s_lbl} API Key"}
+                        return {"ok": False, "label": "原生联网检索", "model": s_cli.model, "message": f"未配置 {s_lbl} API Key"}
                     if not getattr(s_cli.client, "enable_search", True):
-                        return {"ok": True, "skipped": True, "model": s_cli.model, "message": "已关闭联网检索（已跳过）"}
+                        return {"ok": True, "label": "原生联网检索", "skipped": True, "model": s_cli.model, "message": "已关闭联网检索（已跳过）"}
                     t0 = time.perf_counter()
                     res = await s_cli.ping(timeout=45.0)
+                    res["label"] = "原生联网检索"
                     res["latency_ms"] = int((time.perf_counter() - t0) * 1000)
                     return res
                 if not getattr(s_cli, "enabled", False):
-                    return {"ok": True, "skipped": True, "message": "未配置（已跳过）"}
+                    return {"ok": True, "label": "原生联网检索", "skipped": True, "message": "未配置（已跳过）"}
                 t0 = time.perf_counter()
                 items = await s_cli.search("A股 上证指数", count=1)
                 return {
                     "ok": len(items) > 0,
+                    "label": "原生联网检索",
                     "latency_ms": int((time.perf_counter() - t0) * 1000),
                     "message": "连接正常" if items else "未返回搜索结果，请检查搜索 API Key 是否有效",
                 }
 
-            g_res, d_res, b_res = await asyncio.gather(_chk_r(), _chk_c(), _chk_s())
-            return {"gemini": g_res, "deepseek": d_res, "bocha": b_res}
+            tasks: list[Any] = [_chk_r(), _chk_c(), _chk_s()]
+            if is_hetero and stress_cli is not None:
+                tasks.append(_ping_llm(stress_cli, f"压力测试模型 ({PROVIDER_BY_ID.get(stress_pid, {}).get('name', stress_pid)})"))
+            gathered = await asyncio.gather(*tasks)
+            out_res: dict[str, Any] = {
+                "gemini": gathered[0],
+                "deepseek": gathered[1],
+                "bocha": gathered[2],
+            }
+            if len(gathered) > 3:
+                out_res["stress_tester"] = gathered[3]
+            return out_res
 
-        if do_verify and (candidate.get("compute_mode") or "byok").strip().lower() != "cloud":
-            results = _RUNTIME.run_async(_verify_candidate(), timeout=60.0)
-            all_ok = all(bool(results[k].get("ok")) for k in ("gemini", "deepseek", "bocha"))
+        should_run_verify = do_verify and (
+            bool(scoped_pid) or (candidate.get("compute_mode") or "byok").strip().lower() != "cloud"
+        )
+        if should_run_verify:
+            results = _RUNTIME.run_async(_verify_candidate(), timeout=65.0)
+            check_keys = ["gemini", "deepseek", "bocha"]
+            if "stress_tester" in results:
+                check_keys.append("stress_tester")
+            all_ok = all(bool((results.get(k) or {}).get("ok")) for k in check_keys)
             if not all_ok:
                 return {"ok": False, "saved": False, "results": results}
         else:
@@ -2368,10 +2996,55 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
             "ok": True,
             "saved": True,
             "settings": sanitize_settings_for_client(updated),
-            "providers": XR_PROVIDER_CATALOG,
+            "providers": PROVIDER_CATALOG,
             "unrecommended_warning": UNRECOMMENDED_MODELS_WARNING,
             "results": results,
         }
+
+    if action in {"cloud_register", "cloud_login"}:
+        email = str(payload.get("email") or "").strip().lower()
+        password = str(payload.get("password") or "")
+        if not email or "@" not in email:
+            raise ValueError("请输入有效的邮箱地址")
+        if len(password) < 6:
+            raise ValueError("密码长度至少为 6 位")
+        cur_s = db.get_all_settings()
+        base = str(payload.get("cloud_base_url") or cur_s.get("cloud_base_url") or DEFAULT_SETTINGS["cloud_base_url"]).strip().rstrip("/")
+        auth_path = "/v1/auth/register" if action == "cloud_register" else "/v1/auth/login"
+
+        async def _cloud_auth() -> dict[str, Any]:
+            data = await _cloud_http_request(
+                "POST",
+                auth_path,
+                base_url=base,
+                json_body={"email": email, "password": password},
+            )
+            user = data.get("user") or {}
+            tok = str(data.get("token") or "")
+            me = await _cloud_http_request("GET", "/v1/auth/me", base_url=base, token=tok) if tok else {}
+            final_user = me.get("user") or user
+            bal = int(final_user.get("balance_credits") or 0)
+            has_byok = any(
+                bool((cur_s.get(sp["api_key_field"]) or "").strip())
+                for sp in PROVIDER_CATALOG
+            ) or bool((cur_s.get("reasoning_api_key") or "").strip())
+            next_mode = "cloud" if (bal > 0 or not has_byok) else (cur_s.get("compute_mode") or "byok")
+            updated = db.update_settings(
+                {
+                    "compute_mode": next_mode,
+                    "cloud_base_url": base,
+                    "cloud_auth_token": tok,
+                    "cloud_user_email": str(final_user.get("email") or email),
+                    "cloud_balance_credits": str(bal),
+                }
+            )
+            return {
+                "user": final_user,
+                "store_url": me.get("store_url") or base,
+                "settings": sanitize_settings_for_client(updated),
+            }
+
+        return _RUNTIME.run_async(_cloud_auth(), timeout=25.0)
 
     if action == "xr_pair_exchange":
         code = str(payload.get("code") or "").strip()
@@ -2479,6 +3152,15 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
         focus_sym = str(payload.get("focus_symbol") or "").strip()
         fresh = bool(payload.get("fresh", False))
         return _RUNTIME.run_async(_fetch_widgets_batch(db, focus_symbol=focus_sym, force_fresh=fresh), timeout=45.0)
+
+    if action == "get_watchlist_weekly_trends":
+        raw_syms = payload.get("symbols")
+        syms = [str(s) for s in raw_syms] if isinstance(raw_syms, list) else []
+        fresh = bool(payload.get("fresh", False))
+        return _RUNTIME.run_async(_fetch_watchlist_weekly_trends(db, symbols=syms, fresh=fresh), timeout=25.0)
+
+    if action == "sync_server_predictions":
+        return _RUNTIME.run_async(_sync_server_predictions_async(db), timeout=25.0)
 
     raise ValueError(f"不支持的 XR 桥接指令: {action}")
 

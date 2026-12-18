@@ -946,7 +946,7 @@ private fun WatchlistRowCard(
                 overflow = TextOverflow.Ellipsis,
             )
 
-            // Subtitle line: symbol + optional editorial verdict + position summary
+            // Subtitle line: symbol + optional position summary (no prediction rating on market board)
             Row(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -961,33 +961,7 @@ private fun WatchlistRowCard(
                     maxLines = 1,
                 )
 
-                item.latestPrediction?.let { pred ->
-                    if (pred.lightsRating.isNotBlank()) {
-                        val rt = AppColors.ratingTone(pred.lightsRating)
-                        Text(
-                            text = "·${pred.lightsRating}",
-                            style = PicoTheme.typography.bodyTiny.copy(
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            color = AppColors.toneEditorialHeadline(rt),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-
-                if (item.supportBroken) {
-                    Text(
-                        text = "·破位",
-                        style = PicoTheme.typography.bodyTiny.copy(
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        ),
-                        color = AppColors.amberEditorialTitle,
-                        maxLines = 1,
-                    )
-                } else if (item.position.shares > 0 && item.latestPrediction == null) {
+                if (item.position.shares > 0) {
                     Text(
                         text = "·${item.position.shares.toInt()}股",
                         style = PicoTheme.typography.bodyTiny.copy(fontSize = 10.5.sp),

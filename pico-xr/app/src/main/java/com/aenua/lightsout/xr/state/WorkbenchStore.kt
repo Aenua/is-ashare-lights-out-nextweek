@@ -51,11 +51,12 @@ data class WorkbenchUiState(
     val widgetDrawerVisible: Boolean = false,
     val lightsOutDimmingActive: Boolean = false,
 
-    // Watchlist & Multi-Stock Selection (#1 歌尔股份 002241, #2 视涯科技 688781)
+    // Watchlist & Multi-Stock Selection (Synced with stop-dreaming.com/lights: #1 招商南油 601975)
     val watchlist: List<WatchlistItem> = emptyList(),
+    val watchlistWeeklyTrends: Map<String, WeeklyTrendSnap> = emptyMap(),
     val portfolioSummary: PortfolioSummary = PortfolioSummary(),
-    val focusSymbol: String = "002241",
-    val selectedSymbols: List<String> = listOf("002241"),
+    val focusSymbol: String = "601975",
+    val selectedSymbols: List<String> = listOf("601975"),
     val centerPageIndex: Int = 0,
     val chartPeriod: String = "intraday", // "intraday" | "day" | "week" | "month"
     val chartAdjust: String = "qfq",      // "qfq" | "hfq" | "none"
@@ -76,7 +77,7 @@ data class WorkbenchUiState(
         MarketBoardState(
             boardId = SCREEN_PRIMARY,
             colorSlot = 0,
-            selectedSymbols = listOf("002241"),
+            selectedSymbols = listOf("601975"),
         )
     ),
     val activeMarketScreenId: String = SCREEN_PRIMARY,
@@ -141,9 +142,11 @@ object WorkbenchStore {
     private var debatePollJob: Job? = null
     private var widgetRefreshJob: Job? = null
     private var quoteTickerJob: Job? = null
+    private var weeklyTrendJob: Job? = null
     private var marketPanelJob: Job? = null
     private var prewarmPanelsJob: Job? = null
     private var newsRefreshJob: Job? = null
+    private var resumeSyncJob: Job? = null
     private var initialSideWindowsDispatched: Boolean = false
     private var debateStageOpen: Boolean = false
     private var boardSeq: Int = 1
@@ -153,6 +156,36 @@ object WorkbenchStore {
 
     @Volatile
     var savedWatchlistScrollPx: Int = 0
+
+    data class PendingStageDeepLink(
+        val targetTab: String,
+        val stockSymbol: String?,
+        val openLatestReport: Boolean,
+        val nonce: Int,
+    )
+
+    private val _pendingDeepLink = MutableStateFlow<PendingStageDeepLink?>(null)
+    val pendingDeepLink: StateFlow<PendingStageDeepLink?> = _pendingDeepLink.asStateFlow()
+    private var deepLinkNonceSeq: Int = 0
+
+    fun enqueueDeepLinkNavigation(
+        targetTab: String,
+        stockSymbol: String? = null,
+        openLatestReport: Boolean = false,
+    ) {
+        _pendingDeepLink.value = PendingStageDeepLink(
+            targetTab = targetTab.lowercase(),
+            stockSymbol = stockSymbol,
+            openLatestReport = openLatestReport,
+            nonce = ++deepLinkNonceSeq,
+        )
+    }
+
+    fun clearPendingDeepLink(nonce: Int) {
+        if (_pendingDeepLink.value?.nonce == nonce) {
+            _pendingDeepLink.value = null
+        }
+    }
 
     fun currentWatchlistWindowTag(): String = currentLeftWatchlistTag
     fun currentNewsWindowTag(): String = currentRightNewsTag
@@ -262,6 +295,26 @@ object WorkbenchStore {
             loadSettings()
             refreshWatchlist(initialBoot = true)
             startBackgroundQuoteTicker()
+            syncServerPredictionsQuietly()
+        }
+    }
+
+    private fun syncServerPredictionsQuietly() {
+        if (!::appContext.isInitialized || !isNetworkAvailable()) return
+        scope.launch {
+            delay(1_800L)
+            if (!isNetworkAvailable() || _state.value.busyActionLabel != null) return@launch
+            PythonBridge.call(appContext, "sync_server_predictions").onSuccess { res ->
+                val newP = res.optInt("synced_predictions", 0)
+                val newC = res.optInt("synced_checks", 0)
+                val newR = res.optInt("synced_reviews", 0)
+                if (newP > 0 || newC > 0 || newR > 0) {
+                    refreshWatchlist(initialBoot = false, silent = true)
+                    if (_state.value.workbenchOpen || _state.value.activeTopTab == SpatialTopTab.DEBATE) {
+                        refreshNearStageCards(predictionId = _state.value.nearStage?.selectedPredictionId)
+                    }
+                }
+            }
         }
     }
 
@@ -288,6 +341,25 @@ object WorkbenchStore {
         }
     }
 
+    fun onHeadsetResumed() {
+        if (!::appContext.isInitialized) return
+        resumeSyncJob?.cancel()
+        resumeSyncJob = scope.launch {
+            delay(1_300L)
+            if (!isNetworkAvailable()) {
+                delay(2_200L)
+            }
+            if (_state.value.initialized && _state.value.busyActionLabel == null) {
+                refreshWatchlist(initialBoot = false, silent = true)
+            }
+            delay(2_500L)
+            if (_state.value.initialized && _state.value.watchlistWeeklyTrends.size < _state.value.watchlist.size) {
+                refreshWatchlistWeeklyTrends(forceFresh = false)
+            }
+            syncServerPredictionsQuietly()
+        }
+    }
+
     fun showBanner(msg: String?) {
         _state.update { it.copy(statusBanner = msg) }
     }
@@ -303,6 +375,9 @@ object WorkbenchStore {
         _state.update { it.copy(workbenchOpen = open) }
         if (open) {
             refreshNearStageCards()
+        if (_state.value.watchlistWeeklyTrends.size < _state.value.watchlist.size) {
+            refreshWatchlistWeeklyTrends(forceFresh = false)
+        }
         }
     }
 
@@ -326,9 +401,8 @@ object WorkbenchStore {
     }
 
     /**
-     * Top Tab 1 (`自选`) / Closing Debate Cards:
-     * Closes the floating `推演` card deck and any open report overlay while keeping Left Watchlist
-     * & Center Market Window seamlessly in place in Shared Space.
+     * Top Tab 1 (`自选`) / Exiting Full Space Debate:
+     * Closes the Full-Space `STAGE_IMMERSIVE_DEBATE` and restores the Shared-Space multi-board cockpit in-place.
      */
     fun switchToWatchlistTab(navigator: SpatialNavigator? = null) {
         widgetRefreshJob?.cancel()
@@ -347,15 +421,18 @@ object WorkbenchStore {
         if (navigator != null) {
             runCatching { navigator.closeWindowContainer(CONTAINER_DEBATE_REPORT, TAG_DEBATE_REPORT) }
             runCatching { navigator.closeWindowContainer(CONTAINER_DEBATE_WORKBENCH, TAG_DEBATE_WORKBENCH) }
+            scope.launch {
+                runCatching { navigator.closeStage() }
+            }
         }
     }
 
     /**
      * Top Tab 2 (`推演`):
-     * - Stays purely in Shared Space (`0` Stage switch, `0` Spatial Widgets overhead):
-     *   Left Watchlist (`左侧的自选`) and Center Market Window (`中间的主体窗口`) remain 100% live and visible!
-     * - Floats the 1:1 desktop-style side-by-side prediction card strip right in front of the cockpit.
-     * - Tapping `推演` again when already open toggles the floating card strip closed.
+     * - Smoothly hibernates Shared-Space `CenterMarketWindow` panels and transitions into Full Space
+     *   (`STAGE_IMMERSIVE_DEBATE`, `StageStyle.Mixed`, dimmed VST, `UpperLimbRenderMode.Visible`).
+     * - Inside Full Space, floating Watchlist Stock Spatial Components appear first; selecting one
+     *   summons the near-field Open-Hand Air-Flick prediction card stream.
      */
     fun switchToDebateImmersiveTab(
         navigator: SpatialNavigator? = null,
@@ -367,9 +444,6 @@ object WorkbenchStore {
             switchToWatchlistTab(navigator)
             return
         }
-        widgetRefreshJob?.cancel()
-        debateStageOpen = false
-        // In `推演` mode, ensure `focusSymbol` aligns with the primary displayed stock on the active board
         val activeBoard = cur.marketBoards.firstOrNull { it.boardId == cur.activeMarketScreenId }
             ?: cur.marketBoards.firstOrNull()
         val syncedFocus = when {
@@ -378,26 +452,104 @@ object WorkbenchStore {
             cur.watchlist.isNotEmpty() -> cur.watchlist.first().symbol
             else -> cur.focusSymbol
         }
-        _state.update {
-            it.copy(
-                activeTopTab = SpatialTopTab.DEBATE,
-                focusSymbol = syncedFocus,
-                workbenchOpen = true,
-                mixedStageActive = false,
-                widgetDrawerVisible = false,
-                expandedCardKey = null,
-                showWidgetCatalogWindow = false,
-                lightsOutDimmingActive = false,
-            )
+
+        if (navigator == null) {
+            _state.update {
+                it.copy(
+                    activeTopTab = SpatialTopTab.DEBATE,
+                    focusSymbol = syncedFocus,
+                    workbenchOpen = true,
+                    mixedStageActive = true,
+                    widgetDrawerVisible = false,
+                    expandedCardKey = null,
+                    showWidgetCatalogWindow = false,
+                    lightsOutDimmingActive = false,
+                )
+            }
+            refreshNearStageCards()
+            if (_state.value.watchlistWeeklyTrends.size < _state.value.watchlist.size) {
+                refreshWatchlistWeeklyTrends(forceFresh = false)
+            }
+            if (autoStartDebate) startWeeklyDebate()
+            return
         }
-        refreshNearStageCards()
-        if (autoStartDebate) {
-            startWeeklyDebate()
+
+        // Always invoke openStage (never short-circuit on a cached boolean) so even a previously
+        // backgrounded Stage container is promoted cleanly to Full-Space foreground by PICO OS,
+        // and only hide Shared-Space windows AFTER openStage confirms OpenStageResult.Allowed!
+        scope.launch {
+            val res = runCatching {
+                navigator.openStage(
+                    STAGE_IMMERSIVE_DEBATE,
+                    style = StageStyle.Mixed,
+                    upperLimbRenderMode = UpperLimbRenderMode.Visible,
+                )
+            }.getOrNull()
+            if (res is OpenStageResult.Allowed) {
+                debateStageOpen = true
+                _state.update {
+                    it.copy(
+                        activeTopTab = SpatialTopTab.DEBATE,
+                        focusSymbol = syncedFocus,
+                        workbenchOpen = true,
+                        mixedStageActive = true,
+                        widgetDrawerVisible = false,
+                        expandedCardKey = null,
+                        showWidgetCatalogWindow = false,
+                        lightsOutDimmingActive = false,
+                    )
+                }
+                refreshNearStageCards()
+                if (_state.value.watchlistWeeklyTrends.size < _state.value.watchlist.size) {
+                    refreshWatchlistWeeklyTrends(forceFresh = false)
+                }
+                if (autoStartDebate) {
+                    startWeeklyDebate()
+                }
+            } else {
+                // Defensive recovery: never leave Shared-Space cockpit invisible if Stage transition is rejected
+                debateStageOpen = false
+                _state.update {
+                    it.copy(
+                        activeTopTab = SpatialTopTab.WATCHLIST,
+                        workbenchOpen = false,
+                        mixedStageActive = false,
+                    )
+                }
+                showBanner("进入 Full Space 推演空间失败，请重试")
+            }
         }
     }
 
     /**
-     * Safety net when the user exits the `推演` Stage via PICO system Home / Back gesture.
+     * Safety net when PICO OS backgrounds `ImmersiveDebateStage` (e.g., system dialog, PICO Home button)
+     * without destroying `SpatialStubActivity`: immediately restores Shared-Space `看板` visibility & touchability.
+     */
+    fun onStageBackgrounded(backgroundedTab: SpatialTopTab, navigator: SpatialNavigator) {
+        debateStageOpen = false
+        if (_state.value.activeTopTab == backgroundedTab) {
+            widgetRefreshJob?.cancel()
+            _state.update {
+                it.copy(
+                    activeTopTab = SpatialTopTab.WATCHLIST,
+                    workbenchOpen = false,
+                    mixedStageActive = false,
+                    widgetDrawerVisible = false,
+                    expandedCardKey = null,
+                    showWidgetCatalogWindow = false,
+                    lightsOutDimmingActive = false,
+                )
+            }
+            runCatching { navigator.closeWindowContainer(CONTAINER_DEBATE_REPORT, TAG_DEBATE_REPORT) }
+            runCatching { navigator.closeWindowContainer(CONTAINER_DEBATE_WORKBENCH, TAG_DEBATE_WORKBENCH) }
+            scope.launch {
+                runCatching { navigator.closeStage() }
+            }
+        }
+    }
+
+    /**
+     * Safety net when the user exits the `推演` Stage via PICO system Home / Back gesture (`onDispose`).
      */
     fun onStageDisposedExternally(disposedTab: SpatialTopTab, navigator: SpatialNavigator) {
         debateStageOpen = false
@@ -578,6 +730,9 @@ object WorkbenchStore {
         }
         if (active) {
             refreshNearStageCards()
+        if (_state.value.watchlistWeeklyTrends.size < _state.value.watchlist.size) {
+            refreshWatchlistWeeklyTrends(forceFresh = false)
+        }
             loadSpatialWidgets(refreshData = true)
             startWidgetAutoRefresh()
         } else {
@@ -638,9 +793,14 @@ object WorkbenchStore {
                         storeUrl = base,
                         hasGeminiKey = s.optBoolean("has_gemini_api_key", false),
                         geminiModel = s.optString("gemini_model", "gemini-4-carbon"),
-                        cleaningModel = s.optString("cleaning_gemini_model", "gemini-4-neon"),
+                        cleaningModel = s.optString("cleaning_gemini_model", "gemini-4-carbon"),
                         geminiProxy = s.optString("gemini_proxy", ""),
                         resolvedProvider = s.optString("resolved_provider", s.optString("reasoning_provider", "gemini")),
+                        resolvedStressProvider = s.optString(
+                            "resolved_stress_provider",
+                            s.optString("resolved_provider", s.optString("reasoning_provider", "gemini")),
+                        ),
+                        stressTesterProvider = s.optString("stress_tester_provider", "same"),
                         settingsValues = valuesMap,
                         configuredFlags = flagsMap,
                         providers = parsedProviders.ifEmpty { LlmProviderSpec.defaultCatalog() },
@@ -715,9 +875,54 @@ object WorkbenchStore {
                     refreshCenterMarketPanels()
                     refreshNewsFeed()
                     refreshNearStageCards()
+                    refreshWatchlistWeeklyTrends(forceFresh = false)
+                } else {
+                    val missingCharts = _state.value.marketBoards.any { b ->
+                        b.selectedSymbols.isNotEmpty() && b.marketPanels.any { !it.hasChartPayload(b.chartPeriod) }
+                    }
+                    if (missingCharts) {
+                        refreshCenterMarketPanels(onlyMissingOrStale = true)
+                    }
+                    if (_state.value.activeTopTab == SpatialTopTab.DEBATE ||
+                        _state.value.watchlistWeeklyTrends.size < _state.value.watchlist.size
+                    ) {
+                        refreshWatchlistWeeklyTrends(forceFresh = false)
+                    }
                 }
             }.onFailure { err ->
                 if (!silent) showBanner("自选行情刷新失败：${err.message}")
+            }
+        }
+    }
+
+    fun refreshWatchlistWeeklyTrends(forceFresh: Boolean = false) {
+        if (!isNetworkAvailable() && !forceFresh) return
+        val syms = _state.value.watchlist.map { it.symbol }.filter { it.isNotBlank() }
+        if (syms.isEmpty()) return
+        weeklyTrendJob?.cancel()
+        weeklyTrendJob = scope.launch {
+            val payload = JSONObject().apply {
+                put("symbols", JSONArray(syms))
+                put("fresh", forceFresh)
+            }
+            PythonBridge.call(appContext, "get_watchlist_weekly_trends", payload).onSuccess { data ->
+                val parsedMap = withContext(Dispatchers.Default) {
+                    val trObj = data.optJSONObject("trends") ?: JSONObject()
+                    val out = HashMap<String, WeeklyTrendSnap>()
+                    val keys = trObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        WeeklyTrendSnap.fromJson(trObj.optJSONObject(k))?.let { snap ->
+                            out[k] = snap
+                        }
+                    }
+                    out
+                }
+                if (parsedMap.isNotEmpty()) {
+                    _state.update { cur ->
+                        cur.copy(watchlistWeeklyTrends = cur.watchlistWeeklyTrends + parsedMap)
+                    }
+                }
             }
         }
     }
@@ -730,16 +935,19 @@ object WorkbenchStore {
      * Switches focus stock inside Full-Space `推演` Stage without mutating the hibernated Watchlist multi-board selection.
      */
     fun selectDebateFocusStock(symbol: String) {
-        if (symbol.isBlank() || symbol == _state.value.focusSymbol) return
+        if (symbol.isBlank()) return
+        val changed = symbol != _state.value.focusSymbol
         _state.update {
             it.copy(
                 focusSymbol = symbol,
-                expandedCardKey = null,
+                expandedCardKey = if (changed) null else it.expandedCardKey,
                 lightsOutDimmingActive = false,
             )
         }
         refreshNearStageCards()
-        refreshWidgetsData(forceFresh = false)
+        if (_state.value.watchlistWeeklyTrends.size < _state.value.watchlist.size) {
+            refreshWatchlistWeeklyTrends(forceFresh = false)
+        }
     }
 
     fun selectFocusStock(symbol: String) {
@@ -761,6 +969,9 @@ object WorkbenchStore {
         // Defer news refresh strictly past the 680ms spatial glide/merge so RightNewsScreen never contends on RenderThread!
         scheduleNewsFeedRefresh(delayMs = 760L)
         refreshNearStageCards()
+        if (_state.value.watchlistWeeklyTrends.size < _state.value.watchlist.size) {
+            refreshWatchlistWeeklyTrends(forceFresh = false)
+        }
         if (_state.value.mixedStageActive && _state.value.spatialWidgets.any { it.bindMode == "FOLLOW_FOCUS" }) {
             refreshWidgetsData(forceFresh = false)
         }
@@ -775,30 +986,9 @@ object WorkbenchStore {
         prewarmPanelsJob?.cancel()
         val cur = _state.value
 
-        // In `推演` mode, clicking any stock in Left Watchlist behaves like desktop single-stock focus:
-        // switches both Center Main Chart and the floating Debate Cards directly to that stock with 0 height jump!
+        // In Full-Space `推演` Stage, never overwrite hibernated Shared-Space multi-board `selectedSymbols`
         if (cur.activeTopTab == SpatialTopTab.DEBATE) {
-            val targetId = cur.marketBoards.firstOrNull { it.boardId == cur.activeMarketScreenId }?.boardId
-                ?: cur.marketBoards.first().boardId
-            val nextBoards = cur.marketBoards.map { b ->
-                when {
-                    b.boardId == targetId -> b.copy(selectedSymbols = listOf(symbol))
-                    symbol in b.selectedSymbols -> b.copy(selectedSymbols = b.selectedSymbols - symbol)
-                    else -> b
-                }
-            }
-            val focusChanged = cur.focusSymbol != symbol
-            _state.update { stateNow ->
-                val updated = stateNow.copy(
-                    marketBoards = nextBoards,
-                    focusSymbol = symbol,
-                    expandedCardKey = if (focusChanged) null else stateNow.expandedCardKey,
-                    lightsOutDimmingActive = false,
-                )
-                hydrateAllBoardsInstant(updated)
-            }
-            refreshCenterMarketPanels(onlyMissingOrStale = true)
-            refreshNearStageCards()
+            selectDebateFocusStock(symbol)
             return
         }
 
@@ -851,6 +1041,9 @@ object WorkbenchStore {
         if (nextFocus != cur.focusSymbol) {
             if (_state.value.activeTopTab == SpatialTopTab.DEBATE || _state.value.workbenchOpen) {
                 refreshNearStageCards()
+        if (_state.value.watchlistWeeklyTrends.size < _state.value.watchlist.size) {
+            refreshWatchlistWeeklyTrends(forceFresh = false)
+        }
             }
             if (_state.value.mixedStageActive && _state.value.spatialWidgets.any { it.bindMode == "FOLLOW_FOCUS" }) {
                 refreshWidgetsData(forceFresh = false)
@@ -1290,7 +1483,7 @@ object WorkbenchStore {
         }
     }
 
-    private const val ENABLE_DEBATE_MOCK_PREVIEW = true
+    private const val ENABLE_DEBATE_MOCK_PREVIEW = false
     private val dismissedMockPreviewKeys = java.util.Collections.synchronizedSet(HashSet<String>())
 
     fun deletePredictionRecord(predictionId: Int) {
@@ -1327,6 +1520,9 @@ object WorkbenchStore {
                 refreshWatchlist(silent = true)
                 refreshCenterMarketPanels(onlyMissingOrStale = true)
                 refreshNearStageCards()
+        if (_state.value.watchlistWeeklyTrends.size < _state.value.watchlist.size) {
+            refreshWatchlistWeeklyTrends(forceFresh = false)
+        }
                 showBanner("已删除该条推演记录")
             }.onFailure { err ->
                 showBanner("删除失败：${err.message}")
@@ -1469,6 +1665,8 @@ object WorkbenchStore {
                 expectedHighPct = 6.4,
                 supportPrice = r2(p * 0.98),
                 resistancePrice = r2(p * 1.065),
+                expectedReturnPct = 2.68,
+                payoffAsymmetryRatio = 2.85,
                 confidence = 81,
                 reviewed = false,
                 createdAt = "2026-12-17 15:20",
@@ -1482,6 +1680,8 @@ object WorkbenchStore {
                 expectedHighPct = 3.5,
                 supportPrice = r2(p * 0.968),
                 resistancePrice = r2(p * 1.038),
+                expectedReturnPct = 0.24,
+                payoffAsymmetryRatio = 1.18,
                 confidence = 70,
                 reviewed = true,
                 createdAt = "2026-12-09 15:40",
@@ -1495,6 +1695,8 @@ object WorkbenchStore {
                 expectedHighPct = 1.2,
                 supportPrice = r2(p * 0.945),
                 resistancePrice = r2(p * 1.015),
+                expectedReturnPct = -2.35,
+                payoffAsymmetryRatio = 0.42,
                 confidence = 75,
                 reviewed = true,
                 createdAt = "2026-11-29 19:10",
@@ -1508,9 +1710,71 @@ object WorkbenchStore {
                 expectedHighPct = 4.8,
                 supportPrice = r2(p * 0.955),
                 resistancePrice = r2(p * 1.05),
+                expectedReturnPct = 1.54,
+                payoffAsymmetryRatio = 1.96,
                 confidence = 76,
                 reviewed = true,
                 createdAt = "2026-11-22 20:45",
+            ),
+            VersionMeta(
+                id = -9461,
+                weekLabel = "2026-W46",
+                version = 1,
+                lightsRating = "亮灯冲锋",
+                expectedLowPct = -1.8,
+                expectedHighPct = 5.9,
+                supportPrice = r2(p * 0.942),
+                resistancePrice = r2(p * 1.045),
+                expectedReturnPct = 2.31,
+                payoffAsymmetryRatio = 2.48,
+                confidence = 79,
+                reviewed = true,
+                createdAt = "2026-11-15 19:30",
+            ),
+            VersionMeta(
+                id = -9451,
+                weekLabel = "2026-W45",
+                version = 1,
+                lightsRating = "留灯观望",
+                expectedLowPct = -3.0,
+                expectedHighPct = 3.1,
+                supportPrice = r2(p * 0.930),
+                resistancePrice = r2(p * 1.022),
+                expectedReturnPct = 0.05,
+                payoffAsymmetryRatio = 1.03,
+                confidence = 68,
+                reviewed = true,
+                createdAt = "2026-11-08 18:15",
+            ),
+            VersionMeta(
+                id = -9441,
+                weekLabel = "2026-W44",
+                version = 1,
+                lightsRating = "小吃一口",
+                expectedLowPct = -1.9,
+                expectedHighPct = 4.4,
+                supportPrice = r2(p * 0.925),
+                resistancePrice = r2(p * 1.032),
+                expectedReturnPct = 1.28,
+                payoffAsymmetryRatio = 1.78,
+                confidence = 74,
+                reviewed = true,
+                createdAt = "2026-11-01 20:05",
+            ),
+            VersionMeta(
+                id = -9431,
+                weekLabel = "2026-W43",
+                version = 1,
+                lightsRating = "关灯预警",
+                expectedLowPct = -4.8,
+                expectedHighPct = 1.5,
+                supportPrice = r2(p * 0.910),
+                resistancePrice = r2(p * 0.998),
+                expectedReturnPct = -1.92,
+                payoffAsymmetryRatio = 0.51,
+                confidence = 77,
+                reviewed = true,
+                createdAt = "2026-10-25 19:50",
             ),
         ).filterNot { "${rawStage.symbol}:${it.id}" in dismissedMockPreviewKeys }
 
@@ -1690,6 +1954,9 @@ object WorkbenchStore {
                         }
                     } else {
                         refreshNearStageCards()
+        if (_state.value.watchlistWeeklyTrends.size < _state.value.watchlist.size) {
+            refreshWatchlistWeeklyTrends(forceFresh = false)
+        }
                         showBanner("推演中断：${run.errorMessage}")
                     }
                     break
@@ -1720,6 +1987,33 @@ object WorkbenchStore {
             }.onFailure { err ->
                 _state.update { it.copy(busyActionLabel = null) }
                 showBanner("周中快检失败：${err.message}")
+            }
+        }
+    }
+
+    fun runMidweekRevision(userNote: String = "") {
+        val pid = _state.value.nearStage?.selectedPredictionId ?: return
+        scope.launch {
+            _state.update {
+                it.copy(
+                    busyActionLabel = "正在结合盘中最新异动更新本周推演版本...",
+                    lightsOutDimmingActive = false,
+                )
+            }
+            val payload = JSONObject().apply {
+                put("prediction_id", pid)
+                put("user_note", userNote)
+            }
+            PythonBridge.call(appContext, "run_midweek_revise", payload).onSuccess { data ->
+                val newPredId = data.optJSONObject("prediction")?.optInt("id", pid) ?: pid
+                _state.update { it.copy(busyActionLabel = null, expandedCardKey = "VERDICT") }
+                loadSettings()
+                refreshWatchlist(silent = true)
+                refreshNearStageCards(predictionId = newPredId)
+                showBanner("已生成本周最新版推演报告")
+            }.onFailure { err ->
+                _state.update { it.copy(busyActionLabel = null) }
+                showBanner("更新推演失败：${err.message}")
             }
         }
     }
@@ -1848,6 +2142,9 @@ object WorkbenchStore {
                 refreshCenterMarketPanels(onlyMissingOrStale = true)
                 scheduleNewsFeedRefresh(delayMs = 150L)
                 refreshNearStageCards()
+        if (_state.value.watchlistWeeklyTrends.size < _state.value.watchlist.size) {
+            refreshWatchlistWeeklyTrends(forceFresh = false)
+        }
                 showBanner("已从自选移除 $targetName ($symbol)")
             }.onFailure { err ->
                 showBanner("删去自选失败：${err.message}")
@@ -1872,6 +2169,9 @@ object WorkbenchStore {
                 _state.update { it.copy(showTradeModalSymbol = null) }
                 refreshWatchlist()
                 refreshNearStageCards()
+        if (_state.value.watchlistWeeklyTrends.size < _state.value.watchlist.size) {
+            refreshWatchlistWeeklyTrends(forceFresh = false)
+        }
                 showBanner("已记账：$symbol $tradeType ${shares.toInt()}股 @ $price")
             }.onFailure { err ->
                 showBanner("记账校验未通过：${err.message}")
@@ -2051,74 +2351,157 @@ object WorkbenchStore {
         }
     }
 
+    fun registerOrLoginCloudAccount(
+        isRegister: Boolean,
+        email: String,
+        password: String,
+        onResult: ((Boolean, String?) -> Unit)? = null,
+    ) {
+        scope.launch {
+            val action = if (isRegister) "cloud_register" else "cloud_login"
+            val payload = JSONObject().apply {
+                put("email", email.trim())
+                put("password", password)
+                put("cloud_base_url", _state.value.cloudAccount.baseUrl)
+            }
+            PythonBridge.call(appContext, action, payload).onSuccess { data ->
+                loadSettings()
+                val user = data.optJSONObject("user")
+                val bal = user?.optInt("balance_credits", 0) ?: 0
+                showBanner(
+                    if (isRegister) "注册成功！已登录 ${user?.optString("email")}（余额 $bal 点）"
+                    else "已登录 ${user?.optString("email")}（余额 $bal 点）",
+                )
+                onResult?.invoke(true, null)
+            }.onFailure { err ->
+                onResult?.invoke(false, err.message ?: "请求失败，请检查网络连接")
+            }
+        }
+    }
+
+    fun refreshCloudAccount() {
+        scope.launch {
+            PythonBridge.call(appContext, "cloud_refresh_me").onSuccess { data ->
+                loadSettings()
+                if (data.optBoolean("logged_in", false)) {
+                    val bal = data.optJSONObject("user")?.optInt("balance_credits", 0) ?: 0
+                    showBanner("内测额度已刷新：$bal 点")
+                }
+            }.onFailure { err ->
+                showBanner("刷新失败：${err.message}")
+            }
+        }
+    }
+
+    fun toggleCloudComputeMode() {
+        scope.launch {
+            val cloud = _state.value.cloudAccount
+            if (!cloud.loggedIn) {
+                showBanner("请先注册或登录内测账号")
+                return@launch
+            }
+            val nextMode = if (cloud.computeMode == "cloud") "byok" else "cloud"
+            if (nextMode == "cloud" && cloud.balanceCredits <= 0) {
+                showBanner("已登记内测，未来一周请留意邮件邀请获取额度后再启用")
+                return@launch
+            }
+            val values = JSONObject().put("compute_mode", nextMode)
+            PythonBridge.call(appContext, "update_settings", JSONObject().put("values", values)).onSuccess {
+                loadSettings()
+                showBanner(if (nextMode == "cloud") "已切换为内测 Token 模式" else "已切回自备 API Key 模式")
+            }.onFailure { err ->
+                showBanner("切换失败：${err.message}")
+            }
+        }
+    }
+
     fun logoutCloud() {
         scope.launch {
             PythonBridge.call(appContext, "cloud_logout").onSuccess {
                 loadSettings()
-                showBanner("已退出云算力账号，切回本地 BYOK 模式")
+                showBanner("已退出内测账号，切回自备 API Key 模式")
             }
         }
+    }
+
+    private fun formatVerifyResultsError(results: JSONObject): String {
+        val lines = ArrayList<String>(4)
+        listOf(
+            "主推理模型" to results.optJSONObject("gemini"),
+            "压力测试模型" to results.optJSONObject("stress_tester"),
+            "辅助清洗模型" to results.optJSONObject("deepseek"),
+            "原生联网检索" to results.optJSONObject("bocha"),
+        ).forEach { (fallbackLabel, obj) ->
+            if (obj != null && !obj.optBoolean("ok", false)) {
+                val lbl = obj.optString("label", fallbackLabel).ifBlank { fallbackLabel }
+                val msg = obj.optString("message", "连接验证失败")
+                lines.add("• $lbl：$msg")
+            }
+        }
+        return if (lines.isNotEmpty()) lines.joinToString("\n") else "连接验证失败，请检查 API Key 与网关配置"
     }
 
     fun verifyAndSaveProviderSettings(
         spec: LlmProviderSpec,
         apiKey: String,
-        reasoningModel: String,
-        fastModel: String,
+        unifiedModel: String,
         baseUrl: String,
         proxy: String = "",
         enableSearch: Boolean = true,
+        onSaved: (() -> Unit)? = null,
     ) {
         scope.launch {
             _state.update { it.copy(verifyingSettings = true, settingsVerifyError = null) }
-            val rModelClean = reasoningModel.trim().ifEmpty { spec.reasoningModels.firstOrNull()?.id ?: "" }
-            val fModelClean = fastModel.trim().ifEmpty { spec.fastModels.firstOrNull()?.id ?: rModelClean }
+            val mClean = unifiedModel.trim().ifEmpty { spec.unifiedModels().firstOrNull()?.id ?: "" }
             val baseClean = baseUrl.trim().ifEmpty { spec.defaultBaseUrl }
+
+            val curCloud = _state.value.cloudAccount
+            val curActivePid = curCloud.resolvedProvider
+            val curPrimarySpec = curCloud.providers.firstOrNull { it.id == curActivePid }
+            val hasActivePrimaryConfigured = curPrimarySpec != null && curCloud.isProviderConfigured(curPrimarySpec)
+            val shouldActivateAsPrimary = !hasActivePrimaryConfigured || curActivePid == spec.id
+
             val values = JSONObject().apply {
-                put("compute_mode", "byok")
-                put("reasoning_provider", spec.id)
-                put("cleaning_provider", spec.id)
-                put(spec.reasoningModelField, rModelClean)
-                put(spec.fastModelField, fModelClean)
+                put(spec.reasoningModelField, mClean)
+                put(spec.fastModelField, mClean)
                 put(spec.baseUrlField, baseClean)
                 put(spec.proxyField, proxy.trim())
                 put(spec.enableSearchField, if (enableSearch) "true" else "false")
-                put("search_provider", if (enableSearch) spec.searchProviderId else "disabled")
                 if (apiKey.isNotBlank()) {
                     put(spec.apiKeyField, apiKey.trim())
+                }
+                if (shouldActivateAsPrimary) {
+                    put("compute_mode", "byok")
+                    put("reasoning_provider", spec.id)
+                    put("cleaning_provider", spec.id)
+                    put("search_provider", if (enableSearch) spec.searchProviderId else "disabled")
                 }
                 if (spec.id == "gemini") {
                     put("cleaning_gemini_api_key", "")
                     put("search_gemini_api_key", "")
-                    put("search_gemini_model", fModelClean)
+                    put("cleaning_gemini_model", mClean)
+                    put("search_gemini_model", mClean)
                 } else if (spec.id == "deepseek") {
-                    put("deepseek_model", fModelClean)
+                    put("deepseek_model", mClean)
                 }
             }
             val req = JSONObject()
                 .put("values", values)
                 .put("verify", true)
+                .put("verify_provider_id", spec.id)
 
             PythonBridge.call(appContext, "verify_and_save_settings", req).onSuccess { data ->
                 val ok = data.optBoolean("ok", false) && data.optBoolean("saved", false)
                 if (ok) {
                     loadSettings()
-                    _state.update { it.copy(verifyingSettings = false, settingsVerifyError = null, showSettingsModal = false) }
-                    showBanner("${spec.name} 全链路连接正常，已保存启用")
+                    _state.update { it.copy(verifyingSettings = false, settingsVerifyError = null) }
+                    onSaved?.invoke()
+                    showBanner(
+                        if (shouldActivateAsPrimary) "${spec.name} ($mClean) 已保存"
+                        else "${spec.name} API 已保存（可在右上角「⋯ → 模型选择」切换）",
+                    )
                 } else {
-                    val results = data.optJSONObject("results") ?: JSONObject()
-                    val lines = ArrayList<String>(3)
-                    listOf(
-                        "主推理模型" to results.optJSONObject("gemini"),
-                        "轻量清洗快检" to results.optJSONObject("deepseek"),
-                        "联网搜索链路" to results.optJSONObject("bocha"),
-                    ).forEach { (label, obj) ->
-                        if (obj != null && !obj.optBoolean("ok", false)) {
-                            val msg = obj.optString("message", "连接验证失败")
-                            lines.add("• $label：$msg")
-                        }
-                    }
-                    val errSummary = if (lines.isNotEmpty()) lines.joinToString("\n") else "连接验证失败，请检查 API Key 与网关配置"
+                    val errSummary = formatVerifyResultsError(data.optJSONObject("results") ?: JSONObject())
                     _state.update { it.copy(verifyingSettings = false, settingsVerifyError = errSummary) }
                 }
             }.onFailure { err ->
@@ -2128,6 +2511,76 @@ object WorkbenchStore {
                         settingsVerifyError = "验证请求异常：${err.message ?: "请检查网络连接"}",
                     )
                 }
+            }
+        }
+    }
+
+    fun verifyAndSaveRoleRouting(
+        primaryProviderId: String,
+        stressProviderId: String,
+        onSaved: (() -> Unit)? = null,
+    ) {
+        scope.launch {
+            val cloud = _state.value.cloudAccount
+            val pSpec = cloud.findProvider(primaryProviderId)
+            val sSpec = cloud.findProvider(stressProviderId.ifBlank { pSpec.id })
+            _state.update { it.copy(verifyingSettings = true, settingsVerifyError = null) }
+            val values = JSONObject().apply {
+                put("compute_mode", "byok")
+                put("reasoning_provider", pSpec.id)
+                put("cleaning_provider", pSpec.id)
+                put("search_provider", pSpec.searchProviderId.ifBlank { "native_search" })
+                put("stress_tester_provider", if (sSpec.id == pSpec.id) "same" else sSpec.id)
+            }
+            val req = JSONObject()
+                .put("values", values)
+                .put("verify", true)
+
+            PythonBridge.call(appContext, "verify_and_save_settings", req).onSuccess { data ->
+                val ok = data.optBoolean("ok", false) && data.optBoolean("saved", false)
+                if (ok) {
+                    loadSettings()
+                    _state.update { it.copy(verifyingSettings = false, settingsVerifyError = null) }
+                    onSaved?.invoke()
+                    showBanner(
+                        if (sSpec.id != pSpec.id) "已启用异构交叉压测：主推理 ${pSpec.name} × 压测 ${sSpec.name}"
+                        else "已切换至 ${pSpec.name} 全流程推演",
+                    )
+                } else {
+                    val errSummary = formatVerifyResultsError(data.optJSONObject("results") ?: JSONObject())
+                    _state.update { it.copy(verifyingSettings = false, settingsVerifyError = errSummary) }
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        verifyingSettings = false,
+                        settingsVerifyError = "验证请求异常：${err.message ?: "请检查网络连接"}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveTradingFees(
+        commissionRate: String,
+        minCommission: String,
+        stampDutyRate: String,
+        transferFeeRate: String,
+        onSaved: (() -> Unit)? = null,
+    ) {
+        scope.launch {
+            val values = JSONObject().apply {
+                put("default_commission_rate", commissionRate.trim().ifEmpty { "0.00025" })
+                put("min_commission", minCommission.trim().ifEmpty { "5.0" })
+                put("stamp_duty_rate", stampDutyRate.trim().ifEmpty { "0.0005" })
+                put("transfer_fee_rate", transferFeeRate.trim().ifEmpty { "0.00001" })
+            }
+            PythonBridge.call(appContext, "update_settings", JSONObject().put("values", values)).onSuccess {
+                loadSettings()
+                onSaved?.invoke()
+                showBanner("交易费率设置已保存")
+            }.onFailure { err ->
+                showBanner("保存费率失败：${err.message}")
             }
         }
     }

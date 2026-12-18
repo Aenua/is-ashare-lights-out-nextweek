@@ -79,10 +79,10 @@ import java.util.Locale
 import kotlin.math.min
 
 // Exact 1:1 Desktop `.pred-card` proportions (`174 × 228 px`, `border-radius: 14px`, tight `10.dp` gap)
-private val DESKTOP_CARD_WIDTH = 176.dp
-private val DESKTOP_CARD_HEIGHT = 230.dp
-private val DESKTOP_CARD_GAP = 10.dp
-private val DESKTOP_CARD_RADIUS = 14.dp
+internal val DESKTOP_CARD_WIDTH = 176.dp
+internal val DESKTOP_CARD_HEIGHT = 230.dp
+internal val DESKTOP_CARD_GAP = 10.dp
+internal val DESKTOP_CARD_RADIUS = 14.dp
 private val DECK_OUTER_FIXED_WIDTH = 1136.dp  // Immutable outer Dialog width (0 `PXR-HWUI: Resize` frames!)
 private val DECK_OUTER_FIXED_HEIGHT = 278.dp  // Immutable outer Dialog height (28dp header + 8dp gap + 230dp cards + 12dp hover room)
 private val DECK_MAX_VIEWPORT_WIDTH = 1106.dp // 6 cards side-by-side (`6 * 176 + 5 * 10 = 1106.dp`)
@@ -359,7 +359,7 @@ fun SpatialDebateCarouselScreen(
 }
 
 @Composable
-private fun FloatingCloseDeckButton(onClick: () -> Unit) {
+internal fun FloatingCloseDeckButton(onClick: () -> Unit) {
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -412,16 +412,20 @@ private fun FloatingCloseDeckButton(onClick: () -> Unit) {
  * - Bottom `.pred-focus-trigger` capsule with crisp vector pencil icon.
  */
 @Composable
-private fun FlatDesktopLaunchCard(
+internal fun FlatDesktopLaunchCard(
     isRunning: Boolean,
     focusTag: String,
     onStartDebate: () -> Unit,
     onToggleFocusPresets: () -> Unit,
+    isCenterFocus: Boolean = false,
+    interactive: Boolean = true,
 ) {
     val density = LocalDensity.current.density
     val cardInteraction = remember { MutableInteractionSource() }
-    val isHovered by cardInteraction.collectIsHoveredAsState()
-    val isPressed by cardInteraction.collectIsPressedAsState()
+    val rawHovered by cardInteraction.collectIsHoveredAsState()
+    val rawPressed by cardInteraction.collectIsPressedAsState()
+    val isHovered = interactive && rawHovered
+    val isPressed = interactive && rawPressed
 
     val hoverLiftPx by animateFloatAsState(
         targetValue = if (isHovered && !isRunning && !isPressed) -2.5f * density else 0f,
@@ -471,6 +475,7 @@ private fun FlatDesktopLaunchCard(
     val borderColor = when {
         isRunning -> Color(0x5993C5FD)
         isHovered -> Color(0x5793C5FD)
+        isCenterFocus -> Color(0x4793C5FD)
         else -> Color(0x26FFFFFF)
     }
 
@@ -485,13 +490,19 @@ private fun FlatDesktopLaunchCard(
             .clip(shape)
             .background(bgBrush)
             .border(1.dp, borderColor, shape)
-            .clickable(
-                interactionSource = cardInteraction,
-                indication = null,
-                enabled = !isRunning,
-                onClick = onStartDebate,
+            .then(
+                if (interactive) {
+                    Modifier.clickable(
+                        interactionSource = cardInteraction,
+                        indication = null,
+                        enabled = !isRunning,
+                        onClick = onStartDebate,
+                    )
+                } else {
+                    Modifier
+                }
             )
-            .semantics { contentDescription = "发起新推演" }
+            .semantics { contentDescription = if (interactive) "发起新推演" else "推演起始卡" }
             .padding(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
@@ -574,9 +585,11 @@ private fun FlatDesktopLaunchCard(
         }
 
         // `.pred-focus-trigger`
+        if (interactive || focusTag.isNotBlank()) {
         val hasFocus = focusTag.isNotBlank()
         val focusInteraction = remember { MutableInteractionSource() }
-        val focusHovered by focusInteraction.collectIsHoveredAsState()
+        val rawFocusHovered by focusInteraction.collectIsHoveredAsState()
+        val focusHovered = interactive && rawFocusHovered
         val pillShape = RoundedCornerShape(999.dp)
         Row(
             modifier = Modifier
@@ -598,11 +611,17 @@ private fun FlatDesktopLaunchCard(
                     },
                     pillShape,
                 )
-                .clickable(
-                    interactionSource = focusInteraction,
-                    indication = null,
-                    enabled = !isRunning,
-                    onClick = onToggleFocusPresets,
+                .then(
+                    if (interactive) {
+                        Modifier.clickable(
+                            interactionSource = focusInteraction,
+                            indication = null,
+                            enabled = !isRunning,
+                            onClick = onToggleFocusPresets,
+                        )
+                    } else {
+                        Modifier
+                    }
                 )
                 .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -640,6 +659,9 @@ private fun FlatDesktopLaunchCard(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        } else {
+            Spacer(modifier = Modifier.height(2.dp))
+        }
     }
 }
 
@@ -649,11 +671,13 @@ private fun FlatDesktopLaunchCard(
  *   current stage label, live `已用时 MM:SS` timer, and top-right `✕` dismiss on failed runs.
  */
 @Composable
-private fun FlatDesktopRunningCard(
+internal fun FlatDesktopRunningCard(
     run: DebateRunSnap,
     doneRatingTone: String?,
     onClick: () -> Unit,
     onDismiss: (() -> Unit)?,
+    isCenterFocus: Boolean = false,
+    interactive: Boolean = true,
 ) {
     val density = LocalDensity.current.density
     val isError = run.status == "FAILED"
@@ -696,8 +720,10 @@ private fun FlatDesktopRunningCard(
     }
 
     val interactionSource = remember { MutableInteractionSource() }
-    val isHovered by interactionSource.collectIsHoveredAsState()
-    val isPressed by interactionSource.collectIsPressedAsState()
+    val rawHovered by interactionSource.collectIsHoveredAsState()
+    val rawPressed by interactionSource.collectIsPressedAsState()
+    val isHovered = interactive && rawHovered
+    val isPressed = interactive && rawPressed
 
     val hoverLiftPx by animateFloatAsState(
         targetValue = if (isHovered && !isPressed) -2.5f * density else 0f,
@@ -710,7 +736,7 @@ private fun FlatDesktopRunningCard(
         isError -> if (isHovered) Color(0x8FE25352) else Color(0x57E25352)
         isDone && doneRatingTone == "bull" -> AppColors.bullRedBorder
         isDone && doneRatingTone == "bear" -> AppColors.bearGreenBorder
-        isHovered -> Color(0x7093C5FD)
+        isHovered || isCenterFocus -> Color(0x7093C5FD)
         else -> Color(0x3D93C5FD)
     }
 
@@ -744,10 +770,16 @@ private fun FlatDesktopRunningCard(
             .clip(shape)
             .background(Brush.verticalGradient(listOf(Color(0xFF292B33), Color(0xFF202228))))
             .border(1.dp, borderCol, shape)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick,
+            .then(
+                if (interactive) {
+                    Modifier.clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = onClick,
+                    )
+                } else {
+                    Modifier
+                }
             ),
     ) {
         // `.pred-fill-layer`
@@ -831,7 +863,7 @@ private fun FlatDesktopRunningCard(
                     )
                 }
 
-                if (onDismiss != null) {
+                if (onDismiss != null && interactive) {
                     Box(
                         modifier = Modifier
                             .size(20.dp)
@@ -923,7 +955,7 @@ private fun FlatDesktopRunningCard(
  * - `.pred-card-footer`: 3 crisp desktop SVG-equivalent vector icon buttons (`周中快检`, `更新推演`, `周末复盘`).
  */
 @Composable
-private fun FlatDesktopHistoryCard(
+internal fun FlatDesktopHistoryCard(
     symbol: String,
     ver: VersionMeta,
     isSelectedReport: Boolean,
@@ -933,12 +965,17 @@ private fun FlatDesktopHistoryCard(
     onQuickMidweekCheck: () -> Unit,
     onQuickReviseDebate: () -> Unit,
     onQuickWeekendReview: () -> Unit,
+    isCenterFocus: Boolean = false,
+    isDemoPreview: Boolean = false,
+    interactive: Boolean = true,
 ) {
     val density = LocalDensity.current.density
     val tone = AppColors.ratingTone(ver.lightsRating)
     val interactionSource = remember { MutableInteractionSource() }
-    val isHovered by interactionSource.collectIsHoveredAsState()
-    val isPressed by interactionSource.collectIsPressedAsState()
+    val rawHovered by interactionSource.collectIsHoveredAsState()
+    val rawPressed by interactionSource.collectIsPressedAsState()
+    val isHovered = interactive && rawHovered
+    val isPressed = interactive && rawPressed
 
     val hoverLiftPx by animateFloatAsState(
         targetValue = if (isHovered && !isPressed) -2.5f * density else 0f,
@@ -964,6 +1001,7 @@ private fun FlatDesktopHistoryCard(
     val borderCol = when {
         isScanning -> Color(0x7A93C5FD)
         isSelectedReport -> Color(0x8093C5FD)
+        isCenterFocus -> Color(0x4DFFFFFF)
         isHovered -> Color(0x3DFFFFFF)
         else -> Color(0x1FFFFFFF)
     }
@@ -990,10 +1028,16 @@ private fun FlatDesktopHistoryCard(
             .clip(shape)
             .background(cardBg)
             .border(1.dp, borderCol, shape)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onOpenReport,
+            .then(
+                if (interactive) {
+                    Modifier.clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = onOpenReport,
+                    )
+                } else {
+                    Modifier
+                }
             ),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -1020,21 +1064,44 @@ private fun FlatDesktopHistoryCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(Color(0x26FFFFFF))
-                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = "v${ver.version}",
-                            style = PicoTheme.typography.bodyTiny.copy(
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = FontFamily.Monospace,
-                            ),
-                            color = AppColors.textPrimary,
-                        )
+                        if (isDemoPreview) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Color(0x3360A5FA))
+                                    .border(0.8.dp, Color(0x5993C5FD), RoundedCornerShape(999.dp))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                            ) {
+                                Text(
+                                    text = "预览",
+                                    style = PicoTheme.typography.bodyTiny.copy(
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = Color(0xFFBFDBFE),
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color(0x26FFFFFF))
+                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                text = "v${ver.version}",
+                                style = PicoTheme.typography.bodyTiny.copy(
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                ),
+                                color = AppColors.textPrimary,
+                            )
+                        }
                     }
                 }
 
@@ -1082,10 +1149,10 @@ private fun FlatDesktopHistoryCard(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(11.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
                 // `.pred-card-levels`
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.5.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1130,43 +1197,112 @@ private fun FlatDesktopHistoryCard(
 
                 Spacer(modifier = Modifier.weight(1f))
 
-                // 3. `.pred-card-footer`
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(Color(0x14FFFFFF))
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-
-                if (isScanning) {
+                if (!interactive) {
+                    // Full Space 推演卡底部区域：数学期望 E[R] 与 赔率比
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(24.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = if (scanningLabel.contains("复盘")) "周末复盘中..." else "周中快检中...",
-                            style = PicoTheme.typography.bodyTiny.copy(
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            color = Color(0xFFBFDBFE),
-                            maxLines = 1,
-                        )
+                            .height(1.dp)
+                            .background(Color(0x16FFFFFF)),
+                    )
+                    Spacer(modifier = Modifier.height(7.dp))
+                    val erVal = ver.expectedReturnPct
+                    val erStr = if (erVal != null) fmtPctSigned(erVal) else "--"
+                    val erColor = when {
+                        erVal == null -> AppColors.textMuted
+                        erVal > 0.15 -> AppColors.bullRed
+                        erVal < -0.15 -> AppColors.bearGreen
+                        else -> AppColors.textPrimary
+                    }
+                    val prVal = ver.payoffAsymmetryRatio
+                    val prStr = if (prVal != null) String.format(Locale.US, "%.2fx", prVal) else "--"
+                    val prColor = when {
+                        prVal == null -> AppColors.textMuted
+                        prVal >= 1.25 -> AppColors.bullRed
+                        prVal <= 0.80 -> AppColors.bearGreen
+                        else -> AppColors.textPrimary
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.5.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "数学期望",
+                                style = PicoTheme.typography.bodyTiny.copy(fontSize = 11.5.sp),
+                                color = Color(0x7AEBEBF5),
+                            )
+                            Text(
+                                text = erStr,
+                                style = PicoTheme.typography.bodyTiny.copy(
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = FontFamily.Monospace,
+                                ),
+                                color = erColor,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "赔率比",
+                                style = PicoTheme.typography.bodyTiny.copy(fontSize = 11.5.sp),
+                                color = Color(0x7AEBEBF5),
+                            )
+                            Text(
+                                text = prStr,
+                                style = PicoTheme.typography.bodyTiny.copy(
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = FontFamily.Monospace,
+                                ),
+                                color = prColor,
+                            )
+                        }
                     }
                 } else {
-                    Row(
+                    // 3. `.pred-card-footer`
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(24.dp),
-                        horizontalArrangement = Arrangement.SpaceAround,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        DesktopFooterIconButton(kind = FooterIconKind.MIDWEEK_CHECK, onClick = onQuickMidweekCheck)
-                        DesktopFooterIconButton(kind = FooterIconKind.REVISE_DEBATE, isWarnHover = true, onClick = onQuickReviseDebate)
-                        DesktopFooterIconButton(kind = FooterIconKind.WEEKEND_REVIEW, onClick = onQuickWeekendReview)
+                            .height(1.dp)
+                            .background(Color(0x14FFFFFF))
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    if (isScanning) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (scanningLabel.contains("复盘")) "周末复盘中..." else "周中快检中...",
+                                style = PicoTheme.typography.bodyTiny.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = Color(0xFFBFDBFE),
+                                maxLines = 1,
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(24.dp),
+                            horizontalArrangement = Arrangement.SpaceAround,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            DesktopFooterIconButton(kind = FooterIconKind.MIDWEEK_CHECK, onClick = onQuickMidweekCheck)
+                            DesktopFooterIconButton(kind = FooterIconKind.REVISE_DEBATE, isWarnHover = true, onClick = onQuickReviseDebate)
+                            DesktopFooterIconButton(kind = FooterIconKind.WEEKEND_REVIEW, onClick = onQuickWeekendReview)
+                        }
                     }
                 }
             }

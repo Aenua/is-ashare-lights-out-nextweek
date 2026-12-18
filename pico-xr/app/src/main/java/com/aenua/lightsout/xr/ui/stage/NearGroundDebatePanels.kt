@@ -76,11 +76,15 @@ private fun parseEditorialPoints(arr: JSONArray?): List<EditorialPoint> {
                     .ifBlank { item.optString("question") }
                     .ifBlank { item.optString("title") }
                 val body = item.optString("detail")
+                    .ifBlank { item.optString("reasoning") }
                     .ifBlank { item.optString("evidence") }
+                    .ifBlank { item.optString("rebuttal") }
                     .ifBlank { item.optString("answer") }
                     .ifBlank { item.optString("verdict") }
                     .ifBlank { item.optString("summary") }
-                val refs = item.optJSONArray("evidence_ids") ?: item.optJSONArray("citations")
+                val refs = item.optJSONArray("evidence_ids")
+                    ?: item.optJSONArray("evidence_refs")
+                    ?: item.optJSONArray("citations")
                 val cits = if (refs != null && refs.length() > 0) {
                     (0 until refs.length()).mapNotNull { idx ->
                         refs.optString(idx).trim().takeIf { it.isNotEmpty() }
@@ -1539,6 +1543,35 @@ fun NearGroundExpandedDetailPanel(
     onSelectVersion: (Int) -> Unit = {},
     onDeleteCurrentVersion: ((Int) -> Unit)? = null,
     onRunMidweekCheck: () -> Unit,
+    onRunMidweekRevise: () -> Unit = {},
+    onRunWeekendReview: () -> Unit,
+    onClose: () -> Unit,
+) {
+    OnlinePredictionReportPanel(
+        nearStage = nearStage,
+        expandedCardKey = expandedCardKey,
+        busyLabel = busyLabel,
+        onSelectCardKey = onSelectCardKey,
+        onSelectVersion = onSelectVersion,
+        onDeleteCurrentVersion = onDeleteCurrentVersion,
+        onRunMidweekCheck = onRunMidweekCheck,
+        onRunMidweekRevise = onRunMidweekRevise,
+        onRunWeekendReview = onRunWeekendReview,
+        onClose = onClose,
+    )
+    return
+}
+
+@Suppress("UnusedPrivateMember")
+@Composable
+private fun LegacyNearGroundExpandedDetailPanelUnused(
+    nearStage: NearStageState?,
+    expandedCardKey: String?,
+    busyLabel: String?,
+    onSelectCardKey: (String) -> Unit,
+    onSelectVersion: (Int) -> Unit = {},
+    onDeleteCurrentVersion: ((Int) -> Unit)? = null,
+    onRunMidweekCheck: () -> Unit,
     onRunWeekendReview: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -1819,11 +1852,12 @@ private fun JudgeVerdictEditorialView(detail: JSONObject) {
         EditorialNumberedRows(points = verified, indexColor = AppColors.amberEditorialTitle)
     }
 
-    // 5. Web Evidence Citations Pool ([G#] / [追证#])
+    // 5. Web Evidence Citations Pool ([G#] / [追证#] / V3 v_web_items)
+    val webV3 = detail.optJSONArray("v_web_items")
     val web1 = detail.optJSONArray("r1_web_items")
     val web2 = detail.optJSONArray("r2_followup_items")
     val webPoints = ArrayList<EditorialPoint>()
-    listOfNotNull(web2, web1).forEach { arr ->
+    listOfNotNull(webV3, web2, web1).forEach { arr ->
         for (i in 0 until minOf(arr.length(), 6)) {
             val w = arr.optJSONObject(i) ?: continue
             val site = w.optString("site").ifBlank { w.optString("domain", "Web") }
@@ -1856,7 +1890,9 @@ private fun StanceDebateEditorialView(
     }
 
     val headlineColor = AppColors.toneEditorialHeadline(tone)
-    val thesis = r1.optString("core_thesis").ifBlank { r1.optString("summary") }
+    val thesis = r1.optString("core_thesis")
+        .ifBlank { r1.optString("thesis") }
+        .ifBlank { r1.optString("summary") }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
@@ -1889,7 +1925,10 @@ private fun StanceDebateEditorialView(
     }
 
     val r1Points = parseEditorialPoints(
-        r1.optJSONArray("key_points") ?: r1.optJSONArray("arguments") ?: r1.optJSONArray("risk_factors")
+        r1.optJSONArray("key_points")
+            ?: r1.optJSONArray("points")
+            ?: r1.optJSONArray("arguments")
+            ?: r1.optJSONArray("risk_factors")
     )
     if (r1Points.isNotEmpty()) {
         EditorialSectionHeading("第一轮独立盲测核心论据")
@@ -1907,7 +1946,9 @@ private fun StanceDebateEditorialView(
     }
 
     if (r2 != null && r2.length() > 0) {
-        val finalSum = r2.optString("final_summary").ifBlank { r2.optString("updated_thesis") }
+        val finalSum = r2.optString("final_summary")
+            .ifBlank { r2.optString("updated_thesis") }
+            .ifBlank { r2.optString("rebuttal") }
         if (finalSum.isNotBlank()) {
             EditorialDirectiveBlock(
                 kicker = "第二轮交叉质证修正总结",

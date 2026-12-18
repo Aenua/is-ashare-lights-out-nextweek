@@ -142,6 +142,43 @@ data class CorridorOverlay(
 }
 
 @Immutable
+data class WeeklyTrendSnap(
+    val points: List<Float>,
+    val dayBreaks: List<Int>,
+    val dates: List<String>,
+    val preClose: Float?,
+) {
+    companion object {
+        fun fromJson(obj: JSONObject?): WeeklyTrendSnap? {
+            if (obj == null) return null
+            val ptsArr = obj.optJSONArray("points") ?: return null
+            val pts = ArrayList<Float>(ptsArr.length())
+            for (i in 0 until ptsArr.length()) {
+                val v = ptsArr.optDouble(i, Double.NaN)
+                if (!v.isNaN() && v > 0.0) pts.add(v.toFloat())
+            }
+            if (pts.isEmpty()) return null
+            val brkArr = obj.optJSONArray("day_breaks")
+            val brks = ArrayList<Int>(brkArr?.length() ?: 0)
+            if (brkArr != null) {
+                for (i in 0 until brkArr.length()) {
+                    val idx = brkArr.optInt(i, -1)
+                    if (idx > 0) brks.add(idx)
+                }
+            }
+            val dates = obj.optJSONArray("dates").toStringList()
+            val pre = obj.optNullableDouble("pre_close")?.toFloat()
+            return WeeklyTrendSnap(
+                points = pts,
+                dayBreaks = brks,
+                dates = dates,
+                preClose = pre,
+            )
+        }
+    }
+}
+
+@Immutable
 data class WatchlistItem(
     val symbol: String,
     val name: String,
@@ -152,6 +189,7 @@ data class WatchlistItem(
     val quote: QuoteSnap?,
     val position: T1PositionSnap,
     val latestPrediction: CorridorOverlay?,
+    val currentWeekPrediction: CorridorOverlay?,
     val supportBroken: Boolean,
 ) {
     companion object {
@@ -165,6 +203,7 @@ data class WatchlistItem(
             quote = QuoteSnap.fromJson(obj.optJSONObject("quote")),
             position = T1PositionSnap.fromJson(obj.optJSONObject("position")),
             latestPrediction = CorridorOverlay.fromJson(obj.optJSONObject("latest_prediction")),
+            currentWeekPrediction = CorridorOverlay.fromJson(obj.optJSONObject("current_week_prediction")),
             supportBroken = obj.optBoolean("support_broken", false),
         )
     }
@@ -566,6 +605,8 @@ data class VersionMeta(
     val expectedHighPct: Double? = null,
     val supportPrice: Double? = null,
     val resistancePrice: Double? = null,
+    val expectedReturnPct: Double? = null,
+    val payoffAsymmetryRatio: Double? = null,
     val confidence: Int? = null,
     val reviewed: Boolean = false,
     val createdAt: String,
@@ -610,7 +651,14 @@ data class NearStageState(
     val activeRun: DebateRunSnap?,
     val failedRuns: List<DebateRunSnap>,
     val cards: List<NearStageCard>,
+    val predictionDetailRaw: String = "{}",
 ) {
+    fun predictionDetailJson(): JSONObject = try {
+        JSONObject(predictionDetailRaw)
+    } catch (_: Exception) {
+        JSONObject()
+    }
+
     companion object {
         private fun parseVersionMeta(v: JSONObject): VersionMeta = VersionMeta(
             id = v.optInt("id", 0),
@@ -621,6 +669,8 @@ data class NearStageState(
             expectedHighPct = v.optNullableDouble("expected_high_pct"),
             supportPrice = v.optNullableDouble("support_price"),
             resistancePrice = v.optNullableDouble("resistance_price"),
+            expectedReturnPct = v.optNullableDouble("expected_return_pct"),
+            payoffAsymmetryRatio = v.optNullableDouble("payoff_asymmetry_ratio"),
             confidence = v.optNullableInt("confidence"),
             reviewed = v.optBoolean("reviewed", false),
             createdAt = v.optString("created_at", ""),
@@ -707,6 +757,7 @@ data class NearStageState(
                 activeRun = DebateRunSnap.fromJson(obj.optJSONObject("active_run")),
                 failedRuns = failedRuns,
                 cards = cards,
+                predictionDetailRaw = obj.optJSONObject("prediction_detail")?.toString() ?: "{}",
             )
         }
     }
@@ -927,6 +978,18 @@ data class LlmProviderSpec(
     val isOverseas: Boolean
         get() = id == "gemini" || id == "chatgpt" || id == "claude"
 
+    fun unifiedModels(): List<LlmModelOption> {
+        val seen = LinkedHashSet<String>()
+        val out = ArrayList<LlmModelOption>(reasoningModels.size + fastModels.size)
+        for (m in reasoningModels) {
+            if (m.id.isNotBlank() && seen.add(m.id)) out.add(m)
+        }
+        for (m in fastModels) {
+            if (m.id.isNotBlank() && seen.add(m.id)) out.add(m)
+        }
+        return out
+    }
+
     companion object {
         fun fromJson(obj: JSONObject): LlmProviderSpec {
             fun parseModels(arr: JSONArray?): List<LlmModelOption> {
@@ -983,8 +1046,8 @@ data class LlmProviderSpec(
                     LlmModelOption("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
                 ),
                 fastModels = listOf(
-                    LlmModelOption("gemini-4-neon", "Gemini 4 Neon"),
                     LlmModelOption("gemini-4-carbon", "Gemini 4 Carbon"),
+                    LlmModelOption("gemini-4-neon", "Gemini 4 Neon"),
                     LlmModelOption("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
                 ),
             ),
@@ -1009,9 +1072,9 @@ data class LlmProviderSpec(
                     LlmModelOption("gpt-6.1-terra", "GPT-6.1 Terra"),
                 ),
                 fastModels = listOf(
-                    LlmModelOption("gpt-6.1-terra", "GPT-6.1 Terra"),
-                    LlmModelOption("gpt-6.2-sol", "GPT-6.2 Sol"),
                     LlmModelOption("gpt-6.3-astra", "GPT-6.3 Astra"),
+                    LlmModelOption("gpt-6.2-sol", "GPT-6.2 Sol"),
+                    LlmModelOption("gpt-6.1-terra", "GPT-6.1 Terra"),
                 ),
             ),
             LlmProviderSpec(
@@ -1035,31 +1098,9 @@ data class LlmProviderSpec(
                     LlmModelOption("claude-sonnet-5-5", "Claude Sonnet 5.5"),
                 ),
                 fastModels = listOf(
-                    LlmModelOption("claude-sonnet-5-5", "Claude Sonnet 5.5"),
                     LlmModelOption("claude-opus-5-5", "Claude Opus 5.5"),
                     LlmModelOption("claude-fable-5-2", "Claude Fable 5.2"),
-                ),
-            ),
-            LlmProviderSpec(
-                id = "volcengine",
-                name = "豆包",
-                vendor = "火山方舟",
-                tier = "primary",
-                tagline = "Volcengine Ark",
-                apiKeyField = "volcengine_api_key",
-                reasoningModelField = "volcengine_model",
-                fastModelField = "volcengine_fast_model",
-                baseUrlField = "volcengine_base_url",
-                proxyField = "volcengine_proxy",
-                enableSearchField = "volcengine_enable_search",
-                defaultBaseUrl = "https://ark.cn-beijing.volces.com/api/v3",
-                keyPlaceholder = "输入豆包 API Key",
-                searchProviderId = "volcengine_search",
-                reasoningModels = listOf(
-                    LlmModelOption("doubao-seed-2-1-pro-260915", "Doubao Seed 2.1 Pro"),
-                ),
-                fastModels = listOf(
-                    LlmModelOption("doubao-seed-2-1-pro-260915", "Doubao Seed 2.1 Pro"),
+                    LlmModelOption("claude-sonnet-5-5", "Claude Sonnet 5.5"),
                 ),
             ),
             LlmProviderSpec(
@@ -1150,6 +1191,28 @@ data class LlmProviderSpec(
                     LlmModelOption("glm-5.4", "GLM-5.4"),
                 ),
             ),
+            LlmProviderSpec(
+                id = "volcengine",
+                name = "豆包",
+                vendor = "火山方舟",
+                tier = "more",
+                tagline = "Volcengine Ark",
+                apiKeyField = "volcengine_api_key",
+                reasoningModelField = "volcengine_model",
+                fastModelField = "volcengine_fast_model",
+                baseUrlField = "volcengine_base_url",
+                proxyField = "volcengine_proxy",
+                enableSearchField = "volcengine_enable_search",
+                defaultBaseUrl = "https://ark.cn-beijing.volces.com/api/v3",
+                keyPlaceholder = "输入豆包 API Key",
+                searchProviderId = "volcengine_search",
+                reasoningModels = listOf(
+                    LlmModelOption("doubao-seed-2-1-pro-260915", "Doubao Seed 2.1 Pro"),
+                ),
+                fastModels = listOf(
+                    LlmModelOption("doubao-seed-2-1-pro-260915", "Doubao Seed 2.1 Pro"),
+                ),
+            ),
         )
     }
 }
@@ -1164,9 +1227,11 @@ data class CloudAccountState(
     val storeUrl: String = "https://stop-dreaming.com/lights-pay",
     val hasGeminiKey: Boolean = false,
     val geminiModel: String = "gemini-4-carbon",
-    val cleaningModel: String = "gemini-4-neon",
+    val cleaningModel: String = "gemini-4-carbon",
     val geminiProxy: String = "",
     val resolvedProvider: String = "gemini",
+    val resolvedStressProvider: String = "gemini",
+    val stressTesterProvider: String = "same",
     val settingsValues: Map<String, String> = emptyMap(),
     val configuredFlags: Map<String, Boolean> = emptyMap(),
     val providers: List<LlmProviderSpec> = LlmProviderSpec.defaultCatalog(),
@@ -1179,6 +1244,23 @@ data class CloudAccountState(
         return false
     }
 
+    fun configuredProviders(): List<LlmProviderSpec> = providers.filter { isProviderConfigured(it) }
+
     fun findProvider(providerId: String): LlmProviderSpec =
         providers.firstOrNull { it.id == providerId } ?: providers.first()
+
+    fun formatCleanProviderModelOption(spec: LlmProviderSpec): String {
+        val mId = (settingsValues[spec.reasoningModelField] ?: "").trim()
+            .ifEmpty { spec.unifiedModels().firstOrNull()?.id ?: "" }
+        val preset = spec.unifiedModels().firstOrNull { it.id == mId }
+        val rawLabel = (preset?.label ?: mId).replace(Regex("\\s*[（(][^）)]*[）)]"), "").trim()
+            .ifEmpty { spec.name }
+        val low = rawLabel.lowercase()
+        val knownPrefixes = listOf("gemini", "gpt", "o1", "o3", "o4", "claude", "deepseek", "qwen", "kimi", "glm", "doubao")
+        return if (low.contains(spec.name.lowercase()) || knownPrefixes.any { low.startsWith(it) }) {
+            rawLabel
+        } else {
+            "${spec.name} · $rawLabel"
+        }
+    }
 }

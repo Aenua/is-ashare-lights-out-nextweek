@@ -3,17 +3,22 @@ package com.aenua.lightsout.xr
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.aenua.lightsout.xr.ui.stage.FullSpaceDebateStageScreen
 import com.aenua.lightsout.xr.ui.windows.CenterMarketScreen
 import com.aenua.lightsout.xr.ui.windows.LeftWatchlistScreen
 import com.aenua.lightsout.xr.ui.windows.RightNewsScreen
 import com.pico.spatial.ui.design.PicoTheme
+import com.pico.spatial.ui.foundation.dsl.Brightness
 import com.pico.spatial.ui.foundation.dsl.DefaultWindowContainer
 import com.pico.spatial.ui.foundation.dsl.Form
+import com.pico.spatial.ui.foundation.dsl.Immersion
 import com.pico.spatial.ui.foundation.dsl.Placement
 import com.pico.spatial.ui.foundation.dsl.SpatialAppScope
+import com.pico.spatial.ui.foundation.dsl.Stage
 import com.pico.spatial.ui.foundation.dsl.WindowContainer
 import com.pico.spatial.ui.foundation.dsl.WindowContainerSize
 import com.pico.spatial.ui.foundation.dsl.WorldScale
+import com.pico.spatial.ui.platform.ability.UpperLimbRenderMode
 import com.pico.spatial.ui.platform.resize.CaptionBarType
 import com.pico.spatial.ui.platform.resize.ContainerResizeType
 
@@ -22,6 +27,7 @@ const val CONTAINER_LEFT_WATCHLIST = "LeftWatchlistWindow"
 const val CONTAINER_RIGHT_NEWS = "RightNewsWindow"
 const val CONTAINER_DEBATE_WORKBENCH = "DebateWorkbenchWindow"
 const val CONTAINER_DEBATE_REPORT = "DebateReportWindow"
+const val STAGE_IMMERSIVE_DEBATE = "ImmersiveDebateStage"
 
 const val TAG_LEFT_WATCHLIST = "left-watchlist"
 const val TAG_RIGHT_NEWS = "right-news"
@@ -116,6 +122,19 @@ fun mainApp(scope: SpatialAppScope) =
                 ) {
                     RightNewsScreen()
                 }
+            }
+        }
+
+        // 4. Full-Space Dimmed VST Debate Stage (`推演`):
+        //    Floating Watchlist Stock Spatial Components + Near-Field Open-Hand Air-Flick Prediction Cards
+        Stage(
+            id = STAGE_IMMERSIVE_DEBATE,
+            immersion = Immersion.Default,
+            brightness = Brightness.Dim,
+            upperLimbRenderMode = UpperLimbRenderMode.Visible,
+        ) {
+            PicoTheme {
+                FullSpaceDebateStageScreen()
             }
         }
     }
