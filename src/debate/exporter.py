@@ -380,7 +380,8 @@ def _render_stresstest_v3_markdown(prediction: dict[str, Any]) -> tuple[str, str
 
         v_web = stress.get("v_web_items") or dp.get("v_web_items") or []
         if v_web:
-            lines.append(f"### 压力测试官实时联网反证核验（`[V1]~[V{len(v_web)}]`）")
+            v_span = "`[V1]`" if len(v_web) == 1 else f"`[V1]~[V{len(v_web)}]`"
+            lines.append(f"### 压力测试官实时联网反证核验（{v_span}）")
             for idx, vw in enumerate(v_web, start=1):
                 if not isinstance(vw, dict):
                     continue
@@ -450,10 +451,11 @@ def _render_stresstest_v3_markdown(prediction: dict[str, Any]) -> tuple[str, str
 
     r1_web = dp.get("r1_web_items") or []
     if r1_web:
-        lines.append(f"### 首轮联网增量情报底稿（`[G1]~[G{len(r1_web)}]`，共 {len(r1_web)} 条）")
+        g_span = "`[G1]`" if len(r1_web) == 1 else f"`[G1]~[G{len(r1_web)}]`"
+        lines.append(f"### 首轮联网增量情报底稿（{g_span}，共 {len(r1_web)} 条）")
         lines.append("")
         for idx, item in enumerate(r1_web, start=1):
-            dim = f"[{item['dim_label']}] " if item.get("dim_label") else ""
+            dim = f" [{item['dim_label']}]" if item.get("dim_label") else ""
             dt = f" ({item['date']})" if item.get("date") else ""
             title = str(item.get("title") or "").strip()
             snippet = str(item.get("snippet") or "").strip()
@@ -462,7 +464,7 @@ def _render_stresstest_v3_markdown(prediction: dict[str, Any]) -> tuple[str, str
             title_md = f"[{title}]({url})" if (title and url) else (title or url)
             src_tail = f" _(来源: {site})_" if site else ""
             body_md = f"{title_md} — {snippet}" if (title_md and snippet) else (title_md or snippet)
-            lines.append(f"- **`[G{idx}]` {dim}**{dt} {body_md}{src_tail}")
+            lines.append(f"- **`[G{idx}]`{dim}**{dt} {body_md}{src_tail}")
         lines.append("")
 
     # Section 5 (optional): Mid-week Checks & Weekend Review

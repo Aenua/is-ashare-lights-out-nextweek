@@ -3588,6 +3588,252 @@ def test_v3_audit_regressions_pillar_weights_grounding_and_revision(tmp_path: Pa
     assert "fact_sheet" in v2["data_packet"]
 
 
+def test_nine_stock_batch_audit_regressions(tmp_path: Path, monkeypatch: Any) -> None:
+    from datetime import datetime as _dt
+
+    import src.data.market_intel as mi_mod
+    from src.debate.engine import infer_target_week_context
+    from src.debate.exporter import render_prediction_markdown
+    from src.debate.prompts import format_time_context_block
+    from src.debate.verifiers import (
+        compute_ashare_price_limits,
+        compute_bayesian_payoff_ledger,
+        compute_volatility_calibration,
+        enforce_verdict_guardrails,
+    )
+    from src.xr_bridge import _normalize_widget_card, call_json
+
+    # 1) Intraday time_ctx distinguishes partial intraday K-line bar from completed close
+    tc_intra = infer_target_week_context(
+        now_dt=_dt(2026, 12, 18, 10, 52, 0),
+        latest_close_date="2026-12-18",
+    )
+    assert tc_intra["is_intraday"] is True
+    assert tc_intra["remaining_trading_days"] == 1
+    assert "今日盘中实时未收盘截面" in format_time_context_block(tc_intra)
+
+    tc_post = infer_target_week_context(
+        now_dt=_dt(2026, 12, 17, 20, 15, 0),
+        latest_close_date="2026-12-17",
+    )
+    assert tc_post["is_intraday"] is False
+    assert "最新已收盘交易日：2026-12-17" in format_time_context_block(tc_post)
+
+    # 2) Intraday Main Board (+3.40% already consumed) physical 10% limit-up clamping on 1-day horizon (002389 case)
+    pkt_002389 = {
+        "symbol": "002389",
+        "market": "sz",
+        "name": "航天彩虹",
+        "quote": {"price": 16.11, "prev_close": 15.58, "change_pct": 3.40, "quote_time": "20261218105242"},
+        "technicals": {"status": "ok", "last_close": 16.11, "atr14": 0.59},
+        "weekly_structure": {"status": "ok", "weekly_atr_est_pct": 8.25},
+    }
+    lim_main = compute_ashare_price_limits(pkt_002389, time_ctx=tc_intra)
+    assert lim_main is not None
+    assert lim_main["daily_limit_pct"] == 10.0
+    assert lim_main["is_intraday_session"] is True
+    assert lim_main["horizon_max_price"] == 17.14  # round(15.58 * 1.10, 2)
+    assert lim_main["horizon_max_pct"] == 6.39    # (17.14 - 16.11) / 16.11
+
+    vol_intra = compute_volatility_calibration(pkt_002389, time_ctx=tc_intra)
+    assert "盘中已走 +3.40%" in vol_intra["summary_line"]
+    assert "物理涨跌停极值=[14.02, 17.14]元" in vol_intra["summary_line"]
+
+    over_verdict = enforce_verdict_guardrails(
+        {
+            "lights_rating": "小吃一口",
+            "expected_direction": "UP",
+            "expected_low_pct": -2.0,
+            "expected_high_pct": 9.8,
+            "confidence": 70,
+            "support_price": 15.73,
+            "resistance_price": 17.65,
+        },
+        pkt_002389,
+        time_ctx=tc_intra,
+    )
+    assert over_verdict["expected_high_pct"] == 6.39
+    assert over_verdict["resistance_price"] == 17.14
+    assert any("物理涨停" in n for n in (over_verdict.get("env_guardrail_notes") or []))
+
+    # 3) STAR Market 688522 (±20%) preserves valid +15.5% 20cm tail breakout under Tier-2 shrinkage/clamping
+    pkt_688 = {
+        "symbol": "688522",
+        "market": "sh",
+        "name": "纳睿雷达",
+        "quote": {"price": 15.71, "prev_close": 15.76, "change_pct": -0.32, "quote_time": "20261218105200"},
+        "technicals": {"status": "ok", "last_close": 15.71, "atr14": 0.58},
+    }
+    lim_688 = compute_ashare_price_limits(pkt_688, time_ctx=tc_intra)
+    assert lim_688 is not None and lim_688["daily_limit_pct"] == 20.0
+    assert lim_688["horizon_max_price"] == 18.91  # round(15.76 * 1.20, 2)
+    payoff_688_t2 = compute_bayesian_payoff_ledger(
+        [
+            {"regime": "BULL_BREAKOUT", "probability_pct": 25, "low_pct": 3.0, "high_pct": 15.5},
+            {"regime": "BASE_REGIME", "probability_pct": 55, "low_pct": -2.5, "high_pct": 3.0},
+            {"regime": "BEAR_BREAKDOWN", "probability_pct": 20, "low_pct": -8.0, "high_pct": -2.5},
+        ],
+        {"prior_bull_pct": 15.0, "prior_base_pct": 70.0, "prior_bear_pct": 15.0, "scaled_atr_pct": 3.73},
+        15.71,
+        support_price=15.28,
+        resistance_price=16.18,
+        is_tier2_model=True,
+        price_limits=lim_688,
+    )
+    bull_688 = next(s for s in payoff_688_t2["scenarios"] if s["regime"] == "BULL_BREAKOUT")
+    assert bull_688["high_pct"] == 15.5  # NOT falsely clamped to 10.63%!
+
+    # ST stock (±5%) clamps 1-day scenario within ±5%
+    pkt_st = {"symbol": "600001", "market": "sh", "name": "*ST测试", "quote": {"price": 10.00, "prev_close": 10.00}}
+    lim_st = compute_ashare_price_limits(pkt_st, time_ctx={"remaining_trading_days": 1})
+    assert lim_st is not None and lim_st["daily_limit_pct"] == 5.0
+    assert lim_st["horizon_max_price"] == 10.50 and lim_st["horizon_min_price"] == 9.50
+
+    # 4) V3 Markdown Exporter closes CommonMark bold cleanly (`**[G1] [催化]**` with NO space before `**`) and uses `[V1]` for 1 item
+    _, md_v3 = render_prediction_markdown(
+        {
+            "id": 88,
+            "symbol": "600506",
+            "stock_name": "统一股份",
+            "week_label": "2026-W51 (12/18 周五收官1日)",
+            "version": 2,
+            "architecture_ver": "stresstest_v3",
+            "lights_rating": "震荡磨人",
+            "expected_direction": "SIDEWAYS",
+            "expected_low_pct": -2.38,
+            "expected_high_pct": 2.58,
+            "confidence": 68,
+            "support_price": 15.15,
+            "resistance_price": 15.92,
+            "thesis": {"primary_direction": "UP", "prior_confidence": 60, "pillars": []},
+            "stress_test": {
+                "stress_headline": "长窗口钝化",
+                "v_web_items": [{"id": "V1", "title": "挂牌公告", "snippet": "20个工作日", "url": "https://example.com/v1", "site": "上交所"}],
+            },
+            "arbiter": {"verdict_summary": "箱体拉锯", "scenarios": []},
+            "data_packet": {
+                "r1_web_items": [
+                    {"title": "批复落地", "snippet": "18.01元底价", "url": "https://example.com/g1", "site": "巨潮", "dim_label": "催化与互动"}
+                ]
+            },
+        }
+    )
+    assert "**`[G1]` [催化与互动]**" in md_v3
+    assert "] **" not in md_v3
+    assert "（`[V1]`）" in md_v3 and "`[V1]~[V1]`" not in md_v3
+
+    # 5) XR Bridge 4-widget field alignment (`earnings_forecast`, `em_survey_qa`, `em_pledge`, `em_insider_trades`) + `stress_tester` in usage
+    c_fc = _normalize_widget_card(
+        "earnings_forecast",
+        {
+            "status": "ok",
+            "items": [
+                {
+                    "notice_date": "2026-10-15",
+                    "report_date": "2026-09-30",
+                    "predict_type": "预增",
+                    "predict_content": "主业订单交付增长",
+                    "change_ratio_low": 45.0,
+                    "change_ratio_high": 65.0,
+                }
+            ],
+        },
+        "688522",
+        "纳睿雷达",
+    )
+    assert "2026-09-30 [预增]" in c_fc["headline"]
+    assert "45% ~ 65%" in c_fc["feed"][0]["title"]
+    assert "主业订单交付增长" in c_fc["feed"][0]["summary"]
+
+    c_qa = _normalize_widget_card(
+        "em_survey_qa",
+        {"status": "ok", "items": [{"date": "2026-11-28", "audience": "特定对象调研", "qa_digest": "问：新产品进度？答：进展顺利。"}]},
+        "688522",
+        "纳睿雷达",
+    )
+    assert "特定对象调研" in c_qa["feed"][0]["title"]
+    assert "新产品进度" in c_qa["feed"][0]["summary"]
+
+    c_pl = _normalize_widget_card(
+        "em_pledge",
+        {"status": "ok", "latest": {"date": "2026-12-11", "pledge_ratio_pct": 12.35, "pledge_deal_num": 7, "industry": "国防军工"}},
+        "002414",
+        "高德红外",
+    )
+    assert "7笔" in c_pl["metrics"][0]["delta"]
+
+    c_ins = _normalize_widget_card(
+        "em_insider_trades",
+        {"status": "ok", "items": [{"date": "2026-11-10", "person": "张三", "change_shares_wan": 12.5}]},
+        "002414",
+        "高德红外",
+    )
+    assert c_ins["rows"][0]["col3"] == "增12.50万股"
+
+    xr_db_path = tmp_path / "xr_usage.db"
+    assert json.loads(call_json("init_runtime", json.dumps({"db_path": str(xr_db_path), "enable_live_quotes": False})))["ok"]
+    u_res = json.loads(call_json("get_usage_summary", "{}"))
+    assert u_res["ok"] and "stress_tester" in u_res["data"]["active_providers"]
+
+    # 6) Market context singleflight + selective self-healing of transient failed sub-sources
+    mc_db = Database(tmp_path / "mc_heal.db")
+    mc_db.init_schema()
+    a50_calls = 0
+    bench_calls = 0
+
+    async def _flaky_a50() -> dict[str, Any]:
+        nonlocal a50_calls
+        a50_calls += 1
+        if a50_calls == 1:
+            return {"status": "failed", "source": "sina_a50_fx", "error": "transient timeout"}
+        return {"status": "ok", "source": "sina_a50_fx", "data": {"a50": {"price": 12800.0, "change_pct": 0.5}}}
+
+    async def _ok_bench() -> dict[str, Any]:
+        nonlocal bench_calls
+        bench_calls += 1
+        await asyncio.sleep(0.02)
+        return {"status": "ok", "source": "tx", "items": [{"code": "sh000001", "name": "上证指数", "price": 3400.0, "change_pct": 0.2}]}
+
+    async def _ok_stub() -> dict[str, Any]:
+        return {"status": "ok", "source": "stub", "items": [], "data": {}}
+
+    async def _ok_fut(st: Any = None) -> dict[str, Any]:
+        return {"status": "ok", "source": "stub_fut", "items": []}
+
+    async def _ok_tel(limit: int = 20) -> dict[str, Any]:
+        return {"status": "ok", "source": "stub_tel", "items": []}
+
+    monkeypatch.setattr(mi_mod, "fetch_a50_and_fx", _flaky_a50)
+    monkeypatch.setattr(mi_mod, "fetch_global_benchmarks", _ok_bench)
+    for fn_name in (
+        "fetch_market_breadth_turnover",
+        "fetch_global_macro_commodities",
+        "fetch_market_breadth_and_emotion",
+        "fetch_board_fund_flow",
+        "fetch_concept_fund_flow",
+        "fetch_style_indices",
+        "fetch_market_margin_total",
+        "fetch_macro_rates_and_pmi",
+    ):
+        monkeypatch.setattr(mi_mod, fn_name, _ok_stub)
+    monkeypatch.setattr(mi_mod, "fetch_index_futures_basis", _ok_fut)
+    monkeypatch.setattr(mi_mod, "fetch_cls_telegraph", _ok_tel)
+
+    async def _run_singleflight_and_heal() -> None:
+        # 3 concurrent callers share singleflight lock (bench_calls == 1), then 2nd call heals ONLY flaky a50_and_fx!
+        r_batch = await asyncio.gather(
+            mi_mod.fetch_market_context(db=mc_db, use_cache=True),
+            mi_mod.fetch_market_context(db=mc_db, use_cache=True),
+            mi_mod.fetch_market_context(db=mc_db, use_cache=True),
+        )
+        assert bench_calls == 1
+        assert a50_calls == 2  # Call #1 failed, Caller #2 immediately healed a50_and_fx without re-fetching benchmarks!
+        assert r_batch[1]["a50_and_fx"]["status"] == "ok"
+        assert r_batch[2]["a50_and_fx"]["status"] == "ok"
+
+    asyncio.run(_run_singleflight_and_heal())
+
+
 
 
 

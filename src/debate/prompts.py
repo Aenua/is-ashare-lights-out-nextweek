@@ -66,7 +66,10 @@ def format_time_context_block(time_ctx: dict[str, Any] | None, week_label: str =
         else:
             parts.append(f"推演覆盖交易日：{start_str} 至 {end_str}（本周剩余 {rem_days} 个交易日，自然周固定截止本周五）")
     if close_str:
-        parts.append(f"最新已收盘交易日：{close_str}")
+        if tc.get("is_intraday"):
+            parts.append(f"最新日K截面：{close_str}（今日盘中实时未收盘截面，非全天终盘价）")
+        else:
+            parts.append(f"最新已收盘交易日：{close_str}")
     if now_str:
         parts.append(f"当前生成时间（北京时间）：{now_str}")
     scale_note = (

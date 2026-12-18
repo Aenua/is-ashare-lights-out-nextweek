@@ -40,25 +40,56 @@ def _em_secid(code: str, market: str) -> str:
 
 
 _PUSH2_SEMAPHORES: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
+_EM_API_SEMAPHORES: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
+_MARKET_CTX_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
 
 
 def _get_push2_semaphore() -> asyncio.Semaphore:
     loop = asyncio.get_running_loop()
     sem = _PUSH2_SEMAPHORES.get(loop)
     if sem is None:
-        sem = asyncio.Semaphore(2)
+        sem = asyncio.Semaphore(3)
         _PUSH2_SEMAPHORES[loop] = sem
     return sem
 
 
+def _get_em_api_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _EM_API_SEMAPHORES.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(8)
+        _EM_API_SEMAPHORES[loop] = sem
+    return sem
+
+
+def _get_market_ctx_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _MARKET_CTX_LOCKS.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _MARKET_CTX_LOCKS[loop] = lock
+    return lock
+
+
 async def _get_json(url: str, params: dict[str, Any] | None = None, headers: dict[str, str] | None = None, timeout: float = 10.0) -> Any:
-    is_push2 = "push2.eastmoney.com/" in url or "push2delay.eastmoney.com/" in url
+    is_push2 = any(
+        host in url
+        for host in (
+            "push2.eastmoney.com/",
+            "push2delay.eastmoney.com/",
+            "push2his.eastmoney.com/",
+            "push2ex.eastmoney.com/",
+        )
+    )
+    is_em_api = (not is_push2) and ("eastmoney.com/" in url)
     if "push2.eastmoney.com/" in url:
         delay_url = url.replace("push2.eastmoney.com/", "push2delay.eastmoney.com/", 1)
         attempts = [url, delay_url, delay_url]
     elif "push2delay.eastmoney.com/" in url:
         primary_url = url.replace("push2delay.eastmoney.com/", "push2.eastmoney.com/", 1)
         attempts = [url, primary_url, url]
+    elif is_push2 or is_em_api:
+        attempts = [url, url, url]
     else:
         attempts = [url, url]
 
@@ -67,6 +98,17 @@ async def _get_json(url: str, params: dict[str, Any] | None = None, headers: dic
         try:
             if is_push2:
                 async with _get_push2_semaphore():
+                    async with httpx.AsyncClient(
+                        timeout=timeout,
+                        trust_env=False,
+                        follow_redirects=True,
+                        headers=headers or EM_HEADERS,
+                    ) as client:
+                        resp = await client.get(target_url, params=params)
+                        resp.raise_for_status()
+                        return resp.json()
+            elif is_em_api:
+                async with _get_em_api_semaphore():
                     async with httpx.AsyncClient(
                         timeout=timeout,
                         trust_env=False,
@@ -94,8 +136,25 @@ async def _get_json(url: str, params: dict[str, Any] | None = None, headers: dic
         except (httpx.HTTPError, ValueError) as exc:
             last_exc = exc
         if idx + 1 < len(attempts):
-            await asyncio.sleep(0.35 * (idx + 1))
+            await asyncio.sleep(0.32 * (idx + 1))
 
+    assert last_exc is not None
+    raise last_exc
+
+
+async def _get_sina_hq_text(url: str, timeout: float = 8.0) -> str:
+    headers = {**DEFAULT_HEADERS, "Referer": "https://finance.sina.com.cn/"}
+    last_exc: Exception | None = None
+    for idx in range(2):
+        try:
+            async with httpx.AsyncClient(timeout=timeout, trust_env=False, headers=headers) as client:
+                resp = await client.get(url)
+                resp.raise_for_status()
+                return resp.content.decode("gbk", errors="replace")
+        except httpx.HTTPError as exc:
+            last_exc = exc
+        if idx == 0:
+            await asyncio.sleep(0.35)
     assert last_exc is not None
     raise last_exc
 
@@ -165,18 +224,13 @@ async def fetch_global_benchmarks() -> dict[str, Any]:
 async def fetch_a50_and_fx() -> dict[str, Any]:
     """Fetch FTSE China A50 futures & USD/CNY exchange rate via Sina."""
     url = "https://hq.sinajs.cn/list=hf_CHA50CFD,fx_susdcny,fx_susdcnh"
-    headers = {**DEFAULT_HEADERS, "Referer": "https://finance.sina.com.cn/"}
     try:
-        async with httpx.AsyncClient(timeout=8.0, trust_env=False, headers=headers) as client:
-            resp = await client.get(url)
-            resp.raise_for_status()
-            text = resp.content.decode("gbk", errors="replace")
+        text = await _get_sina_hq_text(url, timeout=8.0)
         result: dict[str, Any] = {}
         for line in text.splitlines():
             if '="' not in line:
                 continue
             key_part, rest = line.split('="', 1)
-            key = key_part.split("_")[-1]
             parts = rest.rstrip('";').split(",")
             if "CHA50CFD" in key_part and len(parts) >= 8:
                 price = float(parts[0]) if parts[0] else None
@@ -184,9 +238,15 @@ async def fetch_a50_and_fx() -> dict[str, Any]:
                 pct = round(((price - prev) / prev) * 100, 2) if (price and prev) else None
                 result["a50"] = {"price": price, "prev_close": prev, "change_pct": pct}
             elif "susdcny" in key_part.lower() and len(parts) >= 9:
-                result["usdcny"] = {"price": float(parts[1]) if parts[1] else None, "time": parts[0]}
+                px = float(parts[1]) if parts[1] else None
+                prev_fx = float(parts[3]) if parts[3] else None
+                fx_pct = round(((px - prev_fx) / prev_fx) * 100.0, 2) if (px and prev_fx) else None
+                result["usdcny"] = {"price": px, "prev_close": prev_fx, "change_pct": fx_pct, "time": parts[0]}
             elif "susdcnh" in key_part.lower() and len(parts) >= 9:
-                result["usdcnh"] = {"price": float(parts[1]) if parts[1] else None, "time": parts[0]}
+                px = float(parts[1]) if parts[1] else None
+                prev_fx = float(parts[3]) if parts[3] else None
+                fx_pct = round(((px - prev_fx) / prev_fx) * 100.0, 2) if (px and prev_fx) else None
+                result["usdcnh"] = {"price": px, "prev_close": prev_fx, "change_pct": fx_pct, "time": parts[0]}
         if not result:
             return {"status": "failed", "source": "sina_a50_fx", "error": "A50/汇率返回为空"}
         return {"status": "ok", "source": "sina_a50_fx", "data": result}
@@ -282,6 +342,48 @@ async def fetch_market_breadth_and_emotion() -> dict[str, Any]:
     }
 
     if zt_count == 0 and zb_count == 0 and dt_count == 0 and errors:
+        # Automatic fallback: Cailianpress official A-share short-line emotion snapshot
+        try:
+            cls_data = await _get_json(
+                "https://x-quote.cls.cn/v2/quote/a/stock/emotion",
+                params={"app": "CailianpressWeb", "os": "web", "sv": "7.7.5"},
+                headers={**DEFAULT_HEADERS, "Referer": "https://www.cls.cn/"},
+                timeout=6.0,
+            )
+            cd = cls_data.get("data") or {}
+            dis = cd.get("up_down_dis") or {}
+            zt_fb = int(cd.get("up_ratio_num") or dis.get("up_num") or 0)
+            zb_fb = int(cd.get("up_open_num") or 0)
+            dt_fb = int(dis.get("down_num") or 0)
+            if zt_fb > 0 or zb_fb > 0 or dt_fb > 0:
+                bomb_fb = round((zb_fb / (zt_fb + zb_fb)) * 100.0, 1) if (zt_fb + zb_fb) > 0 else None
+                perf_s = str(cd.get("performance") or "").replace("%", "").strip()
+                yzt_fb = yzt_avg_pct if yzt_avg_pct is not None else (round(float(perf_s), 2) if perf_s else None)
+                row2 = ((cd.get("limit_up_board") or {}).get("row2")) or []
+                max_b_fb = 0
+                for tier_idx, raw_cnt in enumerate(row2, start=1):
+                    try:
+                        if int(raw_cnt or 0) > 0:
+                            max_b_fb = max(max_b_fb, tier_idx)
+                    except (TypeError, ValueError):
+                        pass
+                return {
+                    "status": "ok",
+                    "source": "cls_shortline_emotion",
+                    "data": {
+                        "session_date": f"{target_date_str[:4]}-{target_date_str[4:6]}-{target_date_str[6:8]}",
+                        "limit_up_count": zt_fb,
+                        "broken_board_count": zb_fb,
+                        "limit_down_count": dt_fb,
+                        "bomb_rate_pct": bomb_fb,
+                        "max_consecutive_boards": max_b_fb or (1 if zt_fb > 0 else 0),
+                        "yesterday_limit_up_avg_pct": yzt_fb,
+                        "top_limit_up_industries": [],
+                    },
+                    "errors": [],
+                }
+        except Exception as cls_exc:
+            errors.append(f"CLS备用源:{cls_exc}")
         return {"status": "failed", "source": "em_shortline_emotion", "error": "; ".join(errors)}
     return {
         "status": "partial" if errors else "ok",
@@ -640,10 +742,7 @@ async def fetch_index_futures_basis(style_res: dict[str, Any] | None = None) -> 
     }
     by_spot = (style_res or {}).get("by_code") or {}
     try:
-        async with httpx.AsyncClient(timeout=8.0, trust_env=False, headers=headers) as client:
-            resp = await client.get(url)
-            resp.raise_for_status()
-            text = resp.content.decode("gbk", errors="replace")
+        text = await _get_sina_hq_text(url, timeout=8.0)
         items = []
         for line in text.splitlines():
             if '="' not in line:
@@ -919,12 +1018,8 @@ async def fetch_market_breadth_turnover() -> dict[str, Any]:
 async def fetch_global_macro_commodities() -> dict[str, Any]:
     """Fetch global macro barometers (Gold, WTI Crude, LME Copper, Philadelphia SOX, DXY) via Sina."""
     url = "https://hq.sinajs.cn/list=hf_GC,hf_CL,hf_CAD,gb_sox,DINIW"
-    headers = {**DEFAULT_HEADERS, "Referer": "https://finance.sina.com.cn/"}
     try:
-        async with httpx.AsyncClient(timeout=8.0, trust_env=False, headers=headers) as client:
-            resp = await client.get(url)
-            resp.raise_for_status()
-            text = resp.content.decode("gbk", errors="replace")
+        text = await _get_sina_hq_text(url, timeout=8.0)
         items: list[dict[str, Any]] = []
         for line in text.splitlines():
             if '="' not in line:
@@ -956,57 +1051,103 @@ async def fetch_global_macro_commodities() -> dict[str, Any]:
 
 
 async def fetch_market_context(db: Database | None = None, use_cache: bool = True) -> dict[str, Any]:
-    """Fetch or return cached market-wide A-share context shared across watchlist stocks."""
-    cache_key = "market_context_v5"
-    if use_cache:
-        cached = _cache_get(db, cache_key)
-        if cached:
-            return {**cached, "cached": True}
+    """Fetch or return cached market-wide A-share context shared across watchlist stocks.
 
-    (
-        benchmarks,
-        a50_fx,
-        breadth,
-        global_macro,
-        emotion,
-        boards,
-        concepts,
-        style_indices,
-        margin_total,
-        macro_rates,
-        telegraph,
-    ) = await asyncio.gather(
-        fetch_global_benchmarks(),
-        fetch_a50_and_fx(),
-        fetch_market_breadth_turnover(),
-        fetch_global_macro_commodities(),
-        fetch_market_breadth_and_emotion(),
-        fetch_board_fund_flow(),
-        fetch_concept_fund_flow(),
-        fetch_style_indices(),
-        fetch_market_margin_total(),
-        fetch_macro_rates_and_pmi(),
-        fetch_cls_telegraph(limit=20),
-    )
-    futures_basis = await fetch_index_futures_basis(style_indices)
-    payload = {
-        "as_of": datetime.now().isoformat(timespec="seconds"),
-        "benchmarks": benchmarks,
-        "a50_and_fx": a50_fx,
-        "market_breadth": breadth,
-        "global_macro": global_macro,
-        "shortline_emotion": emotion,
-        "board_fund_flow": boards,
-        "concept_fund_flow": concepts,
-        "style_indices": style_indices,
-        "index_futures_basis": futures_basis,
-        "market_margin_total": margin_total,
-        "macro_rates_pmi": macro_rates,
-        "cls_telegraph": telegraph,
-        "cached": False,
+    Uses a loop-scoped singleflight lock to prevent thundering-herd connection storms during
+    multi-stock batches, and selectively heals any failed sub-source without poisoning the 10-minute cache.
+    """
+    cache_key = "market_context_v5"
+    sub_fetchers: dict[str, Any] = {
+        "benchmarks": fetch_global_benchmarks,
+        "a50_and_fx": fetch_a50_and_fx,
+        "market_breadth": fetch_market_breadth_turnover,
+        "global_macro": fetch_global_macro_commodities,
+        "shortline_emotion": fetch_market_breadth_and_emotion,
+        "board_fund_flow": fetch_board_fund_flow,
+        "concept_fund_flow": fetch_concept_fund_flow,
+        "style_indices": fetch_style_indices,
+        "market_margin_total": fetch_market_margin_total,
+        "macro_rates_pmi": fetch_macro_rates_and_pmi,
+        "cls_telegraph": lambda: fetch_cls_telegraph(limit=20),
     }
-    _cache_set(db, cache_key, payload, ttl_seconds=600)
-    return payload
+
+    async with _get_market_ctx_lock():
+        if use_cache:
+            cached = _cache_get(db, cache_key)
+            if cached:
+                failed_keys = [
+                    k for k in (*sub_fetchers.keys(), "index_futures_basis")
+                    if (cached.get(k) or {}).get("status") == "failed"
+                ]
+                if not failed_keys:
+                    return {**cached, "cached": True}
+                # Selectively heal only transient failed sub-sources instead of serving poisoned failures
+                healed = dict(cached)
+                reg_failed = [k for k in failed_keys if k in sub_fetchers]
+                if reg_failed:
+                    repairs = await asyncio.gather(*(sub_fetchers[k]() for k in reg_failed))
+                    for k, val in zip(reg_failed, repairs):
+                        if (val or {}).get("status") in {"ok", "partial"}:
+                            healed[k] = val
+                if "index_futures_basis" in failed_keys or "style_indices" in reg_failed:
+                    fb_val = await fetch_index_futures_basis(healed.get("style_indices"))
+                    if (fb_val or {}).get("status") in {"ok", "partial"}:
+                        healed["index_futures_basis"] = fb_val
+                still_failed = any(
+                    (healed.get(k) or {}).get("status") == "failed"
+                    for k in (*sub_fetchers.keys(), "index_futures_basis")
+                )
+                _cache_set(db, cache_key, healed, ttl_seconds=45 if still_failed else 600)
+                return {**healed, "cached": True}
+
+        (
+            benchmarks,
+            a50_fx,
+            breadth,
+            global_macro,
+            emotion,
+            boards,
+            concepts,
+            style_indices,
+            margin_total,
+            macro_rates,
+            telegraph,
+        ) = await asyncio.gather(
+            fetch_global_benchmarks(),
+            fetch_a50_and_fx(),
+            fetch_market_breadth_turnover(),
+            fetch_global_macro_commodities(),
+            fetch_market_breadth_and_emotion(),
+            fetch_board_fund_flow(),
+            fetch_concept_fund_flow(),
+            fetch_style_indices(),
+            fetch_market_margin_total(),
+            fetch_macro_rates_and_pmi(),
+            fetch_cls_telegraph(limit=20),
+        )
+        futures_basis = await fetch_index_futures_basis(style_indices)
+        payload = {
+            "as_of": datetime.now().isoformat(timespec="seconds"),
+            "benchmarks": benchmarks,
+            "a50_and_fx": a50_fx,
+            "market_breadth": breadth,
+            "global_macro": global_macro,
+            "shortline_emotion": emotion,
+            "board_fund_flow": boards,
+            "concept_fund_flow": concepts,
+            "style_indices": style_indices,
+            "index_futures_basis": futures_basis,
+            "market_margin_total": margin_total,
+            "macro_rates_pmi": macro_rates,
+            "cls_telegraph": telegraph,
+            "cached": False,
+        }
+        has_failed = any(
+            (payload.get(k) or {}).get("status") == "failed"
+            for k in (*sub_fetchers.keys(), "index_futures_basis")
+        )
+        _cache_set(db, cache_key, payload, ttl_seconds=45 if has_failed else 600)
+        return payload
 
 
 # ==============================================================================
@@ -1407,8 +1548,8 @@ def _extract_raw_stock_news(rows: list[dict[str, Any]], limit: int = 15) -> list
     out: list[dict[str, Any]] = []
     seen_titles: set[str] = set()
     for r in rows or []:
-        title = str(r.get("title") or "").replace("<em>", "").replace("</em>", "").strip()
-        content = str(r.get("content") or r.get("snippet") or "").replace("<em>", "").replace("</em>", "").strip()[:240]
+        title = re.sub(r"\s+", " ", str(r.get("title") or "").replace("<em>", "").replace("</em>", "")).strip()
+        content = re.sub(r"\s+", " ", str(r.get("content") or r.get("snippet") or "").replace("<em>", "").replace("</em>", "")).strip()[:240]
         dt_s = str(r.get("date") or "")[:16]
         if not title:
             continue
@@ -1454,19 +1595,25 @@ async def fetch_stock_news(code: str, name: str = "", limit: int = 15) -> dict[s
             }
         },
     }
-    try:
-        async with httpx.AsyncClient(timeout=8.0, trust_env=False, headers=EM_HEADERS) as client:
-            resp = await client.get(url, params={"cb": "cb", "param": json.dumps(inner, ensure_ascii=False)})
-            resp.raise_for_status()
-            text = resp.text.strip()
-        if text.startswith("cb(") and text.endswith(")"):
-            text = text[3:-1]
-        data = json.loads(text)
-        rows = ((data.get("result") or {}).get("cmsArticleWebOld")) or []
-        items = _extract_raw_stock_news(rows, limit=limit)
-        return {"status": "ok", "source": "em_stock_news", "items": items}
-    except Exception as exc:
-        return {"status": "failed", "source": "em_stock_news", "items": [], "error": str(exc)}
+    last_exc: Exception | None = None
+    for idx in range(3):
+        try:
+            async with _get_em_api_semaphore():
+                async with httpx.AsyncClient(timeout=8.0, trust_env=False, headers=EM_HEADERS) as client:
+                    resp = await client.get(url, params={"cb": "cb", "param": json.dumps(inner, ensure_ascii=False)})
+                    resp.raise_for_status()
+                    text = resp.text.strip()
+            if text.startswith("cb(") and text.endswith(")"):
+                text = text[3:-1]
+            data = json.loads(text)
+            rows = ((data.get("result") or {}).get("cmsArticleWebOld")) or []
+            items = _extract_raw_stock_news(rows, limit=limit)
+            return {"status": "ok", "source": "em_stock_news", "items": items}
+        except Exception as exc:
+            last_exc = exc
+        if idx < 2:
+            await asyncio.sleep(0.32 * (idx + 1))
+    return {"status": "failed", "source": "em_stock_news", "items": [], "error": str(last_exc)}
 
 
 async def fetch_stock_financials_f10(code: str) -> dict[str, Any]:

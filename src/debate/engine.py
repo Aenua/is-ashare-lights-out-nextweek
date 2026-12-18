@@ -32,6 +32,7 @@ from src.debate.prompts import (
 from src.debate.verifiers import (
     audit_stage_citations,
     build_deterministic_dossier_audit,
+    compute_ashare_price_limits,
     compute_bayesian_base_rate,
     compute_bayesian_payoff_ledger,
     compute_pillar_stress_survival,
@@ -286,6 +287,12 @@ def infer_target_week_context(
         inferred_label = f"{iso_week} ({start_d.strftime('%m/%d')}-{end_d.strftime('%m/%d')} 本周剩余{remaining_days}日)"
 
     final_label = explicit_week_label.strip() or inferred_label
+    is_intraday_bar = bool(
+        close_d is not None
+        and close_d == today
+        and today.weekday() < 5
+        and (9 * 60 + 15) <= mins < (15 * 60)
+    )
     return {
         "iso_week": extract_iso_week_key(final_label) or iso_week,
         "week_label": final_label,
@@ -293,6 +300,7 @@ def infer_target_week_context(
         "end_date": end_d.isoformat(),
         "remaining_trading_days": remaining_days,
         "latest_close_date": close_d.isoformat() if close_d else "",
+        "is_intraday": is_intraday_bar,
         "generated_at": now.isoformat(timespec="seconds").replace("T", " "),
     }
 
@@ -1356,9 +1364,14 @@ async def run_weekly_debate(
         if failed_sources
         else ""
     )
+    close_anchor_lbl = (
+        f"盘中实时截面 {time_ctx['latest_close_date']}"
+        if time_ctx.get("is_intraday")
+        else f"最新收盘日 {time_ctx['latest_close_date'] or '--'}"
+    )
     await emit(
         "data_ready",
-        f"数据采集完成（{packet['ok_source_count']}/{packet['total_source_count']} 源可用，共 {len(packet['evidence_items'])} 条编号证据；目标周期 {target_week}，最新收盘日 {time_ctx['latest_close_date'] or '--'}）{degraded_note}",
+        f"数据采集完成（{packet['ok_source_count']}/{packet['total_source_count']} 源可用，共 {len(packet['evidence_items'])} 条编号证据；目标周期 {target_week}，{close_anchor_lbl}）{degraded_note}",
         {
             "ok_source_count": packet["ok_source_count"],
             "total_source_count": packet["total_source_count"],
@@ -1609,6 +1622,7 @@ async def run_weekly_debate(
 
     # Deterministic price/range/enum hard guardrails + MECE 3-Regime Bayesian Payoff Ledger
     last_price = _safe_float((packet.get("quote") or {}).get("price") or (packet.get("technicals") or {}).get("last_close"))
+    price_limits = compute_ashare_price_limits(packet, time_ctx=time_ctx)
     arbiter_checked = enforce_verdict_guardrails(arbiter_raw, packet, time_ctx=time_ctx)
     payoff_ledger = compute_bayesian_payoff_ledger(
         arbiter_checked.get("scenarios") or [],
@@ -1617,6 +1631,7 @@ async def run_weekly_debate(
         support_price=_safe_float(arbiter_checked.get("support_price")),
         resistance_price=_safe_float(arbiter_checked.get("resistance_price")),
         is_tier2_model=primary_is_tier2,
+        price_limits=price_limits,
     )
     arbiter_checked["scenarios"] = payoff_ledger["scenarios"]
     arbiter_data = reconcile_verdict_with_payoff(

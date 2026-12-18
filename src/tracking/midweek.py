@@ -31,6 +31,7 @@ from src.debate.engine import (
 from src.debate.prompts import SAFETY_RULE, build_position_advice_prompts, format_evidence_text
 from src.debate.verifiers import (
     build_deterministic_dossier_audit,
+    compute_ashare_price_limits,
     compute_bayesian_base_rate,
     compute_bayesian_payoff_ledger,
     enforce_verdict_guardrails,
@@ -1250,6 +1251,7 @@ async def run_midweek_revision(
 
     last_price = _safe_float((packet.get("quote") or {}).get("price") or (packet.get("technicals") or {}).get("last_close"))
     had_explicit_scenarios = bool(isinstance(revised_verdict.get("scenarios"), list) and revised_verdict.get("scenarios"))
+    price_limits = compute_ashare_price_limits(packet, time_ctx=time_ctx)
     revised_verdict = enforce_verdict_guardrails(revised_verdict, packet, time_ctx=time_ctx)
     bayesian_prior = compute_bayesian_base_rate(packet, time_ctx=time_ctx)
     bayesian_prior_meta = {k: v for k, v in bayesian_prior.items() if k != "prompt_block"}
@@ -1260,6 +1262,7 @@ async def run_midweek_revision(
         support_price=_safe_float(revised_verdict.get("support_price")),
         resistance_price=_safe_float(revised_verdict.get("resistance_price")),
         is_tier2_model=rev_is_tier2,
+        price_limits=price_limits,
     )
     revised_verdict["scenarios"] = payoff_ledger["scenarios"]
     if had_explicit_scenarios:

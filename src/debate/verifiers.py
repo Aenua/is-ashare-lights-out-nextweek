@@ -29,6 +29,100 @@ def _to_float(val: Any) -> float | None:
         return None
 
 
+def compute_ashare_price_limits(
+    packet: dict[str, Any],
+    time_ctx: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Deterministically resolve A-share board daily price-limit rules (±5% ST / ±10% Main / ±20% STAR & ChiNext / ±30% BSE)
+    and compound exact cent-rounded physical ceiling/floor prices over `remaining_trading_days`.
+    """
+    tc = time_ctx or {}
+    rem_days = max(1, min(5, int(tc.get("remaining_trading_days") or 5)))
+    market = str(packet.get("market") or "").strip().lower()
+    if market == "hk":
+        return None
+
+    code = str(packet.get("symbol") or "").strip()
+    quote = packet.get("quote") or {}
+    tech = packet.get("technicals") or {}
+    name = str(packet.get("name") or quote.get("name") or "").strip()
+
+    if "ST" in name.upper():
+        limit_ratio = 0.05
+        board_label = "ST风险警示板(±5%)"
+    elif code.startswith(("688", "689")):
+        limit_ratio = 0.20
+        board_label = "科创板(±20%)"
+    elif code.startswith(("300", "301")):
+        limit_ratio = 0.20
+        board_label = "创业板(±20%)"
+    elif market == "bj" or code.startswith(("8", "43", "83", "87", "920")):
+        limit_ratio = 0.30
+        board_label = "北交所(±30%)"
+    else:
+        limit_ratio = 0.10
+        board_label = "沪深主板(±10%)"
+
+    last_price = _to_float(quote.get("price")) or _to_float(tech.get("last_close"))
+    if not last_price or last_price <= 0:
+        return {
+            "board_label": board_label,
+            "daily_limit_pct": round(limit_ratio * 100.0, 1),
+            "limit_ratio": limit_ratio,
+            "remaining_trading_days": rem_days,
+            "is_intraday_session": False,
+            "intraday_chg_pct": None,
+            "horizon_min_price": None,
+            "horizon_max_price": None,
+            "horizon_min_pct": None,
+            "horizon_max_pct": None,
+        }
+
+    prev_close = _to_float(quote.get("prev_close"))
+    raw_qt = "".join(ch for ch in str(quote.get("quote_time") or "") if ch.isdigit())
+    quote_date = f"{raw_qt[:4]}-{raw_qt[4:6]}-{raw_qt[6:8]}" if len(raw_qt) >= 8 else ""
+    start_date = str(tc.get("start_date") or "").strip()[:10]
+    is_intraday = bool(
+        prev_close
+        and prev_close > 0
+        and (
+            bool(tc.get("is_intraday"))
+            or (quote_date and start_date and quote_date == start_date)
+        )
+    )
+
+    if is_intraday and prev_close and prev_close > 0:
+        max_px = round(prev_close * (1.0 + limit_ratio), 2)
+        min_px = round(prev_close * (1.0 - limit_ratio), 2)
+        future_days = max(0, rem_days - 1)
+        intraday_chg = round(((last_price - prev_close) / prev_close) * 100.0, 2)
+    else:
+        max_px = round(last_price, 2)
+        min_px = round(last_price, 2)
+        future_days = rem_days
+        intraday_chg = None
+
+    for _ in range(future_days):
+        max_px = round(max_px * (1.0 + limit_ratio), 2)
+        min_px = max(0.01, round(min_px * (1.0 - limit_ratio), 2))
+
+    max_pct = round(((max_px - last_price) / last_price) * 100.0, 2)
+    min_pct = round(((min_px - last_price) / last_price) * 100.0, 2)
+
+    return {
+        "board_label": board_label,
+        "daily_limit_pct": round(limit_ratio * 100.0, 1),
+        "limit_ratio": limit_ratio,
+        "remaining_trading_days": rem_days,
+        "is_intraday_session": is_intraday,
+        "intraday_chg_pct": intraday_chg,
+        "horizon_min_price": min_px,
+        "horizon_max_price": max_px,
+        "horizon_min_pct": min_pct,
+        "horizon_max_pct": max_pct,
+    }
+
+
 def compute_volatility_calibration(
     packet: dict[str, Any],
     time_ctx: dict[str, Any] | None = None,
@@ -70,9 +164,18 @@ def compute_volatility_calibration(
             weekly_atr_pct = round((atr14 / last_price) * 100.0 * math.sqrt(5.0), 2)
 
     scaled_atr_pct = round(weekly_atr_pct * scale, 2) if weekly_atr_pct is not None else None
-    scaled_p10 = round(p10 * scale, 2) if p10 is not None else None
-    scaled_p50 = round(p50 * scale, 2) if p50 is not None else None
-    scaled_p90 = round(p90 * scale, 2) if p90 is not None else None
+    pre_priors = ws.get("bayesian_priors") if isinstance(ws.get("bayesian_priors"), dict) else {}
+    emp_hit = pre_priors.get(str(rem_days)) or pre_priors.get(rem_days)
+    if isinstance(emp_hit, dict) and emp_hit.get("p10_pct") is not None and emp_hit.get("p90_pct") is not None:
+        scaled_p10 = round(float(emp_hit["p10_pct"]), 2)
+        scaled_p50 = round(float(emp_hit.get("p50_pct") or 0.0), 2)
+        scaled_p90 = round(float(emp_hit["p90_pct"]), 2)
+    else:
+        scaled_p10 = round(p10 * scale, 2) if p10 is not None else None
+        scaled_p50 = round(p50 * scale, 2) if p50 is not None else None
+        scaled_p90 = round(p90 * scale, 2) if p90 is not None else None
+
+    price_limits = compute_ashare_price_limits(packet, time_ctx=tc)
 
     atr_low_price = (
         round(last_price * (1.0 - scaled_atr_pct / 100.0), 2)
@@ -84,13 +187,25 @@ def compute_volatility_calibration(
         if (last_price and scaled_atr_pct is not None)
         else None
     )
+    if price_limits and price_limits.get("horizon_min_price") and atr_low_price is not None:
+        atr_low_price = max(float(price_limits["horizon_min_price"]), atr_low_price)
+    if price_limits and price_limits.get("horizon_max_price") and atr_high_price is not None:
+        atr_high_price = min(float(price_limits["horizon_max_price"]), atr_high_price)
 
     parts = [f"覆盖交易日={rem_days}日（波幅缩放系数 √({rem_days}/5)={scale:.3f}）"]
     if last_price:
-        parts.append(f"基准现价={last_price:.2f}元")
+        intra_s = ""
+        if price_limits and price_limits.get("is_intraday_session") and price_limits.get("intraday_chg_pct") is not None:
+            intra_s = f"（盘中已走 {price_limits['intraday_chg_pct']:+.2f}%）"
+        parts.append(f"基准现价={last_price:.2f}元{intra_s}")
     if scaled_atr_pct is not None:
         price_band_s = f"（对应现价客观波动带 [{atr_low_price:.2f}, {atr_high_price:.2f}] 元）" if atr_low_price and atr_high_price else ""
         parts.append(f"ATR折算{rem_days}日自然波幅=±{scaled_atr_pct:.2f}%{price_band_s}")
+    if price_limits and price_limits.get("horizon_min_price") and price_limits.get("horizon_max_price") and (rem_days <= 2 or price_limits.get("is_intraday_session")):
+        parts.append(
+            f"{price_limits['board_label']}物理涨跌停极值=[{price_limits['horizon_min_price']:.2f}, {price_limits['horizon_max_price']:.2f}]元"
+            f"({price_limits['horizon_min_pct']:+.2f}%~{price_limits['horizon_max_pct']:+.2f}%)"
+        )
     if scaled_p10 is not None and scaled_p90 is not None:
         p50_s = f" / 中位 {scaled_p50:+.2f}%" if scaled_p50 is not None else ""
         parts.append(f"近1年历史周涨跌折算{rem_days}日分位带=[P10 {scaled_p10:+.2f}%{p50_s} / P90 {scaled_p90:+.2f}%]")
@@ -105,6 +220,7 @@ def compute_volatility_calibration(
         "scaled_p10_pct": scaled_p10,
         "scaled_p50_pct": scaled_p50,
         "scaled_p90_pct": scaled_p90,
+        "price_limits": price_limits,
         "summary_line": "；".join(parts),
     }
 
@@ -353,23 +469,45 @@ def enforce_verdict_guardrails(
     if conf is not None:
         out["confidence"] = max(0, min(100, int(round(conf))))
 
-    # 3. Expected range ordering (low <= high)
+    # 3. Expected range ordering (low <= high) + A-share physical exchange price-limit clamping
+    price_limits = compute_ashare_price_limits(packet, time_ctx=time_ctx)
+    lim_min_pct = _to_float((price_limits or {}).get("horizon_min_pct"))
+    lim_max_pct = _to_float((price_limits or {}).get("horizon_max_pct"))
+    lim_min_px = _to_float((price_limits or {}).get("horizon_min_price"))
+    lim_max_px = _to_float((price_limits or {}).get("horizon_max_price"))
+    board_lbl = str((price_limits or {}).get("board_label") or "A股涨跌停")
+
     low_pct = _to_float(out.get("expected_low_pct"))
     high_pct = _to_float(out.get("expected_high_pct"))
     if low_pct is not None and high_pct is not None:
         if low_pct > high_pct:
-            out["expected_low_pct"], out["expected_high_pct"] = round(high_pct, 2), round(low_pct, 2)
+            low_pct, high_pct = high_pct, low_pct
             notes.append("预期区间上下沿倒挂已自动修正")
-        else:
-            out["expected_low_pct"], out["expected_high_pct"] = round(low_pct, 2), round(high_pct, 2)
+        if lim_min_pct is not None and low_pct < lim_min_pct:
+            notes.append(f"预期下沿 {low_pct:+.2f}% 超出{board_lbl}物理跌停极值，已收敛至 {lim_min_pct:+.2f}%")
+            low_pct = lim_min_pct
+        if lim_max_pct is not None and high_pct > lim_max_pct:
+            notes.append(f"预期上沿 {high_pct:+.2f}% 超出{board_lbl}物理涨停极值，已收敛至 {lim_max_pct:+.2f}%")
+            high_pct = lim_max_pct
+        if low_pct > high_pct:
+            low_pct, high_pct = min(low_pct, high_pct), max(low_pct, high_pct)
+        out["expected_low_pct"], out["expected_high_pct"] = round(low_pct, 2), round(high_pct, 2)
 
-    # 4. Support <= Resistance & decimal magnitude sanity vs current price
+    # 4. Support <= Resistance & physical exchange limit ceiling/floor sanity
     sup = _to_float(out.get("support_price"))
     res = _to_float(out.get("resistance_price"))
     if sup is not None and res is not None and sup > 0 and res > 0:
         if sup > res:
             sup, res = res, sup
             notes.append("支撑位高于压力位已自动交换修正")
+        if lim_min_px is not None and sup < lim_min_px:
+            notes.append(f"支撑位 ¥{sup:.2f} 低于{board_lbl}物理跌停价，已收敛至 ¥{lim_min_px:.2f}")
+            sup = lim_min_px
+        if lim_max_px is not None and res > lim_max_px:
+            notes.append(f"压力位 ¥{res:.2f} 高于{board_lbl}物理涨停价，已收敛至 ¥{lim_max_px:.2f}")
+            res = lim_max_px
+        if sup > res:
+            sup, res = min(sup, res), max(sup, res)
         out["support_price"] = round(sup, 2)
         out["resistance_price"] = round(res, 2)
 
@@ -673,9 +811,11 @@ def compute_bayesian_payoff_ledger(
     support_price: float | None = None,
     resistance_price: float | None = None,
     is_tier2_model: bool = False,
+    price_limits: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """<1ms deterministic probability simplex normalizer, Tier-2 Empirical Bayes shrinkage,
-    cent-aligned contiguous MECE boundary partitioner, mathematical E[R] & Payoff Asymmetry calculator.
+    board-aware physical A-share price-limit clamping, cent-aligned contiguous MECE boundary partitioner,
+    mathematical E[R] & Payoff Asymmetry calculator.
     """
     canonical_order = ["BULL_BREAKOUT", "BASE_REGIME", "BEAR_BREAKDOWN"]
     prior_map = {
@@ -693,7 +833,13 @@ def compute_bayesian_payoff_ledger(
     cleaned: list[dict[str, Any]] = []
     raw_prob_sum = 0.0
     scaled_atr = float(bayesian_prior.get("scaled_atr_pct") or 4.0)
-    max_abs_clamp = max(9.5, round(2.85 * scaled_atr, 2))
+    daily_lim_pct = float((price_limits or {}).get("daily_limit_pct") or 10.0)
+    board_scale = max(0.5, daily_lim_pct / 10.0)
+    max_abs_clamp = max(round(9.5 * board_scale, 2), round(2.85 * scaled_atr, 2))
+    lim_min_pct = _to_float((price_limits or {}).get("horizon_min_pct"))
+    lim_max_pct = _to_float((price_limits or {}).get("horizon_max_pct"))
+    lim_min_px = _to_float((price_limits or {}).get("horizon_min_price"))
+    lim_max_px = _to_float((price_limits or {}).get("horizon_max_price"))
 
     for idx, k in enumerate(canonical_order):
         item = by_key.get(k)
@@ -711,6 +857,12 @@ def compute_bayesian_payoff_ledger(
         if is_tier2_model:
             lo = max(-max_abs_clamp, min(max_abs_clamp, lo))
             hi = max(-max_abs_clamp, min(max_abs_clamp, hi))
+        if lim_min_pct is not None:
+            lo = max(lim_min_pct, lo)
+            hi = max(lim_min_pct, hi)
+        if lim_max_pct is not None:
+            lo = min(lim_max_pct, lo)
+            hi = min(lim_max_pct, hi)
         item["probability_pct"] = p
         item["low_pct"] = round(lo, 2)
         item["high_pct"] = round(hi, 2)
@@ -733,6 +885,10 @@ def compute_bayesian_payoff_ledger(
     lp = _to_float(last_price)
     sp = _to_float(support_price)
     rp = _to_float(resistance_price)
+    if sp is not None and lim_min_px is not None:
+        sp = max(lim_min_px, sp)
+    if rp is not None and lim_max_px is not None:
+        rp = min(lim_max_px, rp)
     has_valid_sr = lp is not None and lp > 0 and sp is not None and rp is not None and 0 < sp < lp < rp
 
     if has_valid_sr:
@@ -745,12 +901,26 @@ def compute_bayesian_payoff_ledger(
             b_down = round(min(base_it["low_pct"], -0.8), 2)
             b_up = round(max(base_it["high_pct"], 0.8), 2)
 
-    bear_it["low_pct"] = round(min(bear_it["low_pct"], b_down - 0.6), 2)
+    if lim_min_pct is not None:
+        b_down = max(lim_min_pct, b_down)
+    if lim_max_pct is not None:
+        b_up = min(lim_max_pct, b_up)
+    if b_down > b_up:
+        b_down = b_up
+
+    bear_low = round(min(bear_it["low_pct"], b_down - 0.6), 2)
+    if lim_min_pct is not None:
+        bear_low = max(lim_min_pct, bear_low)
+    bull_high = round(max(bull_it["high_pct"], b_up + 0.6), 2)
+    if lim_max_pct is not None:
+        bull_high = min(lim_max_pct, bull_high)
+
+    bear_it["low_pct"] = bear_low
     bear_it["high_pct"] = b_down
     base_it["low_pct"] = b_down
     base_it["high_pct"] = b_up
     bull_it["low_pct"] = b_up
-    bull_it["high_pct"] = round(max(bull_it["high_pct"], b_up + 0.6), 2)
+    bull_it["high_pct"] = bull_high
 
     for item in cleaned:
         lo, hi = item["low_pct"], item["high_pct"]
@@ -768,7 +938,13 @@ def compute_bayesian_payoff_ledger(
                 if (has_valid_sr and item["regime"] == "BASE_REGIME")
                 else (round(float(sp), 2) if (has_valid_sr and item["regime"] == "BEAR_BREAKDOWN") else round(lp * (1.0 + hi / 100.0), 2))
             )
-            item["price_band"] = [p_lo, p_hi]
+            if lim_min_px is not None:
+                p_lo = max(lim_min_px, p_lo)
+                p_hi = max(lim_min_px, p_hi)
+            if lim_max_px is not None:
+                p_lo = min(lim_max_px, p_lo)
+                p_hi = min(lim_max_px, p_hi)
+            item["price_band"] = [round(p_lo, 2), round(p_hi, 2)]
 
     expected_return_pct = 0.0
     weighted_upside_pct = 0.0

@@ -38,6 +38,7 @@ from src.config import (
     UNRECOMMENDED_MODELS_WARNING,
     XR_PROVIDER_CATALOG,
     resolve_active_provider_id,
+    resolve_stress_tester_provider_id,
     sanitize_settings_for_client,
 )
 from src.data.indicators import (
@@ -1574,10 +1575,24 @@ def _normalize_widget_card(source_key: str, raw: dict[str, Any], symbol: str = "
         items = raw.get("items") or []
         if items:
             f0 = items[0]
-            t_str = str(f0.get("type") or "")
+            t_str = str(f0.get("predict_type") or f0.get("type") or "")
             card["tone"] = "bull" if any(k in t_str for k in ("预增", "扭亏", "略增", "续盈")) else "warn"
-            card["headline"] = f"{f0.get('report_period') or ''} [{t_str}]"
-            card["feed"] = [{"time": str(f0.get("notice_date") or ""), "title": f"变动幅度 {_fmt_num(f0.get('change_min_pct'), '%')} ~ {_fmt_num(f0.get('change_max_pct'), '%')}", "summary": str(f0.get("reason") or f0.get("summary") or "")[:120]}]
+            rep_d = str(f0.get("report_date") or f0.get("report_period") or "")
+            card["headline"] = f"{rep_d} [{t_str}]".strip()
+            lo_amp = f0.get("change_ratio_low") if f0.get("change_ratio_low") is not None else f0.get("change_min_pct")
+            hi_amp = f0.get("change_ratio_high") if f0.get("change_ratio_high") is not None else f0.get("change_max_pct")
+            amp_title = (
+                f"变动幅度 {_fmt_num(lo_amp, '%')} ~ {_fmt_num(hi_amp, '%')}"
+                if (lo_amp is not None or hi_amp is not None)
+                else (t_str or "业绩预告")
+            )
+            card["feed"] = [
+                {
+                    "time": str(f0.get("notice_date") or ""),
+                    "title": amp_title,
+                    "summary": str(f0.get("predict_content") or f0.get("reason") or f0.get("summary") or "")[:120],
+                }
+            ]
         else:
             card["headline"] = "近期无最新业绩预告披露"
     elif source_key == "em_valuation_hist":
@@ -1627,7 +1642,16 @@ def _normalize_widget_card(source_key: str, raw: dict[str, Any], symbol: str = "
             card["feed"].append({"time": n.get("date") or "", "title": n.get("title") or "", "summary": str(n.get("snippet") or "")[:100]})
     elif source_key == "em_survey_qa":
         for qa in (raw.get("items") or [])[:4]:
-            card["feed"].append({"time": str(qa.get("date") or ""), "title": f"调研纪要 ({qa.get('org_count', '--')}家机构)", "summary": str(qa.get("content") or qa.get("summary") or "")[:120]})
+            aud = str(qa.get("audience") or "").strip()
+            org_cnt = qa.get("org_count")
+            qa_title = f"调研纪要 ({aud})" if aud else (f"调研纪要 ({org_cnt}家机构)" if org_cnt is not None else "机构调研问答纪要")
+            card["feed"].append(
+                {
+                    "time": str(qa.get("date") or ""),
+                    "title": qa_title,
+                    "summary": str(qa.get("qa_digest") or qa.get("content") or qa.get("summary") or "")[:120],
+                }
+            )
     elif source_key == "em_major_events":
         cal = raw.get("earnings_calendar") or {}
         if cal.get("report_name"):
@@ -1647,12 +1671,19 @@ def _normalize_widget_card(source_key: str, raw: dict[str, Any], symbol: str = "
     elif source_key == "em_pledge":
         pl = raw.get("latest") or {}
         ratio = float(pl.get("pledge_ratio_pct") or 0.0)
+        deal_cnt = pl.get("pledge_deal_num") if pl.get("pledge_deal_num") is not None else pl.get("pledge_count", 0)
         card["tone"] = "warn" if ratio >= 25.0 else "neutral"
         card["headline"] = f"最新质押比例 {_fmt_num(ratio, '%')} ({pl.get('date', '--')})" if pl else "无股权质押记录"
         if pl:
+            sh_wan = pl.get("pledge_shares_wan")
+            second_metric = (
+                {"label": "质押股数", "value": _fmt_num(sh_wan, "万股"), "delta": "", "tone": "neutral"}
+                if sh_wan is not None
+                else {"label": "质押笔数", "value": f"{deal_cnt or 0}笔", "delta": str(pl.get("industry") or ""), "tone": "neutral"}
+            )
             card["metrics"] = [
-                {"label": "质押比例", "value": _fmt_num(ratio, "%"), "delta": f"{pl.get('pledge_count', 0)}笔", "tone": card["tone"]},
-                {"label": "质押股数", "value": _fmt_num(pl.get("pledge_shares_wan"), "万股"), "delta": "", "tone": "neutral"},
+                {"label": "质押比例", "value": _fmt_num(ratio, "%"), "delta": f"{deal_cnt or 0}笔", "tone": card["tone"]},
+                second_metric,
             ]
     elif source_key == "em_major_holder_plan":
         plans = [x for x in (raw.get("items") or []) if x.get("is_recent_1y")]
@@ -1664,8 +1695,15 @@ def _normalize_widget_card(source_key: str, raw: dict[str, Any], symbol: str = "
         items = raw.get("items") or []
         card["headline"] = f"近期董监高内部交易 {len(items)} 笔" if items else "近期无董监高增减持记录"
         for x in items[:4]:
-            chg = float(x.get("change_shares") or 0)
-            card["rows"].append({"col1": x.get("date"), "col2": str(x.get("person") or x.get("executive") or "")[:8], "col3": f"{'增' if chg > 0 else '减'}{abs(int(chg))}股", "tone": _tone_for_signed(chg)})
+            if x.get("change_shares_wan") is not None:
+                chg_w = float(x.get("change_shares_wan") or 0.0)
+                disp_q = f"{'增' if chg_w > 0 else '减'}{abs(chg_w):.2f}万股"
+                tone_q = _tone_for_signed(chg_w)
+            else:
+                chg = float(x.get("change_shares") or 0)
+                disp_q = f"{'增' if chg > 0 else '减'}{abs(int(chg))}股"
+                tone_q = _tone_for_signed(chg)
+            card["rows"].append({"col1": x.get("date"), "col2": str(x.get("person") or x.get("executive") or "")[:8], "col3": disp_q, "tone": tone_q})
     elif source_key == "em_balance_sheet":
         bl = raw.get("latest") or {}
         gw = float(bl.get("goodwill_to_equity_pct") or 0)
@@ -2405,11 +2443,15 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
         settings = db.get_all_settings()
         active_pid = resolve_active_provider_id(settings)
         active_spec = PROVIDER_BY_ID.get(active_pid, {})
+        stress_pid = resolve_stress_tester_provider_id(settings)
+        stress_spec = PROVIDER_BY_ID.get(stress_pid, {})
         summary["compute_mode"] = (settings.get("compute_mode") or "byok").strip().lower()
         summary["active_providers"] = {
             "provider_id": active_pid,
             "provider_name": active_spec.get("name", "Gemini"),
             "reasoning": settings.get("reasoning_provider", "gemini"),
+            "stress_tester": stress_pid,
+            "stress_tester_name": stress_spec.get("name", active_spec.get("name", "Gemini")),
             "cleaning": settings.get("cleaning_provider", active_pid),
             "search": settings.get("search_provider", active_spec.get("search_provider_id", "gemini_search")),
         }
