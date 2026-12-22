@@ -65,7 +65,7 @@ _LIGHT_CHECK_JSON_BODY = """{
   ],
   "trigger_hit": true或false,
   "recommend_revision": true或false(在承重支柱BROKEN、触发证伪线或突发重大基本面/政策变化时为 true),
-  "summary": "100~180字客观结论：结合今日开盘/最高/最低/现价/成交额及周内已走完日K线，明确判定当前激活的三态分支与支柱健康度、是否触及带成交额门槛的证伪线（勿含个人持仓成本）",
+  "summary": "100~180字客观结论：结合最新交易日(latest_quote_session_date)开盘/最高/最低/现价/成交额及周内已走完日K线，明确判定当前激活的三态分支与支柱健康度、是否触及带成交额门槛的证伪线（勿含个人持仓成本）",
   "matched_events": ["命中的关键新事件或价位/量能突破说明，没有则写空数组"],
   "web_verifications": [
     {"date": "YYYY-MM-DD", "title": "本次联网求证核实的关键增量事实标题(检索后若确无基准日后新增事实可写空数组[])", "snippet": "120字内纯硬事实摘要", "site": "来源媒体或官方平台", "domain": "来源网站主域名如 sseinfo.com / cls.cn（未知留空）"}
@@ -524,10 +524,18 @@ async def run_midweek_light_check(
         quote = quotes.get(code)
 
     after_anchor_date = _resolve_midweek_after_date(pred)
+    dp_meta = pred.get("data_packet") or {}
+    pred_is_intraday = bool((dp_meta.get("time_ctx") or {}).get("is_intraday"))
+    pred_as_of_norm = str(dp_meta.get("as_of") or pred.get("created_at") or "").strip().replace("T", " ")[:19]
     known_ann_titles = {
         str(ev.get("text") or "").split("] ", 1)[-1].strip()
-        for ev in ((pred.get("data_packet") or {}).get("evidence_items") or [])
+        for ev in (dp_meta.get("evidence_items") or [])
         if isinstance(ev, dict) and ev.get("source") == "em_announcements"
+    } - {""}
+    known_news_titles = {
+        str(ev.get("text") or "").split(" — ", 1)[0].strip()
+        for ev in (dp_meta.get("evidence_items") or [])
+        if isinstance(ev, dict) and ev.get("source") == "em_stock_news"
     } - {""}
     use_direct_gemini_search = (
         isinstance(deepseek_client, GeminiClient)
@@ -617,10 +625,21 @@ async def run_midweek_light_check(
         )
 
         def _is_post_anchor(dt_val: Any) -> bool:
-            d = _extract_iso_date_prefix(dt_val)
+            raw_s = str(dt_val or "").strip().replace("T", " ")
+            d = _extract_iso_date_prefix(raw_s)
             if not d or not after_anchor_date:
                 return True
-            return d > after_anchor_date
+            if d > after_anchor_date:
+                return True
+            if pred_is_intraday and d == after_anchor_date:
+                # If timestamp includes HH:MM, require strictly after the intraday packet capture timestamp
+                m_hm = re.search(r"\d{4}[-/年]\d{1,2}[-/月]\d{1,2}[日\s]+(\d{2}:\d{2}(?::\d{2})?)", raw_s)
+                if m_hm and len(pred_as_of_norm) >= 16:
+                    hm = m_hm.group(1)
+                    cmp_ts = f"{d} {hm}"
+                    return cmp_ts > pred_as_of_norm[: len(cmp_ts)]
+                return True
+            return False
 
         ann_items = [
             a
@@ -632,7 +651,9 @@ async def run_midweek_light_check(
         news_items = [
             n
             for n in (news_res.get("items") or [])
-            if isinstance(n, dict) and _is_post_anchor(n.get("date") or n.get("time"))
+            if isinstance(n, dict)
+            and _is_post_anchor(n.get("date") or n.get("time"))
+            and (not pred_is_intraday or str(n.get("title") or "").strip() not in known_news_titles)
         ][:6]
         cls_items = [
             c
@@ -647,7 +668,8 @@ async def run_midweek_light_check(
         for b in (kline_res.get("bars") or []):
             if isinstance(b, dict):
                 b_dt = _extract_iso_date_prefix(b.get("date"))
-                if b_dt and (not after_anchor_date or b_dt > after_anchor_date):
+                is_new_bar = (b_dt >= after_anchor_date) if pred_is_intraday else (b_dt > after_anchor_date)
+                if b_dt and (not after_anchor_date or is_new_bar):
                     amt_raw = _safe_float(b.get("amount"))
                     intraweek_bars.append(
                         {
@@ -809,12 +831,13 @@ async def run_midweek_light_check(
                 "unrealized_pnl_pct": pos_snap["unrealized_pnl_pct"],
             },
             "search_mandate": (
-                f"本次巡检必须至少发起 1 次 Google Search 联网检索，核实 {after_anchor_date or '原推演'} 之后 {name}({code}) 的最新公司动态、互动平台回复或所属行业高频指标/海外通报（若 user_note 非空则优先围绕备注检索），切勿跳过联网检索。"
+                f"本次巡检必须至少发起 1 次 Google Search 联网检索，核实 {(pred_as_of_norm + ' 盘中推演') if pred_is_intraday else (after_anchor_date or '原推演')} 之后 {name}({code}) 的最新公司动态、互动平台回复或所属行业高频指标/海外通报（若 user_note 非空则优先围绕备注检索），切勿跳过联网检索。"
                 if use_direct_gemini_search
                 else ""
             ),
             "current_state": {
                 "after_anchor_date": after_anchor_date,
+                "latest_quote_session_date": raw_quote_date,
                 "base_price_at_pred": base_price,
                 "current_price": curr_price,
                 "today_open": today_open,
@@ -905,7 +928,11 @@ async def run_midweek_light_check(
                         and (
                             not _extract_iso_date_prefix(w.get("date"))
                             or not after_anchor_date
-                            or _extract_iso_date_prefix(w.get("date")) > after_anchor_date
+                            or (
+                                _extract_iso_date_prefix(w.get("date")) >= after_anchor_date
+                                if pred_is_intraday
+                                else _extract_iso_date_prefix(w.get("date")) > after_anchor_date
+                            )
                         )
                     ][:5]
             except Exception:

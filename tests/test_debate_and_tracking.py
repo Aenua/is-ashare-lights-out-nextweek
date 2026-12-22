@@ -2548,7 +2548,7 @@ def test_scientific_memory_loop_checklist_isolation_falsification_and_ttl_decay(
     mock_gm = MockGemini()
     mock_ds = MockDeepSeek()
     mock_bocha = BochaSearchClient("")
-    pkt_601975 = {**_mock_packet(), "symbol": "601975", "name": "招商南油"}
+    pkt_601975 = {**_mock_packet(), "symbol": "601975", "name": "招商南油", "as_of": "2026-12-06T20:00:00"}
     w50_pred = asyncio.run(
         run_weekly_debate(
             db=db,
@@ -4114,6 +4114,143 @@ def test_v32_drift_free_symmetric_prior_omega_payoff_and_provenance() -> None:
     assert s1_sys == s2_sys == s3_sys
     assert '"probability_pct": 31' not in s3_usr
     assert "重复扣分四遍" in s2_usr
+
+
+def test_intraday_prediction_midweek_post_anchor_and_session_date(tmp_path: Path, monkeypatch: Any) -> None:
+    import src.tracking.midweek as mw_mod
+
+    app = create_app(db_path=tmp_path / "intra_mw.db", enable_live_quotes=False)
+    client = TestClient(app)
+    db: Database = app.state.db
+    assert client.post("/api/watchlist", json={"symbol": "601975", "name": "招商南油"}).status_code == 201
+
+    pkt = _mock_packet()
+    pkt["symbol"] = "601975"
+    pkt["name"] = "招商南油"
+    pkt["as_of"] = "2026-12-22T10:52:58"
+    pkt["time_ctx"] = {"is_intraday": True, "latest_close_date": "2026-12-22"}
+    pkt["quote"] = {"price": 3.57, "prev_close": 3.50, "change_pct": 2.0, "quote_time": "20261222105258"}
+    pkt["evidence_items"] = [
+        {"id": "A1", "source": "em_announcements", "category": "公司公告", "text": "[2026-12-22] 早盘既有公告"},
+        {"id": "N1", "source": "em_stock_news", "category": "个股资讯", "text": "早盘既有新闻 — 摘要"},
+    ]
+
+    v1 = asyncio.run(
+        run_weekly_debate(
+            db=db,
+            symbol="601975",
+            week_label="2026-W52 (12/22-12/25 本周剩余4日)",
+            gemini_client=MockGemini(),
+            deepseek_client=MockDeepSeek(),
+            bocha_client=BochaSearchClient(""),
+            preloaded_packet=pkt,
+        )
+    )
+    # Force exact intraday time_ctx in saved data_packet_json as produced during Tuesday 10:52 CST live session
+    with db.connect() as conn:
+        saved_dp = json.loads(conn.execute("SELECT data_packet_json FROM predictions WHERE id = ?", (v1["id"],)).fetchone()[0])
+        saved_dp["as_of"] = "2026-12-22T10:52:58"
+        saved_dp["time_ctx"] = {"is_intraday": True, "latest_close_date": "2026-12-22"}
+        conn.execute("UPDATE predictions SET data_packet_json = ? WHERE id = ?", (json.dumps(saved_dp, ensure_ascii=False), v1["id"]))
+
+    async def _fake_ann(code: str, limit: int = 8) -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "items": [
+                {"date": "2026-12-22", "title": "早盘既有公告", "category": "日常"},
+                {"date": "2026-12-22", "title": "盘后新增临时公告", "category": "重大事项"},
+            ],
+        }
+
+    async def _fake_news(code: str, name: str, limit: int = 10) -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "items": [
+                {"date": "2026-12-22 09:45", "title": "早盘既有新闻", "snippet": "旧闻", "source": "证券时报"},
+                {"date": "2026-12-22 16:20", "title": "盘后新增航运快讯", "snippet": "新事实", "source": "财联社"},
+            ],
+        }
+
+    async def _fake_cls(limit: int = 10) -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "items": [
+                {"time": "2026-12-22 10:15", "title": "盘前旧电报", "content": "旧电报"},
+                {"time": "2026-12-22 15:35", "title": "盘后新电报", "content": "新电报"},
+            ],
+        }
+
+    async def _fake_kl(tx_code: str, period: str = "day", count: int = 10, adjust: str = "qfq") -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "bars": [
+                {"date": "2026-12-21", "open": 3.45, "high": 3.51, "low": 3.44, "close": 3.50, "change_pct": 1.16, "amount": 3.9e8},
+                {"date": "2026-12-22", "open": 3.50, "high": 3.60, "low": 3.48, "close": 3.52, "change_pct": 0.57, "amount": 4.75e8},
+            ],
+        }
+
+    monkeypatch.setattr(mw_mod, "fetch_stock_announcements", _fake_ann)
+    monkeypatch.setattr(mw_mod, "fetch_stock_news", _fake_news)
+    monkeypatch.setattr(mw_mod, "fetch_cls_telegraph", _fake_cls)
+    monkeypatch.setattr(mw_mod, "fetch_tx_kline_async", _fake_kl)
+
+    captured_user: list[dict[str, Any]] = []
+
+    class _CaptureLightClient(DeepSeekClient):
+        def __init__(self) -> None:
+            super().__init__(api_key="mock")
+
+        async def chat(self, system_prompt: str, user_prompt: str, **kwargs: Any) -> LLMResponse:
+            captured_user.append(json.loads(user_prompt))
+            return LLMResponse(
+                text=json.dumps(
+                    {
+                        "severity": "NORMAL",
+                        "active_regime": "BASE_REGIME",
+                        "pillar_health": [{"pillar_id": "P1", "status": "INTACT", "note": "正常"}],
+                        "trigger_hit": False,
+                        "recommend_revision": False,
+                        "summary": "12月22日收盘3.52元运行于基准走廊。",
+                        "matched_events": [],
+                        "relevant_news_indices": [0],
+                        "relevant_telegraph_indices": [0],
+                        "action_code": "EMPTY_WAIT",
+                        "matched_playbook": "缩量震荡处理",
+                        "action_detail": "空仓等待。",
+                    },
+                    ensure_ascii=False,
+                ),
+                provider="deepseek",
+                model="deepseek-chat",
+                total_tokens=100,
+            )
+
+    res = asyncio.run(
+        run_midweek_light_check(
+            db=db,
+            prediction_id=v1["id"],
+            deepseek_client=_CaptureLightClient(),
+            live_quote_override={
+                "price": 3.52,
+                "open": 3.50,
+                "high": 3.60,
+                "low": 3.48,
+                "change_pct": 0.57,
+                "amount_wan": 47500.0,
+                "quote_time": "20261222161412",
+            },
+            skip_external_fetch=False,
+        )
+    )
+    assert len(captured_user) == 1
+    up = captured_user[0]
+    assert up["current_state"]["latest_quote_session_date"] == "2026-12-22"
+    assert [b["date"] for b in up["current_state"]["intraweek_daily_bars"]] == ["2026-12-22"]
+    assert [a["title"] for a in up["recent_announcements"]] == ["盘后新增临时公告"]
+    assert [n["title"] for n in up["recent_stock_news"]] == ["盘后新增航运快讯"]
+    assert [c["title"] for c in up["recent_cls_telegraph"]] == ["盘后新电报"]
+    assert res["pct_since_pred"] == -1.4
+
 
 
 

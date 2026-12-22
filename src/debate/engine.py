@@ -1194,8 +1194,15 @@ async def run_weekly_debate(
     )
     if len(latest_close_date) == 8 and latest_close_date.isdigit():
         latest_close_date = f"{latest_close_date[:4]}-{latest_close_date[4:6]}-{latest_close_date[6:8]}"
+    ref_now = datetime.now()
+    if preloaded_packet is not None and packet.get("as_of"):
+        try:
+            parsed_as_of = datetime.fromisoformat(str(packet["as_of"]).strip().replace("Z", "+00:00"))
+            ref_now = parsed_as_of.replace(tzinfo=None) if parsed_as_of.tzinfo else parsed_as_of
+        except ValueError:
+            pass
     time_ctx = infer_target_week_context(
-        now_dt=datetime.now(),
+        now_dt=ref_now,
         latest_close_date=latest_close_date or None,
         explicit_week_label=week_label,
     )
