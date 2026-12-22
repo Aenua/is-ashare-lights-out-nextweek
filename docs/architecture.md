@@ -16,6 +16,7 @@
     2. **节点 3 无上限满血极限压测（`stress_tester`，`thinking_budget = -1`）**：通过 `:streamGenerateContent?alt=sse` 流式保活释放无上限深度思考链 + 按需实时联网搜证（配对真实 URL 生成 `[V1..Vk]`），对主假设执行方向对称的反事实事前压力测试并三档盖章（`✓ 压测通过 SURVIVED` / `⚠ 承压预警 WEAKENED` / `✗ 压测未过 FALSIFIED`），支持多 Key 异构旗舰模型交叉盲审与故障零中断回退；
     3. **节点 4 贝叶斯三态赔率终裁（`regime_arbiter`）**：以 Python `0 Token` 滚动历史基准率（`compute_bayesian_base_rate`）为外部视角先验锚，按支柱加权压测存活率完成贝叶斯更新，输出无缝衔接的三态概率剧本树（`上行突破 / 基准运行 / 下行破位`），由 `<1ms` Python 精算器（`compute_bayesian_payoff_ledger` + `reconcile_verdict_with_payoff`）锁定数学期望 $E[R]$ 与不对称赔率比，随后再进入**节点 5 解耦持仓预案（`position_advice`）**。
   - **双轨无损兼容**：SQLite 数据库保留历史 `mad_v2` 六节点与新版 `stresstest_v3` 五节点双模读取、导出与复盘能力，零历史资产折损。
+  - **全链路白盒拆解与定量精算公式**：关于单股推演的“8 间物理隔音盲室”逐步信息流边界、7 大确定性 Python 精算公式（去趋势 HAR 对称先验、同边界重对齐、支柱存活率、分段三角 $E[R]$ 与 Omega 赔率比 $\Omega$、对数对称评级护栏）及招商南油（`601975`）计算器级实盘逐位验算，详见同目录专篇 **[deliberation-walkthrough-and-math.md](deliberation-walkthrough-and-math.md#中文)**。
 
 ## 2. 技术栈与模块划分
 

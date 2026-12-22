@@ -2,7 +2,7 @@
 
 `is-ashare-lights-out-nextweek` · **`StressTest-Bayesian-V3`**
 
-[English](#english) | [中文](#中文) | [2nd-Wave De-Harnessing (`V3`)](#second-wave-en) | [第二次 Harness Debt 改版 (`V3`)](#second-wave-zh) | [PICO OS 6 Spatial XR (`pico-xr/`)](#pico-xr-en) | [PICO OS 6 空间计算版 (`pico-xr/`)](#pico-xr-zh) | [AI Agent Spec (`SKILL.md`)](SKILL.md) | [PICO XR Skills (`pico-xr/skills/`)](pico-xr/SKILL.md)
+[English](#english) | [中文](#中文) | [Whitebox Walkthrough & Math](docs/deliberation-walkthrough-and-math.md) | [推演白盒拆解与精算白皮书](docs/deliberation-walkthrough-and-math.md#中文) | [2nd-Wave De-Harnessing (`V3`)](#second-wave-en) | [第二次 Harness Debt 改版 (`V3`)](#second-wave-zh) | [PICO OS 6 Spatial XR (`pico-xr/`)](#pico-xr-en) | [PICO OS 6 空间计算版 (`pico-xr/`)](#pico-xr-zh) | [AI Agent Spec (`SKILL.md`)](SKILL.md) | [PICO XR Skills (`pico-xr/skills/`)](pico-xr/SKILL.md)
 
 > **Architecture Milestone — Second-Wave De-Harnessing (`StressTest-Bayesian-V3`, Dec 2026) / 第二次「消除脚手架技术债（Harness Debt）」架构改版**：
 > - **第一次 Harness Debt 改版（1st-Wave · 数据与环境层去拐杖化）**：废除前置小模型有损摘要（`fact_sheet`）、僵化行业搜索词模板、静态媒体分级贴纸与硬风险/日历迷信正则补丁，实现 45 源一手底稿 100% 无损直喂与轻量模型纯整数下标策展（`curate_unstructured_dossier`）。
@@ -16,7 +16,8 @@
 
 A local-first Windows desktop, private web, and PICO OS 6 spatial research workbench for **natural-week A-share market deliberation, Popperian counterfactual stress-testing (`StressTest-Bayesian-V3`), zero-token Bayesian base-rate & MECE 3-regime payoff calibration, `T+1`-aware mid-week regime/pillar patrol, empirical weekend Brier attribution, and personal trading-logic archival**.
 
-> For AI coding agents, autonomous research harnesses, or developers adapting this architecture, a machine-oriented engineering specification is provided in [SKILL.md](SKILL.md), complementing [docs/architecture.md](docs/architecture.md).
+> - **End-to-End Whitebox Walkthrough & Quantitative Math**: For an intuitive 8-room stateless isolation walkthrough, exact deterministic Python formulas ($\sqrt{t/5}$ scaling, CYQ chips, detrended HAR symmetric priors, matched-boundary alignment, piecewise-triangular $E[R]$ & Omega Ratio $\Omega$), and a calculator-verifiable live worked audit on `601975`, see **[docs/deliberation-walkthrough-and-math.md](docs/deliberation-walkthrough-and-math.md)**.
+> - **AI Agent & Architecture Specs**: For autonomous coding agents or developers adapting this architecture, see [SKILL.md](SKILL.md) and [docs/architecture.md](docs/architecture.md).
 
 ---
 
@@ -72,6 +73,8 @@ Every security and ISO natural week (`YYYY-Www`, bounded strictly to Friday `15:
 #### 1. Natural-Week 5-Node Deliberation Workflow (`推演` · `1 采集 → 2 立论 → 3 压测 → 4 终裁 → 5 结论`)
 
 When invoked after Friday `15:00`, across the weekend, or before Monday `09:30`, the engine targets the full upcoming 5-day trading week (`t = 5`). When invoked mid-week (Monday `15:00` through Friday `14:59`), it automatically infers the remaining `1..4` trading days ending that Friday and scales volatility bands and empirical base rates to horizon $t$.
+
+> **Deep Dive**: See **[Whitebox Deliberation Walkthrough & Quantitative Actuarial Specification](docs/deliberation-walkthrough-and-math.md)** for the plain-language step-by-step information-barrier relay and digit-by-digit derivations of every quantitative figure ($E[R]$, $\Omega$, Pillar Survival `%`, and Matched-Boundary Priors).
 
 | UI Node | Stage Key | Executing Component | Input Visibility & Isolation | Deterministic & Analytical Operations |
 | :---: | :--- | :--- | :--- | :--- |
@@ -291,7 +294,8 @@ Set-Location .\pico-xr
 
 一款面向个人投资者的本地优先桌面、私有 Web 与 PICO OS 6 原生空间计算投研工作台，专注于 **A 股自然周全景因果立论与满血极限压测（`StressTest-Bayesian-V3`）、零 Token 贝叶斯外部视角基准率与三态连续赔率树精算、周中 `T+1` 三态分支与承重支柱健康度巡检、周末 Brier 概率校准与压测混淆矩阵复盘，以及个人交易逻辑留档**（100% 双轨无损兼容历史 `mad_v2` 双轮辩论档案）。
 
-> 若需供其他 AI 编程助手（如 Antigravity、Claude Code、Cursor、Codex 等）直接读取或复刻本系统之工程规程，请参阅仓库根目录下的 [SKILL.md](SKILL.md)、架构补充文档 [docs/architecture.md](docs/architecture.md)，以及 PICO OS 6 空间多窗口专项工程手册集 [pico-xr/SKILL.md](pico-xr/SKILL.md)。
+> - **推演全链路白盒拆解与定量精算白皮书**：若希望通过通俗易懂的“8 间物理隔音盲室接力”五分钟找回全局逻辑，或拿计算器逐位核对每一个核心数值（$\sqrt{t/5}$ 波幅折算、CYQ 筹码沉淀、去趋势 HAR 对称先验、同边界重对齐、支柱存活率、分段三角 $E[R]$ 与 Omega 赔率比 $\Omega$）的推导及 `601975` 实盘验算，请直接参阅 **[docs/deliberation-walkthrough-and-math.md](docs/deliberation-walkthrough-and-math.md#中文)**。
+> - **AI 编程助手与工程规程**：若需供其他 AI 编程助手（如 Antigravity、Claude Code、Cursor、Codex 等）直接读取或复刻本系统之工程规程，请参阅根目录下的 [SKILL.md](SKILL.md)、架构概览 [docs/architecture.md](docs/architecture.md)，以及 PICO OS 6 空间多窗口专项工程手册集 [pico-xr/SKILL.md](pico-xr/SKILL.md)。
 
 ---
 
@@ -348,6 +352,8 @@ Set-Location .\pico-xr
 #### 1. 自然周五节点压测推演流程（`推演` · `1 采集 → 2 立论 → 3 压测 → 4 终裁 → 5 结论`）
 
 于周五 `15:00` 收盘后、周末或周一 `09:30` 开盘前发起时，自动推演下周一至周五完整 5 个交易日（$t = 5$）；于周中（周一 `15:00` 至周五 `14:59`）发起时，自动推算截至本周五的剩余 `1..4` 个交易日，并以 $\sqrt{t/5}$ 同步折算历史波动走廊与同窗口贝叶斯基准率。
+
+> **全流程白盒拆解与公式手算对账**：关于每一步隔离边界内的具体行为、防造假引证门禁，以及支柱存活率、同边界先验重对齐、分段三角期望收益 $E[R]$ 与 Omega 赔率比 $\Omega$ 的完整公式推导与实盘逐位验算，详见 **[推演全链路白盒拆解与定量精算白皮书](docs/deliberation-walkthrough-and-math.md#中文)**。
 
 | 报告节点 | 阶段标识 | 执行模块 | 上下文可见域与盲测边界 | 确定性算术处理与核心投研职责 |
 | :---: | :--- | :--- | :--- | :--- |
