@@ -1249,7 +1249,7 @@ async def run_midweek_revision(
         rev_user,
         tracker,
         use_google_search=rev_use_search,
-        temperature=0.25,
+        temperature=0.15,
         thinking_budget=8192,
         json_mode=False,
         allow_search_degrade=rev_is_tier2,

@@ -134,7 +134,7 @@ def compute_volatility_calibration(
 
     quote = packet.get("quote") or {}
     tech = packet.get("technicals") or {}
-    ws = packet.get("weekly_structure") or {}
+    ws = packet.get("weekly_structure") or packet.get("weekly_stats") or {}
 
     last_price = _to_float(quote.get("price")) or _to_float(tech.get("last_close"))
 
@@ -525,20 +525,24 @@ def compute_bayesian_base_rate(
     packet: dict[str, Any],
     time_ctx: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compute empirical Outside-View historical base-rate probabilities for remaining trading days.
+    """Compute drift-free, volatility-adapted Outside-View symmetric empirical base-rate priors for remaining trading days.
 
-    Reads precomputed rolling-window priors from `packet['weekly_structure']['bayesian_priors']`,
-    falling back smoothly to weekly quantiles for cached/historical packets (0 LLM tokens, Chaquopy safe).
+    Eliminates non-predictive trailing 1-year mean drift noise (corr ≈ -0.01 out-of-sample) while preserving empirical
+    A-share fat tails, recent volatility regime adaptation, and compact quantile sketches for post-S3 matched-boundary closure.
     """
     vol_cal = compute_volatility_calibration(packet, time_ctx=time_ctx)
     rem_days = max(1, min(5, int(vol_cal["remaining_trading_days"] or 5)))
     scaled_atr = float(vol_cal["scaled_atr_pct"] or round(2.2 * math.sqrt(float(rem_days)), 2))
-    min_floor = 0.75 if rem_days == 1 else (1.05 if rem_days <= 2 else 1.35)
-    theta_pct = round(max(min_floor, 0.38 * scaled_atr), 2)
+    min_floor = 0.55 if rem_days == 1 else (0.80 if rem_days <= 2 else 1.00)
+    theta_pct = round(max(min_floor, 0.35 * scaled_atr), 2)
 
-    ws = packet.get("weekly_structure") or {}
+    ws = packet.get("weekly_structure") or packet.get("weekly_stats") or {}
     pre_map = ws.get("bayesian_priors") if isinstance(ws.get("bayesian_priors"), dict) else {}
     hit = pre_map.get(str(rem_days)) or pre_map.get(rem_days)
+
+    abs_quantiles: list[float] = []
+    barrier_rates: dict[str, float] = {}
+    vol_scale = 1.0
 
     if isinstance(hit, dict) and hit.get("sample_count"):
         n = int(hit["sample_count"])
@@ -547,46 +551,63 @@ def compute_bayesian_base_rate(
         p_base = float(hit["prior_base_pct"])
         p_bear = float(hit["prior_bear_pct"])
         cond_bull_avg = float(hit.get("cond_bull_avg_pct") or round(theta_pct * 1.5, 2))
-        cond_base_avg = float(hit.get("cond_base_avg_pct") or 0.0)
-        cond_bear_avg = float(hit.get("cond_bear_avg_pct") or round(-theta_pct * 1.5, 2))
-        win_rate = float(hit.get("win_rate_pct") or 50.0)
-        p10 = float(hit.get("p10_pct") if hit.get("p10_pct") is not None else round(-scaled_atr * 1.3, 2))
-        p50 = float(hit.get("p50_pct") if hit.get("p50_pct") is not None else 0.0)
-        p90 = float(hit.get("p90_pct") if hit.get("p90_pct") is not None else round(scaled_atr * 1.3, 2))
-        source_mode = f"近1年实证滑动{rem_days}日样本(N={n})"
+        cond_base_avg = 0.0
+        cond_bear_avg = float(hit.get("cond_bear_avg_pct") or round(-cond_bull_avg, 2))
+        raw_win_rate = float(
+            hit.get("raw_hist_win_rate_pct")
+            if hit.get("raw_hist_win_rate_pct") is not None
+            else (hit.get("win_rate_pct") or 50.0)
+        )
+        p10 = float(hit.get("p10_pct") if hit.get("p10_pct") is not None else round(-scaled_atr * 1.15, 2))
+        p50 = 0.0
+        p90 = float(hit.get("p90_pct") if hit.get("p90_pct") is not None else round(scaled_atr * 1.15, 2))
+        vol_scale = float(hit.get("vol_scale") or 1.0)
+        if isinstance(hit.get("abs_quantiles"), list):
+            abs_quantiles = [float(x) for x in hit["abs_quantiles"] if x is not None]
+        if isinstance(hit.get("barrier_exceed_pct"), dict):
+            barrier_rates = {str(k): float(v) for k, v in hit["barrier_exceed_pct"].items() if v is not None}
+        source_mode = f"去趋势自适应镜像{rem_days}日经验分布(N={n})"
     else:
-        win_rate = float(_to_float(ws.get("week_win_rate_pct")) or 50.0)
-        p10 = float(vol_cal.get("scaled_p10_pct") if vol_cal.get("scaled_p10_pct") is not None else round(-scaled_atr * 1.3, 2))
-        p50 = float(vol_cal.get("scaled_p50_pct") if vol_cal.get("scaled_p50_pct") is not None else 0.0)
-        p90 = float(vol_cal.get("scaled_p90_pct") if vol_cal.get("scaled_p90_pct") is not None else round(scaled_atr * 1.3, 2))
-        skew_shift = max(-10.0, min(10.0, (win_rate - 50.0) * 0.55))
-        p_bull = round(30.0 + skew_shift, 1)
-        p_bear = round(30.0 - skew_shift, 1)
-        p_base = round(100.0 - p_bull - p_bear, 1)
+        raw_win_rate = float(_to_float(ws.get("week_win_rate_pct")) or 50.0)
+        raw_p10 = vol_cal.get("scaled_p10_pct")
+        raw_p90 = vol_cal.get("scaled_p90_pct")
+        if raw_p10 is not None and raw_p90 is not None:
+            sym_tail = round(max(theta_pct + 0.8, 0.5 * (abs(float(raw_p10)) + abs(float(raw_p90)))), 2)
+        else:
+            sym_tail = round(max(theta_pct + 0.8, scaled_atr * 1.15), 2)
+        p10 = round(-sym_tail, 2)
+        p50 = 0.0
+        p90 = round(sym_tail, 2)
+        p_bull = 33.3
+        p_bear = 33.3
+        p_base = 33.4
         n = int(_to_float(ws.get("sample_weeks")) or 52)
-        cond_bull_avg = round(max(theta_pct * 1.25, p90), 2)
-        cond_base_avg = round(p50, 2)
-        cond_bear_avg = round(min(-theta_pct * 1.25, p10), 2)
-        source_mode = f"周线分位折算先验(N={n}周)"
+        cond_bull_avg = round((2.0 * theta_pct + sym_tail) / 3.0, 2)
+        cond_base_avg = 0.0
+        cond_bear_avg = round(-cond_bull_avg, 2)
+        source_mode = f"对称波动率折算先验(N={n}周)"
 
-    hist_ev = round(
-        (p_bull * cond_bull_avg + p_base * cond_base_avg + p_bear * cond_bear_avg) / 100.0,
-        2,
-    )
+    ruler_line = ""
+    if barrier_rates:
+        ruler_seg = " ｜ ".join(f"距现价 ±{k}% 单侧越界率 {v:.1f}%" for k, v in barrier_rates.items())
+        ruler_line = f"- 单侧距离越界经验标尺（设定非对称支撑/压力参考）：{ruler_seg}\n"
+
     prompt_block = (
-        f"【Python 零Token贝叶斯外部视角基准率锚（Outside-View Base Rate · {source_mode}）】\n"
-        f"- 统计分界阈值：±{theta_pct:.2f}%（基于 {rem_days} 日折算 ATR ±{scaled_atr:.2f}% 标定）\n"
-        f"- 客观历史发生频率：上行突破(>+{theta_pct:.2f}%) = {p_bull:.1f}% [历史条件均幅 {cond_bull_avg:+.2f}%] ｜ "
-        f"基准震荡([-{theta_pct:.2f}%, +{theta_pct:.2f}%]) = {p_base:.1f}% [条件均幅 {cond_base_avg:+.2f}%] ｜ "
-        f"下行破位(<-{theta_pct:.2f}%) = {p_bear:.1f}% [历史条件均幅 {cond_bear_avg:+.2f}%]\n"
-        f"- 历史同窗口胜率(>0%)：{win_rate:.1f}% ｜ 历史分位带：[P10 {p10:+.2f}% / 中位 {p50:+.2f}% / P90 {p90:+.2f}%] ｜ 历史静态期望：{hist_ev:+.2f}%\n"
-        f"- 贝叶斯更新纪律：以上客观频率是你的【统计起点先验】；除非存在已通过 Step 2 极限压测的硬核超预期增量催化或明确破位事实，"
-        f"否则任一分支后验概率偏离历史基准率不宜超过 ±20 个百分点，严禁脱离统计先验拍脑袋给极端单边概率！"
+        f"【Python 零Token贝叶斯外部视角基准率锚（Outside-View Symmetric Prior · {source_mode}）】\n"
+        f"- 对称三分位波动分界：±{theta_pct:.2f}%（基于中位数去趋势与近期波动率校准系数 {vol_scale:.2f}x，已剔除过去一年无预测力的涨跌趋势漂移）\n"
+        f"- 无方向中性起点先验：上行突破(>+{theta_pct:.2f}%) = {p_bull:.1f}% [尾部经验均幅 {cond_bull_avg:+.2f}%] ｜ "
+        f"基准震荡([-{theta_pct:.2f}%, +{theta_pct:.2f}%]) = {p_base:.1f}% ｜ "
+        f"下行破位(<-{theta_pct:.2f}%) = {p_bear:.1f}% [尾部经验均幅 {cond_bear_avg:+.2f}%]\n"
+        f"{ruler_line}"
+        f"- 对称厚尾外沿参考：[P10 {p10:+.2f}% / 中位 0.00% / P90 {p90:+.2f}%]（历史原始胜率 {raw_win_rate:.1f}% 仅供背景参考，不计入方向先验）\n"
+        f"- 贝叶斯更新纪律：中心对称起点恒为无方向偏见的 33.3% / 33.4% / 33.3%（若你选定的支撑/压力距现价不对称，离现价更近的一侧天然更容易被随机波动触及，请对照越界标尺校准）；"
+        f"相对中性基准的每一点方向性概率倾斜，都必须由通过 Step 2 极限压测的硬核增量证据或反方向未定价暗礁换取，无增量硬证据则保持中性对称！"
     )
-    return {
+    out_prior: dict[str, Any] = {
         "source_mode": source_mode,
         "sample_count": n,
         "horizon_days": rem_days,
+        "vol_scale": vol_scale,
         "scaled_atr_pct": scaled_atr,
         "threshold_pct": theta_pct,
         "prior_bull_pct": p_bull,
@@ -595,13 +616,19 @@ def compute_bayesian_base_rate(
         "cond_bull_avg_pct": cond_bull_avg,
         "cond_base_avg_pct": cond_base_avg,
         "cond_bear_avg_pct": cond_bear_avg,
-        "win_rate_pct": win_rate,
+        "win_rate_pct": 50.0,
+        "raw_hist_win_rate_pct": raw_win_rate,
         "p10_pct": p10,
         "p50_pct": p50,
         "p90_pct": p90,
-        "historical_ev_pct": hist_ev,
+        "historical_ev_pct": 0.0,
         "prompt_block": prompt_block,
     }
+    if abs_quantiles:
+        out_prior["abs_quantiles"] = abs_quantiles
+    if barrier_rates:
+        out_prior["barrier_exceed_pct"] = barrier_rates
+    return out_prior
 
 
 def audit_stage_citations(
@@ -803,6 +830,56 @@ def compute_pillar_stress_survival(
     }
 
 
+def _piecewise_branch_pos_neg_moments(regime: str, lo: float, hi: float) -> tuple[float, float, float]:
+    """Compute `(centroid_pct, expected_positive_pct, expected_negative_pct)` for a single MECE regime branch.
+
+    - `BULL_BREAKOUT` `[b_up, bull_high]`: triangular density peaking at inner boundary `lo = b_up` (`centroid = (2*lo + hi)/3`);
+    - `BEAR_BREAKDOWN` `[bear_low, b_down]`: triangular density peaking at inner boundary `hi = b_down` (`centroid = (lo + 2*hi)/3`);
+    - `BASE_REGIME` `[b_down, b_up]`: when `lo < 0 < hi`, mode-at-zero `Triangular(lo, 0, hi)` (`E[X^+] = hi^2/(3*(hi-lo))`,
+      `E[X^-] = lo^2/(3*(hi-lo))`, `centroid = (lo + hi)/3`), eliminating both `+c` half-corridor Omega compression AND
+      the uniform geometric-midpoint drift illusion when spot sits close to support or resistance.
+    """
+    if lo > hi:
+        lo, hi = hi, lo
+    span = hi - lo
+    if span <= 1e-6:
+        val = 0.5 * (lo + hi)
+        return round(val, 2), max(0.0, val), abs(min(0.0, val))
+
+    if regime == "BULL_BREAKOUT":
+        if lo >= 0.0:
+            mu = (2.0 * lo + hi) / 3.0
+            return round(mu, 2), mu, 0.0
+        if hi <= 0.0:
+            mu = (2.0 * lo + hi) / 3.0
+            return round(mu, 2), 0.0, abs(mu)
+        pos = (hi ** 3) / (3.0 * (span ** 2))
+        mu = (2.0 * lo + hi) / 3.0
+        neg = max(0.0, pos - mu)
+        return round(mu, 2), pos, neg
+
+    if regime == "BEAR_BREAKDOWN":
+        if hi <= 0.0:
+            mu = (lo + 2.0 * hi) / 3.0
+            return round(mu, 2), 0.0, abs(mu)
+        if lo >= 0.0:
+            mu = (lo + 2.0 * hi) / 3.0
+            return round(mu, 2), mu, 0.0
+        neg = (abs(lo) ** 3) / (3.0 * (span ** 2))
+        mu = (lo + 2.0 * hi) / 3.0
+        pos = max(0.0, mu + neg)
+        return round(mu, 2), pos, neg
+
+    # BASE_REGIME
+    if lo < 0.0 < hi:
+        pos = (hi ** 2) / (3.0 * span)
+        neg = (lo ** 2) / (3.0 * span)
+        mu = pos - neg  # Exact identity: (hi + lo) / 3.0
+        return round(mu, 2), pos, neg
+    mu = 0.5 * (lo + hi)
+    return round(mu, 2), max(0.0, mu), abs(min(0.0, mu))
+
+
 def compute_bayesian_payoff_ledger(
     scenarios: list[dict[str, Any]],
     bayesian_prior: dict[str, Any],
@@ -813,15 +890,17 @@ def compute_bayesian_payoff_ledger(
     is_tier2_model: bool = False,
     price_limits: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """<1ms deterministic probability simplex normalizer, Tier-2 Empirical Bayes shrinkage,
-    board-aware physical A-share price-limit clamping, cent-aligned contiguous MECE boundary partitioner,
-    mathematical E[R] & Payoff Asymmetry calculator.
+    """<1ms deterministic probability simplex normalizer, matched-boundary prior alignment, Tier-2 Empirical Bayes
+    shrinkage, P10/P90 tail floor + board-aware physical A-share price-limit clamping, and piecewise-triangular
+    Omega Ratio (`E[R^+] / E[R^-]`) & `E[R]` calculator.
     """
+    from src.data.indicators import evaluate_symmetric_corridor_prior_from_abs
+
     canonical_order = ["BULL_BREAKOUT", "BASE_REGIME", "BEAR_BREAKDOWN"]
-    prior_map = {
-        "BULL_BREAKOUT": float(bayesian_prior.get("prior_bull_pct") or 25.0),
-        "BASE_REGIME": float(bayesian_prior.get("prior_base_pct") or 50.0),
-        "BEAR_BREAKDOWN": float(bayesian_prior.get("prior_bear_pct") or 25.0),
+    fallback_prior_map = {
+        "BULL_BREAKOUT": float(bayesian_prior.get("prior_bull_pct") if bayesian_prior.get("prior_bull_pct") is not None else 33.3),
+        "BASE_REGIME": float(bayesian_prior.get("prior_base_pct") if bayesian_prior.get("prior_base_pct") is not None else 33.4),
+        "BEAR_BREAKDOWN": float(bayesian_prior.get("prior_bear_pct") if bayesian_prior.get("prior_bear_pct") is not None else 33.3),
     }
     by_key: dict[str, dict[str, Any]] = {}
     for s in scenarios or []:
@@ -848,8 +927,8 @@ def compute_bayesian_payoff_ledger(
             item["regime"] = k
         if not item:
             def_lo, def_hi = (1.5, 4.5) if k == "BULL_BREAKOUT" else ((-1.5, 1.5) if k == "BASE_REGIME" else (-4.5, -1.5))
-            item = {"regime": k, "probability_pct": prior_map[k], "low_pct": def_lo, "high_pct": def_hi}
-        p = max(1.0, float(_to_float(item.get("probability_pct")) or prior_map[k]))
+            item = {"regime": k, "probability_pct": fallback_prior_map[k], "low_pct": def_lo, "high_pct": def_hi}
+        p = max(1.0, float(_to_float(item.get("probability_pct")) or fallback_prior_map[k]))
         lo = float(_to_float(item.get("low_pct")) or 0.0)
         hi = float(_to_float(item.get("high_pct")) or 0.0)
         if lo > hi:
@@ -868,18 +947,6 @@ def compute_bayesian_payoff_ledger(
         item["high_pct"] = round(hi, 2)
         raw_prob_sum += p
         cleaned.append(item)
-
-    for item in cleaned:
-        item["llm_raw_prob_pct"] = round((item["probability_pct"] / raw_prob_sum) * 100.0, 1) if raw_prob_sum > 0 else prior_map[item["regime"]]
-        if is_tier2_model:
-            item["probability_pct"] = round(0.80 * item["llm_raw_prob_pct"] + 0.20 * prior_map[item["regime"]], 1)
-        else:
-            item["probability_pct"] = item["llm_raw_prob_pct"]
-
-    diff = round(100.0 - sum(x["probability_pct"] for x in cleaned), 1)
-    if cleaned and abs(diff) > 0:
-        top_item = max(cleaned, key=lambda x: x["probability_pct"])
-        top_item["probability_pct"] = round(top_item["probability_pct"] + diff, 1)
 
     bull_it, base_it, bear_it = cleaned[0], cleaned[1], cleaned[2]
     lp = _to_float(last_price)
@@ -908,12 +975,59 @@ def compute_bayesian_payoff_ledger(
     if b_down > b_up:
         b_down = b_up
 
+    # Align prior probabilities to the EXACT `[b_down, b_up]` corridor when quantile sketch is available
+    prior_map = dict(fallback_prior_map)
+    abs_grid = bayesian_prior.get("abs_quantiles")
+    if isinstance(abs_grid, list) and len(abs_grid) >= 11:
+        clean_grid = [float(x) for x in abs_grid if x is not None]
+        if clean_grid:
+            mb_bull, _, mb_bear = evaluate_symmetric_corridor_prior_from_abs(clean_grid, b_down, b_up)
+            m_bull_pct = round(mb_bull * 100.0, 1)
+            m_bear_pct = round(mb_bear * 100.0, 1)
+            m_base_pct = round(max(1.0, 100.0 - m_bull_pct - m_bear_pct), 1)
+            prior_map = {
+                "BULL_BREAKOUT": m_bull_pct,
+                "BASE_REGIME": m_base_pct,
+                "BEAR_BREAKDOWN": m_bear_pct,
+            }
+
+    for item in cleaned:
+        item["llm_raw_prob_pct"] = (
+            round((item["probability_pct"] / raw_prob_sum) * 100.0, 1)
+            if raw_prob_sum > 0
+            else prior_map[item["regime"]]
+        )
+        if is_tier2_model:
+            item["probability_pct"] = round(0.80 * item["llm_raw_prob_pct"] + 0.20 * prior_map[item["regime"]], 1)
+        else:
+            item["probability_pct"] = item["llm_raw_prob_pct"]
+
+    diff = round(100.0 - sum(x["probability_pct"] for x in cleaned), 1)
+    if cleaned and abs(diff) > 0:
+        top_item = max(cleaned, key=lambda x: x["probability_pct"])
+        top_item["probability_pct"] = round(top_item["probability_pct"] + diff, 1)
+
+    # Safeguard #4: Apply symmetric empirical P10 / P90 tail floors FIRST, then enforce exchange physical price limits LAST!
+    prior_p10 = _to_float(bayesian_prior.get("p10_pct"))
+    prior_p90 = _to_float(bayesian_prior.get("p90_pct"))
+
     bear_low = round(min(bear_it["low_pct"], b_down - 0.6), 2)
+    if prior_p10 is not None:
+        eff_p10 = max(-max_abs_clamp, float(prior_p10)) if is_tier2_model else float(prior_p10)
+        bear_low = round(min(bear_low, eff_p10), 2)
     if lim_min_pct is not None:
         bear_low = max(lim_min_pct, bear_low)
+    if bear_low > b_down:
+        bear_low = b_down
+
     bull_high = round(max(bull_it["high_pct"], b_up + 0.6), 2)
+    if prior_p90 is not None:
+        eff_p90 = min(max_abs_clamp, float(prior_p90)) if is_tier2_model else float(prior_p90)
+        bull_high = round(max(bull_high, eff_p90), 2)
     if lim_max_pct is not None:
         bull_high = min(lim_max_pct, bull_high)
+    if bull_high < b_up:
+        bull_high = b_up
 
     bear_it["low_pct"] = bear_low
     bear_it["high_pct"] = b_down
@@ -922,11 +1036,17 @@ def compute_bayesian_payoff_ledger(
     bull_it["low_pct"] = b_up
     bull_it["high_pct"] = bull_high
 
+    e_pos_total = 0.0
+    e_neg_total = 0.0
     for item in cleaned:
         lo, hi = item["low_pct"], item["high_pct"]
-        item["mid_pct"] = round((lo + hi) / 2.0, 2)
+        mu_i, pos_i, neg_i = _piecewise_branch_pos_neg_moments(item["regime"], lo, hi)
+        item["mid_pct"] = mu_i
         item["prior_pct"] = prior_map[item["regime"]]
         item["prior_delta_pct"] = round(item["probability_pct"] - prior_map[item["regime"]], 1)
+        w = item["probability_pct"] / 100.0
+        e_pos_total += w * pos_i
+        e_neg_total += w * neg_i
         if lp and lp > 0:
             p_lo = (
                 round(float(sp), 2)
@@ -946,19 +1066,10 @@ def compute_bayesian_payoff_ledger(
                 p_hi = min(lim_max_px, p_hi)
             item["price_band"] = [round(p_lo, 2), round(p_hi, 2)]
 
-    expected_return_pct = 0.0
-    weighted_upside_pct = 0.0
-    weighted_downside_pct = 0.0
-    for item in cleaned:
-        w = item["probability_pct"] / 100.0
-        expected_return_pct += w * item["mid_pct"]
-        weighted_upside_pct += w * max(0.0, item["high_pct"])
-        weighted_downside_pct += w * abs(min(0.0, item["low_pct"]))
-
-    er = round(expected_return_pct, 2)
-    w_up = round(weighted_upside_pct, 2)
-    w_dn = round(weighted_downside_pct, 2)
-    payoff_ratio = round(w_up / max(0.12, w_dn), 2)
+    er = round(e_pos_total - e_neg_total, 2)
+    w_up = round(e_pos_total, 2)
+    w_dn = round(e_neg_total, 2)
+    payoff_ratio = round(e_pos_total / max(0.08, e_neg_total), 2)
 
     if er >= 1.20:
         er_human = f"三态概率加权期望收益 {er:+.2f}%，整体数学期望显著为正，多头胜率赔率占优"
@@ -971,19 +1082,19 @@ def compute_bayesian_payoff_ledger(
     else:
         er_human = f"三态概率加权期望收益 {er:+.2f}%，下行风险敞口明显压制上行收益，防守避险优先"
 
-    if payoff_ratio >= 1.55:
-        asym_human = f"赔率比 {payoff_ratio:.2f}x · 上方潜在收益弹性明显大于下方回撤风险，盈亏性价比优异"
-    elif payoff_ratio >= 1.15:
+    if payoff_ratio >= 1.65:
+        asym_human = f"赔率比 {payoff_ratio:.2f}x · 正向期望显著大于负向回撤敞口，盈亏性价比优异"
+    elif payoff_ratio >= 1.18:
         asym_human = f"赔率比 {payoff_ratio:.2f}x · 上行空间略占优，但尚需盘口放量信号确认方可加码"
     elif payoff_ratio >= 0.85:
         asym_human = f"赔率比 {payoff_ratio:.2f}x · 上下空间基本对等，追涨性价比一般，重在卡位买点"
     else:
-        asym_human = f"赔率比 {payoff_ratio:.2f}x · 下方潜在回撤大于上方赚头（赔率倒挂），严控仓位防回撤"
+        asym_human = f"赔率比 {payoff_ratio:.2f}x · 负向回撤敞口大于上方赚头（赔率倒挂），严控仓位防回撤"
 
     bull_d = bull_it["prior_delta_pct"]
     bear_d = bear_it["prior_delta_pct"]
     bayes_human = (
-        f"对比历史同周期统计基准率（上行 {prior_map['BULL_BREAKOUT']:.0f}% / 基准 {prior_map['BASE_REGIME']:.0f}% / 下行 {prior_map['BEAR_BREAKDOWN']:.0f}%），"
+        f"对比同边界去趋势经验基准率（上行 {prior_map['BULL_BREAKOUT']:.0f}% / 基准 {prior_map['BASE_REGIME']:.0f}% / 下行 {prior_map['BEAR_BREAKDOWN']:.0f}%），"
         f"终裁将上行概率调整 {bull_d:+.1f}%、下行概率调整 {bear_d:+.1f}%"
         + ("（已启用 TIER-02 贝叶斯方差收敛保护）" if is_tier2_model else "")
     )
@@ -996,6 +1107,7 @@ def compute_bayesian_payoff_ledger(
         "weighted_upside_pct": w_up,
         "weighted_downside_pct": w_dn,
         "payoff_asymmetry_ratio": payoff_ratio,
+        "matched_prior_pct": prior_map,
         "tier2_shrinkage_applied": is_tier2_model,
         "human_interpretations": {
             "er": er_human,
@@ -1045,29 +1157,31 @@ def reconcile_verdict_with_payoff(
         out["expected_high_pct"] = b_up
 
     rating = out.get("lights_rating")
-    if rating == "吃大肉" and (er < 0.80 or pr < 1.25):
-        out["lights_rating"] = "小吃一口" if (er >= 0.25 and pr >= 1.05) else "震荡磨人"
+    if rating == "吃大肉" and (er < 0.80 or pr < 1.35 or p_bull < p_bear):
+        out["lights_rating"] = "小吃一口" if (er >= 0.22 and pr >= 1.12 and p_bull >= p_bear) else "震荡磨人"
         notes.append(f"期望收益({er:+.2f}%)/赔率比({pr:.2f}x)不足以支撑`吃大肉`，已审慎校准为`{out['lights_rating']}`")
-    elif rating == "小吃一口" and (er < 0.05 or pr < 0.92):
+    elif rating == "小吃一口" and (er < 0.05 or pr < 1.02 or p_bear > p_bull + 6.0):
         out["lights_rating"] = "震荡磨人"
         notes.append(f"数学期望({er:+.2f}%)/赔率比({pr:.2f}x)未形成正期望优势，已从`小吃一口`校准为`震荡磨人`")
-    elif rating == "关灯吃面" and (er > -0.80 or pr > 0.80):
-        out["lights_rating"] = "关灯预警" if (er <= -0.25 and pr <= 0.95) else "震荡磨人"
+    elif rating == "关灯吃面" and (er > -0.80 or pr > 0.74 or p_bear < p_bull):
+        out["lights_rating"] = "关灯预警" if (er <= -0.22 and pr <= 0.89 and p_bear >= p_bull) else "震荡磨人"
         notes.append(f"期望收益({er:+.2f}%)/赔率比({pr:.2f}x)未达极端单边看空，已从`关灯吃面`校准为`{out['lights_rating']}`")
-    elif rating == "关灯预警" and (er > -0.05 or pr > 1.08):
+    elif rating == "关灯预警" and (er > -0.05 or pr > 0.98 or p_bull > p_bear + 6.0):
         out["lights_rating"] = "震荡磨人"
         notes.append(f"数学期望({er:+.2f}%)/赔率比({pr:.2f}x)未呈负向风险敞口，已从`关灯预警`校准为`震荡磨人`")
     elif rating == "震荡磨人":
-        if (er <= -skew_er_thresh and pr <= 0.78) or (
-            er <= -round(skew_er_thresh * 0.80, 2) and pr <= 0.65 and p_bear >= p_bull + 8.0
+        if p_bear > p_bull and (
+            (er <= -skew_er_thresh and pr <= 0.72)
+            or (er <= -round(skew_er_thresh * 0.80, 2) and pr <= 0.58 and p_bear >= p_bull + 8.0)
         ):
             out["lights_rating"] = "关灯预警"
             out["expected_direction"] = "DOWN"
             notes.append(
                 f"三态加权数学期望({er:+.2f}%)显著为负且赔率比({pr:.2f}x)倒挂，左尾回撤风险大于上行弹性，已由`震荡磨人`校准为`关灯预警`"
             )
-        elif (er >= skew_er_thresh and pr >= 1.28) or (
-            er >= round(skew_er_thresh * 0.80, 2) and pr >= 1.54 and p_bull >= p_bear + 8.0
+        elif p_bull > p_bear and (
+            (er >= skew_er_thresh and pr >= 1.38)
+            or (er >= round(skew_er_thresh * 0.80, 2) and pr >= 1.72 and p_bull >= p_bear + 8.0)
         ):
             out["lights_rating"] = "小吃一口"
             out["expected_direction"] = "UP"

@@ -383,43 +383,55 @@ def compute_matched_boundary_prior(
     b_up_pct: float,
     fallback_prior: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Count historical N-day empirical probabilities using the EXACT SAME [b_down_pct, b_up_pct] corridor as the AI.
+    """Count historical N-day drift-free symmetric empirical probabilities on the EXACT `[b_down_pct, b_up_pct]` corridor.
 
-    Eliminates wide-corridor Brier gaming where stretching [support_price, resistance_price] artificially boosts BSS.
+    Uses the identical median-detrended, volatility-adapted mirror distribution `D_sym` as forward inference
+    (`indicators.build_drift_free_symmetric_abs_samples`), eliminating both wide-corridor Brier gaming AND
+    pre-debate vs post-review prior drift double standards.
     """
+    from src.data.indicators import (
+        build_drift_free_symmetric_abs_samples,
+        evaluate_symmetric_corridor_prior_from_abs,
+    )
+
     hist = [
         b for b in (stock_bars or [])
         if isinstance(b, dict) and (not before_date or str(b.get("date") or "")[:10] <= before_date)
-    ][-260:]
+    ][-252:]
     step = max(1, min(5, int(round(float(horizon_days or 5)))))
     if len(hist) >= step + 20:
-        bull_c = base_c = bear_c = 0
-        for i in range(len(hist) - step):
+        closes: list[float] = []
+        for b in hist:
             try:
-                c0 = float(hist[i]["close"])
-                c1 = float(hist[i + step]["close"])
+                c_val = float(b["close"])
             except (KeyError, TypeError, ValueError):
                 continue
-            if c0 <= 0:
-                continue
-            ret = ((c1 - c0) / c0) * 100.0
-            if ret > b_up_pct:
-                bull_c += 1
-            elif ret < b_down_pct:
-                bear_c += 1
-            else:
-                base_c += 1
-        tot = bull_c + base_c + bear_c
-        if tot >= 15:
+            if c_val > 0:
+                closes.append(c_val)
+        _, scaled_abs, _ = build_drift_free_symmetric_abs_samples(closes, step)
+        if len(scaled_abs) >= 15:
+            p_bull, p_base, p_bear = evaluate_symmetric_corridor_prior_from_abs(scaled_abs, b_down_pct, b_up_pct)
             return {
-                "BULL_BREAKOUT": (bull_c + 0.5) / (tot + 1.5),
-                "BASE_REGIME": (base_c + 0.5) / (tot + 1.5),
-                "BEAR_BREAKDOWN": (bear_c + 0.5) / (tot + 1.5),
-                "samples": tot,
+                "BULL_BREAKOUT": p_bull,
+                "BASE_REGIME": p_base,
+                "BEAR_BREAKDOWN": p_bear,
+                "samples": len(scaled_abs),
                 "source": "matched_corridor_kline",
             }
 
     bp = fallback_prior or {}
+    abs_grid = bp.get("abs_quantiles")
+    if isinstance(abs_grid, list) and len(abs_grid) >= 11:
+        clean_grid = [float(x) for x in abs_grid if x is not None]
+        if clean_grid:
+            p_bull, p_base, p_bear = evaluate_symmetric_corridor_prior_from_abs(clean_grid, b_down_pct, b_up_pct)
+            return {
+                "BULL_BREAKOUT": p_bull,
+                "BASE_REGIME": p_base,
+                "BEAR_BREAKDOWN": p_bear,
+                "samples": int(bp.get("sample_count") or len(clean_grid)),
+                "source": "packet_symmetric_quantiles",
+            }
     if bp.get("prior_base_pct") is not None:
         p_bull = max(0.01, float(bp.get("prior_bull_pct") or 25.0) / 100.0)
         p_base = max(0.01, float(bp.get("prior_base_pct") or 50.0) / 100.0)

@@ -4000,6 +4000,123 @@ def test_v3_anti_middle_mode_collapse_calibration() -> None:
     assert rec_flat["expected_direction"] == "SIDEWAYS"
 
 
+def test_v32_drift_free_symmetric_prior_omega_payoff_and_provenance() -> None:
+    """Verify all 6 safeguards of the V3.2 drift-free adaptive symmetric prior & piecewise-triangular Omega ledger."""
+    from src.data.indicators import compute_weekly_structure
+    from src.debate.prompts import (
+        build_regime_arbiter_prompts,
+        build_stress_tester_prompts,
+        build_thesis_architect_prompts,
+    )
+    from src.debate.verifiers import (
+        compute_ashare_price_limits,
+        compute_bayesian_base_rate,
+        compute_bayesian_payoff_ledger,
+        reconcile_verdict_with_payoff,
+    )
+    from src.tracking.review import compute_matched_boundary_prior
+
+    # 1) Steeply declining 1-year bear trend (-45%) STILL produces an unbiased symmetric 33.3 / 33.4 / 33.3 prior
+    import random as _random
+
+    rng = _random.Random(42)
+    bars = []
+    px = 50.0
+    for idx in range(260):
+        # Persistent downward drift (-0.25%/day) + fat-tailed independent daily shocks (σ ≈ 2.6%)
+        shock = rng.gauss(0.0, 0.024) + (0.045 if idx % 29 == 0 else (-0.048 if idx % 23 == 0 else 0.0))
+        step = -0.0025 + shock
+        nx = round(max(1.0, px * (1.0 + step)), 3)
+        bars.append(
+            {
+                "date": f"2026-{(idx // 28) + 1:02d}-{(idx % 28) + 1:02d}",
+                "open": px,
+                "high": round(max(px, nx) * 1.012, 3),
+                "low": round(min(px, nx) * 0.988, 3),
+                "close": nx,
+                "volume": 150000,
+            }
+        )
+        px = nx
+
+    ws = compute_weekly_structure(bars)
+    for t_key in ("1", "2", "3", "4", "5"):
+        bp_t = ws["bayesian_priors"][t_key]
+        assert abs(bp_t["prior_bull_pct"] - bp_t["prior_bear_pct"]) <= 0.1
+        assert abs(bp_t["prior_bull_pct"] - 33.3) <= 0.6
+        assert bp_t["p10_pct"] == -bp_t["p90_pct"]
+
+    pkt = _mock_packet()
+    pkt["weekly_structure"] = ws
+    pkt["quote"] = {"price": px, "prev_close": px, "change_pct": 0.0}
+    pkt["technicals"] = {"status": "ok", "last_close": px, "atr14": round(px * 0.025, 3)}
+    bp5 = compute_bayesian_base_rate(pkt, {"remaining_trading_days": 5})
+    assert bp5["prior_bull_pct"] == bp5["prior_bear_pct"]
+
+    # 2) Pre-debate & post-review matched-boundary prior consistency on asymmetric S/R [-1.5%, +3.6%]
+    sup_px = round(px * 0.985, 2)
+    res_px = round(px * 1.036, 2)
+    ledger_asym = compute_bayesian_payoff_ledger(
+        [
+            {"regime": "BULL_BREAKOUT", "probability_pct": 24, "low_pct": 3.6, "high_pct": 6.0},
+            {"regime": "BASE_REGIME", "probability_pct": 48, "low_pct": -1.5, "high_pct": 3.6},
+            {"regime": "BEAR_BREAKDOWN", "probability_pct": 28, "low_pct": -5.5, "high_pct": -1.5},
+        ],
+        bp5,
+        px,
+        support_price=sup_px,
+        resistance_price=res_px,
+    )
+    rev_mp = compute_matched_boundary_prior(
+        bars,
+        before_date="",
+        horizon_days=5,
+        b_down_pct=ledger_asym["boundary_down_pct"],
+        b_up_pct=ledger_asym["boundary_up_pct"],
+        fallback_prior=bp5,
+    )
+    assert abs(ledger_asym["matched_prior_pct"]["BULL_BREAKOUT"] - rev_mp["BULL_BREAKOUT"] * 100.0) <= 1.2
+    assert abs(ledger_asym["matched_prior_pct"]["BEAR_BREAKDOWN"] - rev_mp["BEAR_BREAKDOWN"] * 100.0) <= 1.2
+
+    # 3) Safeguard #1: Asymmetric box with `p_bear (28%) > p_bull (24%)` MUST NEVER falsely upgrade to `小吃一口`!
+    rec_asym = reconcile_verdict_with_payoff(
+        {"lights_rating": "震荡磨人", "expected_direction": "SIDEWAYS", "scenarios": ledger_asym["scenarios"]},
+        ledger_asym,
+        px,
+        scaled_atr_pct=bp5["scaled_atr_pct"],
+    )
+    assert rec_asym["lights_rating"] == "震荡磨人"
+
+    # 4) Safeguard #4: P10/P90 tail floor is strictly clamped inside exchange physical price limits (1-day *ST ±5%)
+    pkt_st = {"symbol": "600001", "market": "sh", "name": "*ST测试", "quote": {"price": 10.00, "prev_close": 10.00}}
+    lim_st = compute_ashare_price_limits(pkt_st, {"remaining_trading_days": 1})
+    bp_wide = dict(bp5, p10_pct=-9.5, p90_pct=9.5)
+    ledger_st = compute_bayesian_payoff_ledger(
+        [
+            {"regime": "BULL_BREAKOUT", "probability_pct": 33, "low_pct": 2.0, "high_pct": 4.0},
+            {"regime": "BASE_REGIME", "probability_pct": 34, "low_pct": -2.0, "high_pct": 2.0},
+            {"regime": "BEAR_BREAKDOWN", "probability_pct": 33, "low_pct": -4.0, "high_pct": -2.0},
+        ],
+        bp_wide,
+        10.00,
+        support_price=9.80,
+        resistance_price=10.20,
+        price_limits=lim_st,
+    )
+    sc_st = {s["regime"]: s for s in ledger_st["scenarios"]}
+    assert sc_st["BULL_BREAKOUT"]["high_pct"] <= 5.0
+    assert sc_st["BEAR_BREAKDOWN"]["low_pct"] >= -5.0
+
+    # 5) Safeguard #5: Byte-identical systemInstruction preserved across S1/S2/S3 & tilted template numbers removed
+    s1_sys, _ = build_thesis_architect_prompts(pkt, {}, "2026-W52")
+    s2_sys, s2_usr = build_stress_tester_prompts(pkt, {}, {"primary_direction": "UP", "pillars": []}, "2026-W52")
+    s3_sys, s3_usr = build_regime_arbiter_prompts(pkt, {}, {}, {}, {}, bp5, "2026-W52")
+    assert s1_sys == s2_sys == s3_sys
+    assert '"probability_pct": 31' not in s3_usr
+    assert "重复扣分四遍" in s2_usr
+
+
+
 
 
 

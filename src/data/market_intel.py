@@ -1983,6 +1983,27 @@ async def fetch_stock_peer_comparison(code: str, market: str) -> dict[str, Any]:
                     }
                 )
 
+        top_peers = peers[:4]
+        if top_peers:
+            try:
+                peer_code_map: dict[str, str] = {}
+                for p_it in top_peers:
+                    raw_sc = str(p_it.get("code") or "").strip()
+                    if len(raw_sc) == 6 and raw_sc.isdigit():
+                        peer_code_map[raw_sc] = normalize_a_share_symbol(raw_sc).tx_code
+                if peer_code_map:
+                    peer_quotes = await asyncio.wait_for(
+                        asyncio.to_thread(fetch_tencent_quotes, list(peer_code_map.values()), 2.2),
+                        timeout=2.5,
+                    )
+                    for p_it in top_peers:
+                        raw_sc = str(p_it.get("code") or "").strip()
+                        pq = peer_quotes.get(raw_sc) or peer_quotes.get(peer_code_map.get(raw_sc, ""))
+                        if pq and pq.get("change_pct") is not None:
+                            p_it["change_pct"] = float(pq["change_pct"])
+            except Exception:
+                pass
+
         return {
             "status": "ok",
             "source": "em_peer_compare",
@@ -1990,7 +2011,7 @@ async def fetch_stock_peer_comparison(code: str, market: str) -> dict[str, Any]:
                 "self": self_row,
                 "industry_median": ind_median,
                 "industry_avg": ind_avg,
-                "top_peers": peers[:3],
+                "top_peers": top_peers[:3],
                 "vs_hs300": vs_hs300,
             },
         }
@@ -2913,6 +2934,12 @@ async def build_stock_evidence_packet(
         )
     if fund_flow_res.get("status") == "ok":
         s = fund_flow_res["summary"]
+        ff_src = str(fund_flow_res.get("source") or "em_fund_flow")
+        ff_src_note = (
+            "【新浪备源口径：特大/大单划分阈值与东财主源不同，请结合成交量比交叉核验】"
+            if ff_src == "sina_fund_flow"
+            else ""
+        )
         recent5 = (fund_flow_res.get("recent_days") or [])[-5:]
         daily_str = "；".join(
             f"{d['date'][5:]}主力{d.get('main_net_wan', 0):+.0f}万(超大单{d.get('super_net_wan', 0):+.0f}/小单{d.get('small_net_wan', 0):+.0f})"
@@ -2921,10 +2948,10 @@ async def build_stock_evidence_packet(
         _add_ev(
             "C",
             "个股资金流",
-            f"近5日主力净流入 {s['main_net_5d_wan']} 万元，近10日主力净流入 {s['main_net_10d_wan']} 万元；"
+            f"{ff_src_note}近5日主力净流入 {s['main_net_5d_wan']} 万元，近10日主力净流入 {s['main_net_10d_wan']} 万元；"
             f"最近一日({s['latest_day']['date']})主力净流入 {s['latest_day']['main_net_wan']} 万元（占比 {s['latest_day']['main_ratio_pct']}%）。"
             + (f"近5日逐日明细：{daily_str}。" if daily_str else ""),
-            "em_fund_flow",
+            ff_src,
             s["latest_day"]["date"],
         )
     if margin_res.get("status") == "ok" and margin_res.get("recent_days"):
@@ -3079,7 +3106,10 @@ async def build_stock_evidence_packet(
             p_parts.append(f"行业均值 PB={ia['pb_mrq']} / PS={ia['ps_ttm']}")
         if pd.get("top_peers"):
             peers_s = "、".join(
-                f"{x['name']}(PE={x['pe_ttm']},PB={x['pb_mrq']})" for x in pd["top_peers"][:3]
+                f"{x['name']}("
+                + (f"今日{float(x['change_pct']):+.2f}%," if x.get("change_pct") is not None else "")
+                + f"PE={x['pe_ttm']},PB={x['pb_mrq']})"
+                for x in pd["top_peers"][:3]
             )
             p_parts.append(f"主要同行：{peers_s}")
         if pd.get("vs_hs300"):
@@ -3259,13 +3289,15 @@ async def build_stock_evidence_packet(
     mb_res = market_ctx.get("market_breadth") or {}
     if mb_res.get("status") == "ok":
         mb = mb_res["data"]
+        mb_src = str(mb_res.get("source") or "em_market_breadth")
+        mb_note = "（腾讯+财联社备源口径）" if mb_src != "em_market_breadth" else ""
         _add_ev(
             "M",
             "两市成交额与涨跌广度",
             f"沪深两市总成交额 {mb['total_amount_yi']} 亿元（沪市 {mb['sh_amount_yi']}亿 / 深市 {mb['sz_amount_yi']}亿 / 创业板 {mb['cyb_amount_yi']}亿）；"
             f"全市场上涨 {mb['up_count']} 家、下跌 {mb['down_count']} 家、平盘 {mb['flat_count']} 家（上涨占比 {mb['up_ratio_pct']}%）；"
-            f"创业板涨/跌 {mb['cyb_up']}/{mb['cyb_down']}，科创50涨/跌 {mb['kc50_up']}/{mb['kc50_down']}。",
-            "em_market_breadth",
+            f"创业板涨/跌 {mb['cyb_up']}/{mb['cyb_down']}，科创50涨/跌 {mb['kc50_up']}/{mb['kc50_down']}{mb_note}。",
+            mb_src,
         )
     gm_res = market_ctx.get("global_macro") or {}
     if gm_res.get("status") == "ok" and gm_res.get("items"):

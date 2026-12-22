@@ -1692,7 +1692,7 @@ async def run_weekly_debate(
         s3_usr,
         tracker,
         use_google_search=False,
-        temperature=0.2,
+        temperature=0.15,
         thinking_budget=8192,
         json_mode=False,
     )
