@@ -3729,16 +3729,8 @@ function _buildSingleHistoryCardHtml(p, g, { isStacked = false, depth = 0 } = {}
             <span class="k">支撑位</span>
             <span class="v down">${esc(supStr)}</span>
           </div>
-        </div>
-
-        <div class="pred-card-payoff-row">
-          <div class="pred-payoff-cell">
-            <span class="k">期望</span>
+          <div class="pred-level-row">
             <span class="v ${erCls}">${esc(erStr)}</span>
-          </div>
-          <span class="pred-payoff-divider" aria-hidden="true"></span>
-          <div class="pred-payoff-cell is-right">
-            <span class="k">赔率比</span>
             <span class="v ${prCls}">${esc(prStr)}</span>
           </div>
         </div>
