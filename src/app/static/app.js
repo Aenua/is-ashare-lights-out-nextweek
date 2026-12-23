@@ -43,6 +43,14 @@ function isMobileViewport() {
   return typeof window !== "undefined" && window.matchMedia("(max-width: 820px)").matches;
 }
 
+function isIntradayPeriod(period) {
+  return period === "intraday" || period === "intraday_1d" || period === "intraday_5d";
+}
+
+function intradayDefaultDaysOf(period) {
+  return period === "intraday_5d" ? 5 : 1;
+}
+
 function closeTopbarStrips() {
   document.getElementById("indices-expand-strip")?.classList.remove("open");
   document.getElementById("sh-index-trigger")?.classList.remove("open");
@@ -700,7 +708,7 @@ window.warmStockOnHover = function (symbol) {
   if (!state.localStockCache[symbol]) {
     loadLocalStockBundle(symbol).catch(() => {});
   }
-  const isIntraday = state.chartPeriod === "intraday";
+  const isIntraday = isIntradayPeriod(state.chartPeriod);
   if (isIntraday && !state.intradayCache[symbol]) {
     loadStockIntraday(symbol, false, true).catch(() => {});
   } else if (!isIntraday && !state.klineCache[`${symbol}_${state.chartPeriod}_${state.chartAdjust}`]) {
@@ -751,7 +759,7 @@ function schedulePrewarmWatchlist() {
       .filter((sym) => sym && sym !== state.selectedSymbol)
       .slice(0, 8);
     if (!targets.length) return;
-    const isIntraday = state.chartPeriod === "intraday";
+    const isIntraday = isIntradayPeriod(state.chartPeriod);
     const queue = [...targets];
     const worker = async () => {
       while (queue.length) {
@@ -1166,7 +1174,7 @@ window.selectStock = async function (symbol) {
 
   const cachedOv = state.overviewCache[symbol] || null;
   const cachedLocal = state.localStockCache[symbol] || null;
-  const isIntraday = state.chartPeriod === "intraday";
+  const isIntraday = isIntradayPeriod(state.chartPeriod);
   syncChartToolbarMode(state.chartPeriod);
 
   // 0ms synchronous paint from in-memory caches (and immediate clear on cache miss so old stock NEVER flashes!)
@@ -1209,6 +1217,7 @@ window.selectStock = async function (symbol) {
       dates1m: cachedIntra?.dates_1m || [],
       preClose: cachedIntra?.pre_close ?? cachedOv?.quote?.prev_close ?? item.quote?.prev_close,
       asOf: cachedIntra?.as_of,
+      period: state.chartPeriod,
       prediction: state.chartPrediction,
     });
   } else {
@@ -1267,6 +1276,7 @@ window.selectStock = async function (symbol) {
             dates1m: chartRes?.dates_1m || [],
             preClose: chartRes?.pre_close ?? ovNow?.quote?.prev_close ?? item.quote?.prev_close,
             asOf: chartRes?.as_of,
+            period: state.chartPeriod,
             prediction: state.chartPrediction,
           });
         } else {
@@ -1586,7 +1596,7 @@ function fmtYuanAmount(yuanVal) {
 }
 
 function syncChartToolbarMode(period) {
-  const isIntraday = period === "intraday";
+  const isIntraday = isIntradayPeriod(period);
   const adjEl = document.getElementById("kline-adjust-tabs");
   const maEl = document.getElementById("kline-ma-legend");
   const intraEl = document.getElementById("kline-intraday-legend");
@@ -1706,11 +1716,12 @@ const klineChart = (() => {
     const n = ctxState.bars.length;
     if (n <= 0) return [0, 0];
     if (ctxState.mode === "intraday") {
-      // Default to latest 5 trading days (high-res 1-min); dragging slider left expands seamlessly up to 30 days
+      // `分时1` ("intraday") defaults to latest 1 trading day; `分时5` ("intraday_5d") defaults to latest 5 trading days
+      const defaultDays = intradayDefaultDaysOf(ctxState.period);
       const dates = ctxState.intradayDates.length
         ? ctxState.intradayDates
         : Array.from(new Set(ctxState.bars.map((b) => b.date)));
-      const targetStartDate = dates[Math.max(0, dates.length - 5)];
+      const targetStartDate = dates[Math.max(0, dates.length - defaultDays)];
       let start = 0;
       for (let i = 0; i < n; i++) {
         if (ctxState.bars[i].date >= targetStartDate) {
@@ -3126,9 +3137,18 @@ const klineChart = (() => {
       ctxState.hoverY = null;
       redrawAll();
     },
-    setIntradayData({ points1m, points5m, dates, dates1m, preClose, asOf, prediction = undefined }) {
+    resetWindow(period) {
+      if (period) ctxState.period = period;
+      if (!ctxState.bars.length) return;
+      [ctxState.startIdx, ctxState.endIdx] = defaultWindowRange();
+      ctxState.hoverIdx = null;
+      ctxState.hoverY = null;
+      redrawAll();
+    },
+    setIntradayData({ points1m, points5m, dates, dates1m, preClose, asOf, period, prediction = undefined }) {
       bindEventsOnce();
       ctxState.mode = "intraday";
+      ctxState.period = isIntradayPeriod(period) ? period : "intraday";
       if (prediction !== undefined) ctxState.prediction = prediction;
       const normalizePts = (arr) =>
         (Array.isArray(arr) ? arr : []).map((p) => ({
@@ -3535,6 +3555,15 @@ function _buildSingleHistoryCardHtml(p, g, { isStacked = false, depth = 0 } = {}
     : "--";
   const supStr = p.support_price != null ? `¥${fmtPrice(p.support_price)}` : "--";
   const resStr = p.resistance_price != null ? `¥${fmtPrice(p.resistance_price)}` : "--";
+  const pl = p?.arbiter?.payoff_ledger || p?.judge_r2?.payoff_ledger || null;
+  const rawEr = p?.expected_return_pct ?? pl?.expected_return_pct;
+  const rawPr = p?.payoff_asymmetry_ratio ?? pl?.payoff_asymmetry_ratio;
+  const erVal = rawEr != null && Number.isFinite(Number(rawEr)) ? Number(rawEr) : null;
+  const prVal = rawPr != null && Number.isFinite(Number(rawPr)) ? Number(rawPr) : null;
+  const erStr = erVal != null ? fmtPct(erVal) : "--";
+  const erCls = erVal == null ? "muted" : (erVal > 0.15 ? "up" : erVal < -0.15 ? "down" : "");
+  const prStr = prVal != null ? `${prVal.toFixed(2)}x` : "--";
+  const prCls = prVal == null ? "muted" : (prVal >= 1.25 ? "up" : prVal <= 0.8 ? "down" : "");
 
   const mw = state.midweekChecks[p.id] || null;
   const mwTargetId = mw?.targetPredId || p.id;
@@ -3699,6 +3728,15 @@ function _buildSingleHistoryCardHtml(p, g, { isStacked = false, depth = 0 } = {}
           <div class="pred-level-row">
             <span class="k">支撑位</span>
             <span class="v down">${esc(supStr)}</span>
+          </div>
+          <div class="pred-levels-sep" aria-hidden="true"></div>
+          <div class="pred-level-row">
+            <span class="k">数学期望</span>
+            <span class="v ${erCls}">${esc(erStr)}</span>
+          </div>
+          <div class="pred-level-row">
+            <span class="k">赔率比</span>
+            <span class="v ${prCls}">${esc(prStr)}</span>
           </div>
         </div>
 
@@ -10342,31 +10380,33 @@ document.getElementById("btn-win-close").addEventListener("click", () => {
 async function refreshActiveKline() {
   const symbol = state.selectedSymbol;
   if (!symbol) return;
-  syncChartToolbarMode(state.chartPeriod);
+  const targetPeriod = state.chartPeriod;
+  syncChartToolbarMode(targetPeriod);
   const ov = state.overviewCache[symbol];
   const item = state.watchlist.find((x) => x.symbol === symbol);
 
-  if (state.chartPeriod === "intraday") {
+  if (isIntradayPeriod(targetPeriod)) {
     const res = await loadStockIntraday(symbol);
-    if (state.selectedSymbol !== symbol || state.chartPeriod !== "intraday") return;
+    if (state.selectedSymbol !== symbol || state.chartPeriod !== targetPeriod) return;
     klineChart.setIntradayData({
       points1m: res?.points_1m || res?.points || [],
       points5m: res?.points_5m || [],
       dates: res?.dates || [],
       dates1m: res?.dates_1m || [],
-      preClose: res?.pre_close ?? ov?.quote?.prev_close,
+      preClose: res?.pre_close ?? ov?.quote?.prev_close ?? item?.quote?.prev_close,
       asOf: res?.as_of,
+      period: state.chartPeriod,
       prediction: state.chartPrediction,
     });
     return;
   }
 
-  const res = await loadStockKline(symbol, state.chartPeriod, state.chartAdjust);
-  if (state.selectedSymbol !== symbol || state.chartPeriod === "intraday") return;
+  const res = await loadStockKline(symbol, targetPeriod, state.chartAdjust);
+  if (state.selectedSymbol !== symbol || state.chartPeriod !== targetPeriod) return;
   if (res && res.bars) {
     klineChart.setData({
       bars: res.bars,
-      period: state.chartPeriod,
+      period: targetPeriod,
       adjust: state.chartAdjust,
       asOf: res.as_of,
       prediction: state.chartPrediction,
@@ -10377,7 +10417,13 @@ async function refreshActiveKline() {
 
 document.getElementById("kline-period-tabs").addEventListener("click", (e) => {
   const btn = e.target.closest(".seg-btn");
-  if (!btn || btn.dataset.period === state.chartPeriod) return;
+  if (!btn) return;
+  if (btn.dataset.period === state.chartPeriod) {
+    if (isIntradayPeriod(state.chartPeriod)) {
+      klineChart.resetWindow(state.chartPeriod);
+    }
+    return;
+  }
   state.chartPeriod = btn.dataset.period;
   document.querySelectorAll("#kline-period-tabs .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
   refreshActiveKline();
@@ -10502,12 +10548,12 @@ setInterval(async () => {
 let _live1mBusy = false;
 setInterval(async () => {
   if (_live1mBusy || document.visibilityState !== "visible" || !state.selectedSymbol) return;
-  if (state.chartPeriod !== "intraday" || !isAShareMarketOpen()) return;
+  if (!isIntradayPeriod(state.chartPeriod) || !isAShareMarketOpen()) return;
   const sym = state.selectedSymbol;
   _live1mBusy = true;
   try {
     const res = await api(`/api/stocks/${sym}/intraday?days=5&fresh=true`);
-    if (state.selectedSymbol !== sym || state.chartPeriod !== "intraday") return;
+    if (state.selectedSymbol !== sym || !isIntradayPeriod(state.chartPeriod)) return;
     if (res?.points_1m?.length) {
       if (state.intradayCache[sym]) {
         state.intradayCache[sym].points_1m = res.points_1m;
@@ -10533,9 +10579,11 @@ setInterval(async () => {
     sessionStorage.removeItem("reload_period");
     sessionStorage.removeItem("reload_mobile_pane");
     if (savedPeriod) {
-      state.chartPeriod = savedPeriod;
+      const validPeriods = new Set(["intraday", "intraday_5d", "day", "week", "month"]);
+      const normPeriod = validPeriods.has(savedPeriod) ? savedPeriod : "intraday";
+      state.chartPeriod = normPeriod;
       document.querySelectorAll("#kline-period-tabs .seg-btn").forEach((b) =>
-        b.classList.toggle("active", b.dataset.period === savedPeriod)
+        b.classList.toggle("active", b.dataset.period === normPeriod)
       );
     }
     if (savedSymbol) state.selectedSymbol = savedSymbol;

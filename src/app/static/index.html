@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>大A下周关灯吗？</title>
-  <link rel="stylesheet" href="static/styles.css?v=20261223v13" />
+  <link rel="stylesheet" href="static/styles.css?v=20261224v14" />
 </head>
 <body>
   <div class="window-root">
@@ -114,7 +114,8 @@
                 <span class="pct-pill up">+1.43%</span>
               </div>
               <div class="ep-tabs">
-                <span class="ep-tab active">分时</span>
+                <span class="ep-tab active">分时1</span>
+                <span class="ep-tab">分时5</span>
                 <span class="ep-tab">日线</span>
                 <span class="ep-tab">周线</span>
                 <span class="ep-tab">月线</span>
@@ -195,6 +196,8 @@
                   <div class="ep-v">+1.2% ~ +4.5%</div>
                   <div class="ep-lv"><span>压力位</span><span class="up">¥1565.00</span></div>
                   <div class="ep-lv"><span>支撑位</span><span class="down">¥1480.00</span></div>
+                  <div class="ep-lv"><span>数学期望</span><span class="up">+1.85%</span></div>
+                  <div class="ep-lv"><span>赔率比</span><span class="up">2.14x</span></div>
                 </div>
               </div>
               <div class="ep-card">
@@ -204,6 +207,8 @@
                   <div class="ep-v">-1.8% ~ +2.2%</div>
                   <div class="ep-lv"><span>压力位</span><span class="up">¥1540.00</span></div>
                   <div class="ep-lv"><span>支撑位</span><span class="down">¥1472.00</span></div>
+                  <div class="ep-lv"><span>数学期望</span><span>+0.12%</span></div>
+                  <div class="ep-lv"><span>赔率比</span><span>1.08x</span></div>
                 </div>
               </div>
               <div class="ep-card">
@@ -213,6 +218,8 @@
                   <div class="ep-v">-4.5% ~ -1.0%</div>
                   <div class="ep-lv"><span>压力位</span><span class="up">¥1498.00</span></div>
                   <div class="ep-lv"><span>支撑位</span><span class="down">¥1430.00</span></div>
+                  <div class="ep-lv"><span>数学期望</span><span class="down">-2.10%</span></div>
+                  <div class="ep-lv"><span>赔率比</span><span class="down">0.46x</span></div>
                 </div>
               </div>
             </div>
@@ -272,7 +279,8 @@
             </div>
             <div class="kline-controls">
               <div class="seg-group" id="kline-period-tabs">
-                <button type="button" class="seg-btn active" data-period="intraday">分时</button>
+                <button type="button" class="seg-btn active" data-period="intraday">分时1</button>
+                <button type="button" class="seg-btn" data-period="intraday_5d">分时5</button>
                 <button type="button" class="seg-btn" data-period="day">日线</button>
                 <button type="button" class="seg-btn" data-period="week">周线</button>
                 <button type="button" class="seg-btn" data-period="month">月线</button>
@@ -334,7 +342,7 @@
                 <span class="ma-swatch dashed"></span>
                 <span class="ma-label" id="intraday-preclose-label">昨收 --</span>
               </span>
-              <span class="intraday-span-pill" id="intraday-span-badge">5日分时 · 拖动下方滑条可看至30日</span>
+              <span class="intraday-span-pill" id="intraday-span-badge">1日分时 · 拖动下方滑条可看至30日</span>
             </div>
 
             <div class="kline-stage" id="kline-stage">
@@ -992,6 +1000,6 @@
   </div>
 
   <div class="toast" id="toast"></div>
-  <script src="static/app.js?v=20261223v13"></script>
+  <script src="static/app.js?v=20261224v14"></script>
 </body>
 </html>
