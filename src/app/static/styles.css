@@ -2523,7 +2523,7 @@ body.watchlist-dragging * {
   position: relative;
   z-index: 1;
   width: 174px;
-  height: 262px;
+  height: 228px;
   flex: 0 0 174px;
   background: linear-gradient(160deg, rgba(255, 255, 255, 0.075) 0%, rgba(255, 255, 255, 0.024) 100%);
   backdrop-filter: blur(22px) saturate(140%);
@@ -3652,11 +3652,11 @@ button.report-mw-pill.tone-danger {
 }
 
 .pred-card-banner {
-  padding: 11px 13px 10px;
+  padding: 10px 13px 9px;
   border-radius: 13px 13px 0 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
 }
 
 .pred-card-banner.bullish {
@@ -3730,7 +3730,7 @@ button.report-mw-pill.tone-danger {
 }
 
 .pred-history-card.in-stack .pred-card-banner {
-  padding: 11px 6px 10px 13px;
+  padding: 10px 6px 9px 13px;
 }
 
 /* Natural-Week 2-Card Sequential Poker-Fan Stack + Parting-Riffle Switch */
@@ -3738,7 +3738,7 @@ button.report-mw-pill.tone-danger {
   position: relative;
   z-index: 2;
   width: calc(174px + var(--stack-extra, 5px));
-  height: 262px;
+  height: 228px;
   flex: 0 0 calc(174px + var(--stack-extra, 5px));
   transition: z-index 0s;
 }
@@ -3766,7 +3766,7 @@ button.report-mw-pill.tone-danger {
   top: 0;
   left: 0;
   width: 174px;
-  height: 262px;
+  height: 228px;
   background: linear-gradient(165deg, #333338 0%, #26262a 100%);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
@@ -3843,7 +3843,7 @@ button.report-mw-pill.tone-danger {
 
 .pred-card-content {
   flex: 1;
-  padding: 9px 13px 9px;
+  padding: 8px 13px 8px;
   display: flex;
   flex-direction: column;
 }
@@ -3851,17 +3851,18 @@ button.report-mw-pill.tone-danger {
 .pred-card-range-box {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
 }
 
 .pred-card-range-box .k {
-  font-size: 10.5px;
+  font-size: 10px;
   color: rgba(235, 235, 245, 0.45);
   line-height: 1.1;
 }
 
 .pred-card-range-box .v {
-  font-size: 14.5px;
+  font-size: 14px;
+  line-height: 1.25;
   font-weight: 750;
   color: var(--text-primary);
   font-variant-numeric: tabular-nums;
@@ -3870,16 +3871,10 @@ button.report-mw-pill.tone-danger {
 }
 
 .pred-card-levels {
-  margin-top: 8px;
+  margin-top: 6px;
   display: flex;
   flex-direction: column;
-  gap: 4.5px;
-}
-
-.pred-levels-sep {
-  height: 1px;
-  background: rgba(255, 255, 255, 0.065);
-  margin: 2px 0;
+  gap: 3px;
 }
 
 .pred-level-row {
@@ -3887,7 +3882,7 @@ button.report-mw-pill.tone-danger {
   align-items: center;
   justify-content: space-between;
   font-size: 11.5px;
-  line-height: 1.32;
+  line-height: 1.28;
   font-variant-numeric: tabular-nums;
 }
 
@@ -3913,9 +3908,67 @@ button.report-mw-pill.tone-danger {
   font-weight: 500;
 }
 
+.pred-card-payoff-row {
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(255, 255, 255, 0.065);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 1px minmax(0, 1fr);
+  align-items: center;
+  column-gap: 8px;
+}
+
+.pred-payoff-divider {
+  width: 1px;
+  height: 22px;
+  background: rgba(255, 255, 255, 0.075);
+}
+
+.pred-payoff-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1.5px;
+  min-width: 0;
+}
+
+.pred-payoff-cell.is-right {
+  align-items: flex-end;
+  text-align: right;
+}
+
+.pred-payoff-cell .k {
+  font-size: 10px;
+  line-height: 1.1;
+  color: rgba(235, 235, 245, 0.45);
+  white-space: nowrap;
+}
+
+.pred-payoff-cell .v {
+  font-size: 12px;
+  line-height: 1.2;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.pred-payoff-cell .v.up {
+  color: var(--up);
+}
+
+.pred-payoff-cell .v.down {
+  color: var(--down);
+}
+
+.pred-payoff-cell .v.muted {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
 .pred-card-footer {
   margin-top: auto;
-  padding-top: 7px;
+  padding-top: 6px;
   border-top: 1px solid rgba(255, 255, 255, 0.075);
   display: flex;
   align-items: center;
@@ -6165,7 +6218,7 @@ html:not(.is-desktop-client) #btn-win-close {
 
 .ep-card {
   width: 174px;
-  height: 242px;
+  height: 210px;
   flex: 0 0 174px;
   border-radius: 14px;
   background: linear-gradient(160deg, rgba(255, 255, 255, 0.075), rgba(255, 255, 255, 0.025));
@@ -7297,7 +7350,7 @@ html:not(.is-desktop-client) .window-root {
   .pred-card {
     width: 100%;
     flex: none;
-    height: 262px;
+    height: 226px;
     padding: 12px 11px 10px;
   }
 
@@ -7308,12 +7361,12 @@ html:not(.is-desktop-client) .window-root {
   .pred-week-stack {
     width: 100%;
     flex: none;
-    height: 262px;
+    height: 226px;
   }
 
   .pred-week-stack .pred-history-card.in-stack {
     width: 100%;
-    height: 262px;
+    height: 226px;
     padding: 0;
   }
 
@@ -7323,7 +7376,7 @@ html:not(.is-desktop-client) .window-root {
 
   .pred-icon-btn {
     width: 28px;
-    height: 28px;
+    height: 24px;
   }
 
   .pred-range-val {
