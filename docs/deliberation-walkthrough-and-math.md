@@ -65,7 +65,7 @@ Think of the weekly deliberation pipeline as **eight blindfolded specialists wor
 Before any LLM is called, Python concurrently fetches **33 stock-specific feeds** and **12 market-wide liquidity/macro feeds** directly from public primary endpoints (`trust_env=False`):
 - Real-time Level-1 quote, 260-day forward-adjusted (`qfq`) daily K-lines, weekly resampled structure, and CYQ turnover-decay chip cost distribution (`[Q#]`, `[T#]`);
 - Multi-period income/cash-flow metrics, balance-sheet contract liabilities & inventory leading indicators, 500-day valuation percentiles, live peer performance, broker consensus revisions, and full 2,000-character institutional survey Q&A transcripts (`[F#]`, `[R#]`);
-- 5-day/10-day institutional vs. retail order-flow divergence (with explicit Sina failover threshold tags), individual stock margin leverage, shareholder count trends, top-10 circulating institutions, block trades, and 90-day unlock/reduction schedules (`[C#]`, `[A#]`);
+- 3-day/5-day/10-day/20-day strict zero-sum institutional vs. retail order-attribution flow (Cailianpress primary with Eastmoney same-methodology zero-sum failover, step-diff inflection ladder, and 4-tier breakdown), individual stock margin leverage, shareholder count trends, top-10 circulating institutions, block trades, and 90-day unlock/reduction schedules (`[C#]`, `[A#]`);
 - Market breadth, limit-up/broken-board emotion, ~496细分 industry rankings, `IF/IH/IC/IM` index futures basis (`升贴水`), treasury yields, and `PMI` (`[M#]`).
 
 #### Step 1 · Three Orthogonal Web Scouts (`GeminiSearchClient.research_stock_round1` · Rooms 1–3)
@@ -336,7 +336,7 @@ $$
 还没让任何 AI 开口前，Python 先并发直连国内公开金融接口（强制 `trust_env=False` 物理旁路海外代理），把目标股票的 **33 项个股硬数据**与 **12 项全市场宏观/情绪硬数据**全量抓回：
 - **量价与筹码（`[Q#]`、`[T#]`）**：实时 Level-1 盘口、260 日前复权日 K 线、周线重采样结构、本地 CYQ 换手衰减筹码成本分布、近一年 5 日量能百分位；
 - **财报、估值与机构预期（`[F#]`、`[R#]`）**：近 4 期营收/扣非/净现比、资产负债表先导指标（货币资金、合同负债/预收款、存货、应收与商誉排雷）、500 交易日估值分位、同行当日实时涨跌对比、卖方 EPS 修正动量、最新 2,000 字完整机构调研问答实录、未来 90 天解禁与股东减持排期；
-- **微观资金与盘面生态（`[C#]`、`[A#]`、`[M#]`）**：近 5/10 日逐日主力/超大单/散户小单背离明细（自动标注东财主源或新浪备源大单口径）、个股融资融券余额变动、股东户数环比、十大流通股东与社保/ETF 动向、大宗交易折溢价、交易所正式公告、两市成交额与炸板率、~496 细分行业主力排名、中金所 `IF/IH/IC/IM` 期指升贴水与中美利差/`PMI`。
+- **微观资金与盘面生态（`[C#]`、`[A#]`、`[M#]`）**：统一零和委托归属口径的 `1/3/5/10/20` 日主力资金流阶梯与超大单/大单/中单/小单四档拆解（财联社全局主源 + 东财同口径零和容灾）、个股融资融券余额变动、股东户数环比、十大流通股东与社保/ETF 动向、大宗交易折溢价、交易所正式公告、两市成交额与炸板率、~496 细分行业主力排名、中金所 `IF/IH/IC/IM` 期指升贴水与中美利差/`PMI`。
 
 #### 第 1 步 · 三路“正交侦探”分头联网挖增量（1~3 号盲室 · 允许公开联网搜索）
 为了彻底打破常规搜索“报喜不报忧”的幸存者偏差，系统把已知官方公告清单塞给 **3 个互不通气的独立联网子通道**（避免重复搜已知公告），强迫它们从三个正交视角深挖场外增量：

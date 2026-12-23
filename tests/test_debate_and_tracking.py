@@ -4252,6 +4252,128 @@ def test_intraday_prediction_midweek_post_anchor_and_session_date(tmp_path: Path
     assert res["pct_since_pred"] == -1.4
 
 
+def test_cls_primary_zero_sum_fund_flow_and_bse_preopen_fallbacks(monkeypatch) -> None:
+    import src.data.market_intel as mi
+    from src.xr_bridge import _normalize_widget_card
+
+    called_urls: list[str] = []
+
+    # 1) Normal SH/SZ path: hits CLS primary ONLY, computes zero-sum 4-tier + step-diff ladder + ratio + XR 5-bar card
+    async def _mock_get_json_cls_ok(url: str, params=None, headers=None, timeout: float = 8.0):
+        called_urls.append(url)
+        assert "x-quote.cls.cn/quote/stock/fundflow" in url
+        assert params["secu_code"] == "sz302132"
+        return {
+            "code": 200,
+            "msg": "",
+            "data": {
+                "main_fund_in": 71590404,
+                "main_fund_out": 105268128,
+                "main_fund_diff": -33677724,
+                "super_fund_diff": -18090968,
+                "large_fund_diff": -15586756,
+                "medium_fund_diff": 1665246,
+                "little_fund_diff": 32012478,
+                "main_fund_3": 2172478,
+                "main_fund_5": -36367374,
+                "main_fund_10": -180194717,
+                "main_fund_20": -310386417,
+                "date": 20261223,
+                "min_time": 1500,
+            },
+        }
+
+    monkeypatch.setattr(mi, "_get_json", _mock_get_json_cls_ok)
+    res_ok = asyncio.run(
+        mi.fetch_stock_fund_flow(
+            "302132",
+            "sz",
+            quote={"price": 51.90, "change_pct": -2.72, "amount_wan": 22720.0, "quote_time": "20261223150003"},
+        )
+    )
+    assert res_ok["status"] == "ok"
+    assert res_ok["source"] == "cls_fund_flow"
+    assert len(called_urls) == 1
+    s = res_ok["summary"]
+    assert s["main_net_3d_wan"] == 217.2
+    assert s["main_net_5d_wan"] == -3636.7
+    assert s["main_net_10d_wan"] == -18019.5
+    assert s["main_net_20d_wan"] == -31038.6
+    ld = s["latest_day"]
+    assert ld["date"] == "2026-12-23"
+    assert ld["time"] == "15:00"
+    assert ld["main_net_wan"] == -3367.8
+    assert ld["main_ratio_pct"] == round((-3367.8 / 22720.0) * 100.0, 2)
+    # Zero-sum invariant (within 0.2万 1-decimal rounding tolerance) & step-diff ladder
+    assert abs(ld["main_net_wan"] + ld["medium_net_wan"] + ld["small_net_wan"]) <= 0.2
+    assert s["ladder"]["prev_2_3d_wan"] == round(217.2 - (-3367.8), 1)
+    assert s["ladder"]["prev_4_5d_wan"] == round(-3636.7 - 217.2, 1)
+    assert len(res_ok["period_bars"]) == 5
+    assert res_ok["period_bars"][0]["label"] == "12-23"
+    assert res_ok["period_bars"][1]["label"] == "前2~3日"
+    xr_card = _normalize_widget_card("em_fund_flow", res_ok, symbol="302132", stock_name="中航成飞")
+    assert len(xr_card["bars"]) >= 1
+
+    # 2) BSE (`bj`) symbol: skips CLS 9000 and routes strictly to Eastmoney zero-sum fallback (NEVER Sina!)
+    called_urls.clear()
+
+    async def _mock_get_json_bse(url: str, params=None, headers=None, timeout: float = 8.0):
+        called_urls.append(url)
+        assert "sina.com.cn" not in url
+        assert "push2his.eastmoney.com" in url
+        assert params["secid"] == "0.835185"
+        return {
+            "data": {
+                "klines": [
+                    "2026-12-22,12500000.0,-8500000.0,-4000000.0,4500000.0,8000000.0,6.25,0,0,0,0,22.50,1.80,0,0",
+                    "2026-12-23,-5000000.0,3200000.0,1800000.0,-2000000.0,-3000000.0,-3.10,0,0,0,0,22.10,-1.78,0,0",
+                ]
+            }
+        }
+
+    monkeypatch.setattr(mi, "_get_json", _mock_get_json_bse)
+    res_bj = asyncio.run(mi.fetch_stock_fund_flow("835185", "bj"))
+    assert res_bj["status"] == "ok"
+    assert res_bj["source"] == "em_fund_flow"
+    assert len(called_urls) == 1
+    assert res_bj["summary"]["main_net_5d_wan"] == 750.0
+
+    # 3) Pre-open zero-turnover window when overseas EM is also disconnected: preserves multi-day CLS ladder with explicit zero_turnover_window flag
+    called_urls.clear()
+
+    async def _mock_get_json_preopen_em_down(url: str, params=None, headers=None, timeout: float = 8.0):
+        called_urls.append(url)
+        assert "sina.com.cn" not in url
+        if "x-quote.cls.cn" in url:
+            return {
+                "code": 200,
+                "data": {
+                    "main_fund_in": 0,
+                    "main_fund_out": 0,
+                    "main_fund_diff": 0,
+                    "super_fund_diff": 0,
+                    "large_fund_diff": 0,
+                    "medium_fund_diff": 0,
+                    "little_fund_diff": 0,
+                    "main_fund_3": 15000000,
+                    "main_fund_5": -28000000,
+                    "main_fund_10": -95000000,
+                    "main_fund_20": -120000000,
+                    "date": 20261224,
+                    "min_time": 915,
+                },
+            }
+        raise RuntimeError("RemoteProtocolError: Server disconnected")
+
+    monkeypatch.setattr(mi, "_get_json", _mock_get_json_preopen_em_down)
+    res_pre = asyncio.run(mi.fetch_stock_fund_flow("601975", "sh"))
+    assert res_pre["status"] == "ok"
+    assert res_pre["source"] == "cls_fund_flow"
+    assert res_pre["summary"]["latest_day"]["zero_turnover_window"] is True
+    assert res_pre["summary"]["main_net_5d_wan"] == -2800.0
+
+
+
 
 
 

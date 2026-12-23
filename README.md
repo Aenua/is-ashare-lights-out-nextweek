@@ -169,7 +169,7 @@ All 45 primary sources connect directly to public domestic financial endpoints (
 | 16 | `em_profit_revision` | `[F]` | Eastmoney F10 `盈利预测` monthly revision tracker | `1M / 3M` consensus `EPS` upward/downward revision momentum (`%`), projected revenue, net profit, and `ROE`. |
 | 17 | `em_broker_reports` | `[F]` | Eastmoney research report center | Deduplicated sell-side report titles, ratings, target prices (auto-annotated if issued prior to ex-rights split), and core abstracts. |
 | 18 | `em_survey_qa` | `[F]` | Eastmoney `RPT_ORG_SURVEY` management transcripts | Semantically segmented full Q&A blocks (up to `2,000` chars, never cutting mid-answer) from latest institutional roadshows. |
-| 19 | `em_fund_flow` | `[C]` | Eastmoney `fflow/daykline` → Sina `MoneyFlow` failover (explicitly tagged) | `5d` & `10d` cumulative main net flow plus day-by-day breakdown of main, super-large, and retail small-order divergence (with transparent Sina-threshold provenance tag on failover). |
+| 19 | `em_fund_flow` | `[C]` | Cailianpress `stock/fundflow` primary → Eastmoney `fflow/daykline` same-methodology zero-sum failover | Strict zero-sum order-attribution flow (`主力 + 中单 + 小单 ≡ 0`): `1d / 3d / 5d / 10d / 20d` cumulative main net flow, latest-day 4-tier breakdown (`Super / Large / Medium / Small`), and multi-day step-diff ladder (`Today → Prev 2-3d → Prev 4-5d → Prev 6-10d`); Sina non-zero-sum tick-direction feed removed to guarantee cross-run consistency. |
 | 20 | `em_margin` | `[C]` | Eastmoney `RPT_MARGIN_DETAIL` | Individual stock margin financing balance (`亿元`), daily net margin buy (`万元`), short balance, and multi-day leverage delta. |
 | 21 | `em_holder_num` | `[C]` | Eastmoney `RPT_HOLDERNUM_DET` | Latest 3 disclosures of total shareholder count, sequential `%` change, and average shares per account (chip gathering vs. dispersal). |
 | 22 | `em_top_holders_inst` | `[C]` | Eastmoney F10 `十大流通股东` & institutional breakdown | Mutual fund /QFII / Social Security / Northbound ownership `%` of float and top-10 circulating holder additions/reductions. |
@@ -447,7 +447,7 @@ Set-Location .\pico-xr
 | 16 | `em_profit_revision` | `[F]` | 东财 F10 卖方盈利预测月度修正追踪 | 一致预期 `EPS` 较上月上调/下调动量（`%`），以及未来三年预测营收、净利与 `ROE`。 |
 | 17 | `em_broker_reports` | `[F]` | 东财个股研报中心 | 去重后最新卖方研报标题、机构评级、目标价（含除权前旧价校验标注）与核心逻辑摘要。 |
 | 18 | `em_survey_qa` | `[F]` | 东财 `RPT_ORG_SURVEY` 投资者关系活动记录表 | 按完整问答块语义切分的管理层调研问答原文（保留最多 `2,000` 字一手实录，绝不半句腰斩）。 |
-| 19 | `em_fund_flow` | `[C]` | 东财 `fflow/daykline` → 新浪 `MoneyFlow` 自动容灾（显式标注口径） | 近 5 日、10 日累计主力净流入及近 5 日逐日主力、超大单与散户小单背离明细（触发新浪备源时自动标注特大/大单阈值差异提示，便于结合量比交叉核验）。 |
+| 19 | `em_fund_flow` | `[C]` | 财联社 `stock/fundflow` 全局主源 → 东财 `fflow/daykline` 同口径零和容灾 | 严格锁定**零和委托归属口径**（`主力 + 中单 + 小单 ≡ 0`，彻底剔除新浪非零和内外盘口径）：输出 `1日/3日/5日/10日/20日` 累计主力净额、最新交易日四档零和拆解（超大单/大单/中单/小单）及分段阶梯还原（`当日 → 前2~3日 → 前4~5日 → 前6~10日`），仅在北交所标的或盘前零成交重置窗口回退同口径东财。 |
 | 20 | `em_margin` | `[C]` | 东财 `RPT_MARGIN_DETAIL` 个股两融 | 融资余额（亿元）、当日融资净买入（万元）、融券余额及多日杠杆资金增减趋势。 |
 | 21 | `em_holder_num` | `[C]` | 东财 `RPT_HOLDERNUM_DET` 股东户数 | 近 3 期股东总户数、环比增减比例及户均持股数（度量筹码集中或派发）。 |
 | 22 | `em_top_holders_inst` | `[C]` | 东财 F10 十大流通股东与机构持仓明细 | 基金/QFII/社保/北向等机构持仓占流通比，以及最新十大流通股东新进、增持或减持动向。 |

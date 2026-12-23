@@ -247,29 +247,51 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
         from src.data.market_intel import EM_HEADERS
 
         async def _probe_flow_and_breadth() -> dict[str, Any]:
-            # Primary: Eastmoney push2
+            # Probe CLS stock fund-flow primary + Eastmoney sector push2 concurrently
+            cls_ff_ok = False
+            em_board_ok = False
             last_err = ""
-            for u in (
-                "https://push2.eastmoney.com/api/qt/stock/get?fltt=2&invt=2&secid=90.BK0815&fields=f57,f170",
-                "https://push2delay.eastmoney.com/api/qt/stock/get?fltt=2&invt=2&secid=90.BK0815&fields=f57,f170",
-            ):
-                try:
-                    async with httpx.AsyncClient(timeout=4.5, trust_env=False, follow_redirects=True, headers=EM_HEADERS) as client:
-                        resp = await client.get(u)
-                        if resp.status_code == 200 and (resp.json().get("data") is not None):
-                            return {
-                                "id": "flow_breadth",
-                                "name": "资金流与板块广度",
-                                "impact": "个股资金流、板块资金流、两市广度、昨日涨停情绪",
-                                "ok": True,
-                                "mode": "ok",
-                                "detail": "东财主源正常",
-                            }
-                        last_err = f"HTTP {resp.status_code}"
-                except Exception as exc:
-                    last_err = type(exc).__name__
 
-            # Automatic failover check: CLS + Sina backup
+            async def _check_cls_ff() -> bool:
+                try:
+                    async with httpx.AsyncClient(timeout=4.5, trust_env=False) as client:
+                        r = await client.get(
+                            "https://x-quote.cls.cn/quote/stock/fundflow",
+                            params={"secu_code": "sh600519", "app": "CailianpressWeb", "os": "web", "sv": "7.7.5"},
+                            headers={"User-Agent": EM_HEADERS["User-Agent"], "Referer": "https://www.cls.cn/"},
+                        )
+                        return r.status_code == 200 and isinstance((r.json() or {}).get("data"), dict)
+                except Exception:
+                    return False
+
+            async def _check_em_board() -> tuple[bool, str]:
+                err = ""
+                for u in (
+                    "https://push2.eastmoney.com/api/qt/stock/get?fltt=2&invt=2&secid=90.BK0815&fields=f57,f170",
+                    "https://push2delay.eastmoney.com/api/qt/stock/get?fltt=2&invt=2&secid=90.BK0815&fields=f57,f170",
+                ):
+                    try:
+                        async with httpx.AsyncClient(timeout=4.5, trust_env=False, follow_redirects=True, headers=EM_HEADERS) as client:
+                            resp = await client.get(u)
+                            if resp.status_code == 200 and (resp.json().get("data") is not None):
+                                return True, ""
+                            err = f"HTTP {resp.status_code}"
+                    except Exception as exc:
+                        err = type(exc).__name__
+                return False, err
+
+            cls_ff_ok, (em_board_ok, last_err) = await asyncio.gather(_check_cls_ff(), _check_em_board())
+            if cls_ff_ok and em_board_ok:
+                return {
+                    "id": "flow_breadth",
+                    "name": "资金流与板块广度",
+                    "impact": "个股资金流、板块资金流、两市广度、昨日涨停情绪",
+                    "ok": True,
+                    "mode": "ok",
+                    "detail": "财联社个股零和资金流主源与东财板块源正常",
+                }
+
+            # Check sector & breadth failover (CLS emotion + Sina sector MoneyFlow)
             cls_ok = False
             sina_ok = False
             try:
@@ -294,14 +316,23 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             except Exception:
                 pass
 
-            if cls_ok and sina_ok:
+            if cls_ff_ok and cls_ok and sina_ok:
                 return {
                     "id": "flow_breadth",
                     "name": "资金流与板块广度",
                     "impact": "个股资金流、板块资金流、两市广度、昨日涨停情绪",
                     "ok": True,
                     "mode": "fallback",
-                    "detail": f"东财主源维护({last_err})，已自动切换新浪/财联社备用源",
+                    "detail": f"财联社个股资金流主源正常；东财板块源维护({last_err})，板块与广度已自动切换备用源",
+                }
+            if (not cls_ff_ok) and em_board_ok:
+                return {
+                    "id": "flow_breadth",
+                    "name": "资金流与板块广度",
+                    "impact": "个股资金流、板块资金流、两市广度、昨日涨停情绪",
+                    "ok": True,
+                    "mode": "fallback",
+                    "detail": "财联社个股资金流波动，已自动切换东财同口径零和备源",
                 }
             return {
                 "id": "flow_breadth",

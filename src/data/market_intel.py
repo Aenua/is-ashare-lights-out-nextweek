@@ -1155,7 +1155,8 @@ async def fetch_market_context(db: Database | None = None, use_cache: bool = Tru
 # ==============================================================================
 
 
-async def fetch_stock_fund_flow(code: str, market: str, days: int = 15) -> dict[str, Any]:
+async def _fetch_em_stock_fund_flow_fallback(code: str, market: str, days: int = 15) -> dict[str, Any]:
+    """Same-methodology zero-sum fallback (Eastmoney order-attribution) for BSE (`bj`), pre-open reset, or CLS outage."""
     url = "https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get"
     params = {
         "lmt": str(days),
@@ -1164,90 +1165,176 @@ async def fetch_stock_fund_flow(code: str, market: str, days: int = 15) -> dict[
         "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62,f63,f64,f65",
         "secid": _em_secid(code, market),
     }
-    try:
-        data = await _get_json(url, params=params, timeout=8.0)
-        klines = ((data.get("data") or {}).get("klines")) or []
-        rows = []
-        for line in klines:
-            p = str(line).split(",")
-            if len(p) >= 13:
-                rows.append(
-                    {
-                        "date": p[0],
-                        "main_net_wan": round(float(p[1]) / 1e4, 1),
-                        "small_net_wan": round(float(p[2]) / 1e4, 1),
-                        "medium_net_wan": round(float(p[3]) / 1e4, 1),
-                        "large_net_wan": round(float(p[4]) / 1e4, 1),
-                        "super_net_wan": round(float(p[5]) / 1e4, 1),
-                        "main_ratio_pct": float(p[6]),
-                        "close": float(p[11]),
-                        "change_pct": float(p[12]),
-                    }
-                )
-        if rows:
-            net_5d = round(sum(r["main_net_wan"] for r in rows[-5:]), 1)
-            net_10d = round(sum(r["main_net_wan"] for r in rows[-10:]), 1)
-            return {
-                "status": "ok",
-                "source": "em_fund_flow",
-                "summary": {
-                    "main_net_5d_wan": net_5d,
-                    "main_net_10d_wan": net_10d,
-                    "latest_day": rows[-1],
-                },
-                "recent_days": rows[-10:],
-            }
-    except Exception:
-        pass
-
-    # Automatic fallback: Sina MoneyFlow historical daily super/large/medium/small net inflow
-    try:
-        sina_symbol = f"{market}{code}"
-        sina_rows = await _get_json(
-            "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/MoneyFlow.ssl_qsfx_lscjfb",
-            params={"page": "1", "num": str(max(10, days)), "sort": "opendate", "asc": "0", "daima": sina_symbol},
-            headers={**DEFAULT_HEADERS, "Referer": "https://finance.sina.com.cn/"},
-            timeout=8.0,
-        )
-        rows = []
-        for item in reversed(sina_rows if isinstance(sina_rows, list) else []):
-            dt = str(item.get("opendate") or "")[:10]
-            if not dt:
-                continue
-            r0_n = float(item.get("r0_net") or 0.0)
-            r1_n = float(item.get("r1_net") or 0.0)
-            r2_n = float(item.get("r2_net") or 0.0)
-            r3_n = float(item.get("r3_net") or 0.0)
-            main_n = r0_n + r1_n  # Standard A-share definition: 主力 = 超大单(r0) + 大单(r1)
+    data = await _get_json(url, params=params, timeout=8.0)
+    klines = ((data.get("data") or {}).get("klines")) or []
+    rows = []
+    for line in klines:
+        p = str(line).split(",")
+        if len(p) >= 13:
             rows.append(
                 {
-                    "date": dt,
-                    "main_net_wan": round(main_n / 1e4, 1),
-                    "small_net_wan": round(r3_n / 1e4, 1),
-                    "medium_net_wan": round(r2_n / 1e4, 1),
-                    "large_net_wan": round(r1_n / 1e4, 1),
-                    "super_net_wan": round(r0_n / 1e4, 1),
-                    "main_ratio_pct": round(float(item.get("ratioamount") or 0.0) * 100.0, 2),
-                    "close": float(item.get("trade") or 0.0),
-                    "change_pct": round(float(item.get("changeratio") or 0.0) * 100.0, 2),
+                    "date": p[0],
+                    "main_net_wan": round(float(p[1]) / 1e4, 1),
+                    "small_net_wan": round(float(p[2]) / 1e4, 1),
+                    "medium_net_wan": round(float(p[3]) / 1e4, 1),
+                    "large_net_wan": round(float(p[4]) / 1e4, 1),
+                    "super_net_wan": round(float(p[5]) / 1e4, 1),
+                    "main_ratio_pct": float(p[6]),
+                    "close": float(p[11]),
+                    "change_pct": float(p[12]),
                 }
             )
-        if not rows:
-            return {"status": "failed", "source": "em_fund_flow", "error": "个股资金流主备源均返回为空"}
-        net_5d = round(sum(r["main_net_wan"] for r in rows[-5:]), 1)
-        net_10d = round(sum(r["main_net_wan"] for r in rows[-10:]), 1)
-        return {
-            "status": "ok",
-            "source": "sina_fund_flow",
-            "summary": {
-                "main_net_5d_wan": net_5d,
-                "main_net_10d_wan": net_10d,
-                "latest_day": rows[-1],
-            },
-            "recent_days": rows[-10:],
-        }
-    except Exception as exc:
-        return {"status": "failed", "source": "em_fund_flow", "error": str(exc)}
+    if not rows:
+        raise ValueError("东财个股资金流返回为空")
+    net_3d = round(sum(r["main_net_wan"] for r in rows[-3:]), 1)
+    net_5d = round(sum(r["main_net_wan"] for r in rows[-5:]), 1)
+    net_10d = round(sum(r["main_net_wan"] for r in rows[-10:]), 1)
+    return {
+        "status": "ok",
+        "source": "em_fund_flow",
+        "summary": {
+            "main_net_3d_wan": net_3d,
+            "main_net_5d_wan": net_5d,
+            "main_net_10d_wan": net_10d,
+            "main_net_20d_wan": None,
+            "latest_day": rows[-1],
+        },
+        "recent_days": rows[-10:],
+    }
+
+
+async def fetch_stock_fund_flow(
+    code: str,
+    market: str,
+    days: int = 15,
+    quote: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Fetch zero-sum institutional/retail stock fund flow.
+
+    Primary (Option A+): Cailianpress (`x-quote.cls.cn/quote/stock/fundflow`), strict zero-sum
+    order-attribution (`主力 = 超大单 + 大单`, `主力 + 中单 + 小单 ≡ 0`) accessible reliably
+    from both domestic and overseas servers.
+    Fallback (strictly same zero-sum methodology, NEVER Sina tick-direction): Eastmoney `fflow/daykline`,
+    triggered only for BSE (`bj`) symbols, pre-open zero-turnover reset windows, or CLS 5xx/network outage.
+    """
+    cls_err = ""
+    if market in {"sh", "sz"}:
+        try:
+            cls_resp = await _get_json(
+                "https://x-quote.cls.cn/quote/stock/fundflow",
+                params={"secu_code": f"{market}{code}", "app": "CailianpressWeb", "os": "web", "sv": "7.7.5"},
+                headers={**DEFAULT_HEADERS, "Referer": "https://www.cls.cn/"},
+                timeout=8.0,
+            )
+            cd = cls_resp.get("data") if isinstance(cls_resp, dict) and cls_resp.get("code") == 200 else None
+            if isinstance(cd, dict):
+                raw_dt = str(cd.get("date") or "").strip()
+                if len(raw_dt) == 8 and raw_dt.isdigit():
+                    dt_iso = f"{raw_dt[:4]}-{raw_dt[4:6]}-{raw_dt[6:8]}"
+                else:
+                    dt_iso = raw_dt[:10]
+                if dt_iso:
+                    raw_mt = cd.get("min_time")
+                    tm_str = ""
+                    if raw_mt is not None and str(raw_mt).isdigit():
+                        mt_val = int(raw_mt)
+                        tm_str = f"{mt_val // 100:02d}:{mt_val % 100:02d}"
+
+                    main_in_raw = float(cd.get("main_fund_in") or 0.0)
+                    main_out_raw = float(cd.get("main_fund_out") or 0.0)
+                    med_raw = float(cd.get("medium_fund_diff") or 0.0)
+                    sml_raw = float(cd.get("little_fund_diff") or 0.0)
+                    zero_today = (main_in_raw == 0.0 and main_out_raw == 0.0 and med_raw == 0.0 and sml_raw == 0.0)
+
+                    # During 09:00~09:29 pre-open reset or full-day suspension, prefer completed prior daily bars if EM is reachable
+                    if zero_today:
+                        try:
+                            return await _fetch_em_stock_fund_flow_fallback(code, market, days=days)
+                        except Exception:
+                            pass
+
+                    main_in_wan = round(main_in_raw / 1e4, 1)
+                    main_out_wan = round(main_out_raw / 1e4, 1)
+                    main_1d_wan = round(float(cd.get("main_fund_diff") or 0.0) / 1e4, 1)
+                    super_1d_wan = round(float(cd.get("super_fund_diff") or 0.0) / 1e4, 1)
+                    large_1d_wan = round(float(cd.get("large_fund_diff") or 0.0) / 1e4, 1)
+                    medium_1d_wan = round(med_raw / 1e4, 1)
+                    small_1d_wan = round(sml_raw / 1e4, 1)
+
+                    main_3d_wan = round(float(cd.get("main_fund_3") or 0.0) / 1e4, 1)
+                    main_5d_wan = round(float(cd.get("main_fund_5") or 0.0) / 1e4, 1)
+                    main_10d_wan = round(float(cd.get("main_fund_10") or 0.0) / 1e4, 1)
+                    main_20d_wan = round(float(cd.get("main_fund_20") or 0.0) / 1e4, 1)
+
+                    if zero_today and all(v == 0.0 for v in (main_3d_wan, main_5d_wan, main_10d_wan, main_20d_wan)):
+                        cls_err = "个股资金流当日及多日累计全为0（停牌或无数据）"
+                    else:
+                        main_ratio_pct: float | None = None
+                        if not zero_today and isinstance(quote, dict):
+                            q_amt_wan = float(quote.get("amount_wan") or 0.0)
+                            q_dt_raw = str(quote.get("quote_time") or "").strip()[:8]
+                            if q_amt_wan > 0 and (not q_dt_raw or q_dt_raw == raw_dt):
+                                main_ratio_pct = round((main_1d_wan / q_amt_wan) * 100.0, 2)
+
+                        prev_2_3d_wan = round(main_3d_wan - main_1d_wan, 1)
+                        prev_4_5d_wan = round(main_5d_wan - main_3d_wan, 1)
+                        prev_6_10d_wan = round(main_10d_wan - main_5d_wan, 1)
+                        prev_11_20d_wan = round(main_20d_wan - main_10d_wan, 1)
+
+                        latest_day = {
+                            "date": dt_iso,
+                            "time": tm_str,
+                            "main_in_wan": main_in_wan,
+                            "main_out_wan": main_out_wan,
+                            "main_net_wan": main_1d_wan,
+                            "super_net_wan": super_1d_wan,
+                            "large_net_wan": large_1d_wan,
+                            "medium_net_wan": medium_1d_wan,
+                            "small_net_wan": small_1d_wan,
+                            "main_ratio_pct": main_ratio_pct,
+                            "zero_turnover_window": zero_today,
+                            "close": float((quote or {}).get("price") or 0.0),
+                            "change_pct": float((quote or {}).get("change_pct") or 0.0),
+                        }
+                        period_bars = [
+                            {"label": "盘前/停牌" if zero_today else dt_iso[5:], "value": main_1d_wan},
+                            {"label": "前2~3日", "value": prev_2_3d_wan},
+                            {"label": "前4~5日", "value": prev_4_5d_wan},
+                            {"label": "近5日合", "value": main_5d_wan},
+                            {"label": "近10日合", "value": main_10d_wan},
+                        ]
+                        return {
+                            "status": "ok",
+                            "source": "cls_fund_flow",
+                            "summary": {
+                                "main_net_3d_wan": main_3d_wan,
+                                "main_net_5d_wan": main_5d_wan,
+                                "main_net_10d_wan": main_10d_wan,
+                                "main_net_20d_wan": main_20d_wan,
+                                "latest_day": latest_day,
+                                "ladder": {
+                                    "prev_2_3d_wan": prev_2_3d_wan,
+                                    "prev_4_5d_wan": prev_4_5d_wan,
+                                    "prev_6_10d_wan": prev_6_10d_wan,
+                                    "prev_11_20d_wan": prev_11_20d_wan,
+                                },
+                            },
+                            "recent_days": [latest_day],
+                            "period_bars": period_bars,
+                        }
+                else:
+                    cls_err = "财联社个股资金流日期为空"
+            else:
+                cls_err = f"财联社返回非200业务码: {(cls_resp or {}).get('code') if isinstance(cls_resp, dict) else 'invalid'}"
+        except Exception as exc:
+            cls_err = str(exc)
+
+    # Strict same-methodology fallback (Eastmoney zero-sum order attribution; Sina tick-direction removed)
+    try:
+        return await _fetch_em_stock_fund_flow_fallback(code, market, days=days)
+    except Exception as em_exc:
+        err_msg = f"CLS({cls_err}); EM({em_exc})" if cls_err else str(em_exc)
+        return {"status": "failed", "source": "cls_fund_flow", "error": err_msg}
 
 
 async def fetch_stock_profile_em(code: str, market: str) -> dict[str, Any]:
@@ -2763,7 +2850,7 @@ async def build_stock_evidence_packet(
         fetch_market_context(db=db, use_cache=use_cache),
         fetch_tx_kline_async(norm.tx_code, period="day", count=260, adjust="qfq"),
         fetch_stock_profile_em(code, market),
-        fetch_stock_fund_flow(code, market, days=15),
+        fetch_stock_fund_flow(code, market, days=15, quote=quote),
         fetch_stock_margin(code),
         fetch_stock_lockup_expiry(code),
         fetch_stock_announcements(code, limit=12),
@@ -2934,26 +3021,45 @@ async def build_stock_evidence_packet(
         )
     if fund_flow_res.get("status") == "ok":
         s = fund_flow_res["summary"]
-        ff_src = str(fund_flow_res.get("source") or "em_fund_flow")
-        ff_src_note = (
-            "【新浪备源口径：特大/大单划分阈值与东财主源不同，请结合成交量比交叉核验】"
-            if ff_src == "sina_fund_flow"
-            else ""
-        )
-        recent5 = (fund_flow_res.get("recent_days") or [])[-5:]
-        daily_str = "；".join(
-            f"{d['date'][5:]}主力{d.get('main_net_wan', 0):+.0f}万(超大单{d.get('super_net_wan', 0):+.0f}/小单{d.get('small_net_wan', 0):+.0f})"
-            for d in recent5
-        )
-        _add_ev(
-            "C",
-            "个股资金流",
-            f"{ff_src_note}近5日主力净流入 {s['main_net_5d_wan']} 万元，近10日主力净流入 {s['main_net_10d_wan']} 万元；"
-            f"最近一日({s['latest_day']['date']})主力净流入 {s['latest_day']['main_net_wan']} 万元（占比 {s['latest_day']['main_ratio_pct']}%）。"
-            + (f"近5日逐日明细：{daily_str}。" if daily_str else ""),
-            ff_src,
-            s["latest_day"]["date"],
-        )
+        ff_src = str(fund_flow_res.get("source") or "cls_fund_flow")
+        ld = s["latest_day"]
+        if ff_src == "cls_fund_flow":
+            ladder = s.get("ladder") or {}
+            header_txt = (
+                f"近3日主力净流入 {s.get('main_net_3d_wan', 0.0):+.1f} 万元，"
+                f"近5日主力净流入 {s['main_net_5d_wan']:+.1f} 万元，"
+                f"近10日主力净流入 {s['main_net_10d_wan']:+.1f} 万元，"
+                f"近20日主力净流入 {s.get('main_net_20d_wan', 0.0):+.1f} 万元；"
+            )
+            if ld.get("zero_turnover_window"):
+                detail_txt = f"当日({ld['date']})处于盘前未成交或停牌窗口（无当日分档成交），请以多日累计主力净额为准。"
+            else:
+                dt_lbl = f"{ld['date']} {ld.get('time') or ''}".strip()
+                ratio_part = f"占成交额 {ld['main_ratio_pct']:+.2f}%，" if ld.get("main_ratio_pct") is not None else ""
+                detail_txt = (
+                    f"最新交易日({dt_lbl})主力净流入 {ld['main_net_wan']:+.1f} 万元"
+                    f"（{ratio_part}主力买 {ld.get('main_in_wan', 0.0):.1f}万 / 卖 {ld.get('main_out_wan', 0.0):.1f}万；"
+                    f"零和四档拆解：超大单 {ld.get('super_net_wan', 0.0):+.1f}万 / 大单 {ld.get('large_net_wan', 0.0):+.1f}万 / "
+                    f"中单 {ld.get('medium_net_wan', 0.0):+.1f}万 / 小单 {ld.get('small_net_wan', 0.0):+.1f}万）；"
+                    f"分段阶梯还原：当日 {ld['main_net_wan']:+.0f}万 → 前2~3日合计 {ladder.get('prev_2_3d_wan', 0.0):+.0f}万 → "
+                    f"前4~5日合计 {ladder.get('prev_4_5d_wan', 0.0):+.0f}万 → 前6~10日合计 {ladder.get('prev_6_10d_wan', 0.0):+.0f}万。"
+                )
+            _add_ev("C", "个股资金流", header_txt + detail_txt, ff_src, ld["date"])
+        else:
+            recent5 = (fund_flow_res.get("recent_days") or [])[-5:]
+            daily_str = "；".join(
+                f"{d['date'][5:]}主力{d.get('main_net_wan', 0):+.0f}万(超大单{d.get('super_net_wan', 0):+.0f}/小单{d.get('small_net_wan', 0):+.0f})"
+                for d in recent5
+            )
+            _add_ev(
+                "C",
+                "个股资金流",
+                f"【东财同口径零和备源】近5日主力净流入 {s['main_net_5d_wan']} 万元，近10日主力净流入 {s['main_net_10d_wan']} 万元；"
+                f"最近一日({ld['date']})主力净流入 {ld['main_net_wan']} 万元（占比 {ld.get('main_ratio_pct')}%）。"
+                + (f"近5日逐日明细：{daily_str}。" if daily_str else ""),
+                ff_src,
+                ld["date"],
+            )
     if margin_res.get("status") == "ok" and margin_res.get("recent_days"):
         m_days = margin_res["recent_days"]
         latest_m = m_days[0]
