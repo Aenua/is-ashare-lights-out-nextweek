@@ -25,6 +25,7 @@ const state = {
   stockFailedRuns: [],
   activeDebate: null,
   viewingLiveDebate: null,
+  watchlistScrollTop: 0,
   detailScrollTop: 0,
   stockScoreboard: null,
   memoriesOpenForSymbol: null,
@@ -55,6 +56,10 @@ function syncMobileBodyClass() {
 
 function enterMobileDetailPane({ pushHistory = true } = {}) {
   const wasList = state.mobilePane !== "detail";
+  const cardsEl = document.getElementById("watchlist-cards");
+  if (wasList && cardsEl) {
+    state.watchlistScrollTop = cardsEl.scrollTop;
+  }
   state.mobilePane = "detail";
   syncMobileBodyClass();
   closeTopbarStrips();
@@ -78,6 +83,14 @@ function enterMobileListPane({ fromPopState = false } = {}) {
   if (state.mobilePane === "list") return;
   state.mobilePane = "list";
   syncMobileBodyClass();
+  const cardsEl = document.getElementById("watchlist-cards");
+  if (cardsEl) {
+    const savedScroll = state.watchlistScrollTop || 0;
+    cardsEl.scrollTop = savedScroll;
+    requestAnimationFrame(() => {
+      if (cardsEl) cardsEl.scrollTop = savedScroll;
+    });
+  }
   closeTopbarStrips();
   if (isMobileViewport() && !fromPopState && window.history.state?.loView === "detail") {
     try {
@@ -779,49 +792,150 @@ let _suppressStockClickUntil = 0;
 
 function handleStockCardClick(symbol) {
   if (Date.now() < _suppressStockClickUntil) return;
-  selectStock(symbol);
-  if (isMobileViewport()) {
+  const mobile = isMobileViewport();
+  const reportView = document.getElementById("prediction-report-view");
+  const reportOpen = Boolean(reportView && reportView.style.display !== "none");
+  if (!mobile && state.selectedSymbol === symbol && !reportOpen) {
+    return;
+  }
+  if (mobile) {
+    const cardsEl = document.getElementById("watchlist-cards");
+    if (cardsEl && state.mobilePane !== "detail") {
+      state.watchlistScrollTop = cardsEl.scrollTop;
+    }
+    selectStock(symbol);
     enterMobileDetailPane({ pushHistory: true });
+    return;
+  }
+  selectStock(symbol);
+}
+
+function syncWatchlistSelection() {
+  const container = document.getElementById("watchlist-cards");
+  if (!container) return;
+  const activeSym = state.selectedSymbol;
+  for (const child of container.children) {
+    if (child.classList && child.classList.contains("stock-card")) {
+      child.classList.toggle("active", child.dataset.symbol === activeSym);
+    }
+  }
+}
+
+function _createWatchlistCardElement(symbol) {
+  const card = document.createElement("div");
+  card.className = "stock-card";
+  card.dataset.symbol = symbol;
+  card.innerHTML = `
+    <div class="sc-left">
+      <div class="sc-name"></div>
+    </div>
+    <div class="sc-right">
+      <div class="sc-price"><span class="sc-price-val"></span><span class="sc-currency">CNY</span></div>
+      <div class="pct-pill flat"></div>
+    </div>
+  `;
+  card.addEventListener("pointerenter", () => {
+    const sym = card.dataset.symbol;
+    if (sym) warmStockOnHover(sym);
+  });
+  card.addEventListener("click", () => {
+    const sym = card.dataset.symbol;
+    if (sym) handleStockCardClick(sym);
+  });
+  return card;
+}
+
+function _patchWatchlistCardElement(card, item) {
+  const isActive = state.selectedSymbol === item.symbol;
+  card.classList.toggle("active", isActive);
+  const shares = Number(item.position?.shares || 0);
+  const tip = `${item.name} (${item.symbol})${shares > 0 ? ` · 持仓 ${shares} 股` : ""} · 长按可拖动排序`;
+  if (card.title !== tip) card.title = tip;
+
+  const nameEl = card.querySelector(".sc-name");
+  const nextName = String(item.name ?? "");
+  if (nameEl && nameEl.textContent !== nextName) nameEl.textContent = nextName;
+
+  const price = item.quote?.price;
+  const priceText = price != null ? "¥" + fmtPrice(price) : "--";
+  const priceValEl = card.querySelector(".sc-price-val");
+  if (priceValEl) {
+    if (priceValEl.textContent !== priceText) priceValEl.textContent = priceText;
+  } else {
+    const priceEl = card.querySelector(".sc-price");
+    if (priceEl) {
+      priceEl.innerHTML = `<span class="sc-price-val">${esc(priceText)}</span><span class="sc-currency">CNY</span>`;
+    }
+  }
+
+  const pct = item.quote?.change_pct;
+  const pillCls = `pct-pill ${colorClass(pct)}`;
+  const pctText = pct != null ? fmtPct(pct) : "--";
+  const pillEl = card.querySelector(".pct-pill");
+  if (pillEl) {
+    if (pillEl.className !== pillCls) pillEl.className = pillCls;
+    if (pillEl.textContent !== pctText) pillEl.textContent = pctText;
   }
 }
 
 function renderWatchlistCards() {
   const container = document.getElementById("watchlist-cards");
-  const cardsHtml = state.watchlist
-    .map((item) => {
-      const active = state.selectedSymbol === item.symbol ? "active" : "";
-      const price = item.quote?.price;
-      const pct = item.quote?.change_pct;
-      const pillCls = colorClass(pct);
-      const tip = `${item.name} (${item.symbol})${item.position.shares > 0 ? ` · 持仓 ${item.position.shares} 股` : ""} · 长按可拖动排序`;
+  if (!container) return;
+  const prevScrollTop = container.scrollTop;
 
-      return `
-        <div class="stock-card ${active}" data-symbol="${esc(item.symbol)}" title="${esc(tip)}" onpointerenter="warmStockOnHover('${item.symbol}')" onclick="handleStockCardClick('${item.symbol}')">
-          <div class="sc-left">
-            <div class="sc-name">${esc(item.name)}</div>
-          </div>
-          <div class="sc-right">
-            <div class="sc-price">${price != null ? "¥" + fmtPrice(price) : "--"}<span class="sc-currency">CNY</span></div>
-            <div class="pct-pill ${pillCls}">${pct != null ? fmtPct(pct) : "--"}</div>
-          </div>
-        </div>
-      `;
-    })
-    .join("");
+  const existingBySym = new Map();
+  let addBtn = null;
+  for (const child of Array.from(container.children)) {
+    if (child.classList.contains("stock-card") && child.dataset.symbol) {
+      existingBySym.set(child.dataset.symbol, child);
+    } else if (child.classList.contains("add-stock-card")) {
+      addBtn = child;
+    }
+  }
 
-  const addBtnHtml = `
-    <button type="button" class="add-stock-card" onclick="openModal('modal-add-stock')">
-      <span>＋</span>
-      <span>添加自选</span>
-    </button>
-  `;
+  if (!addBtn) {
+    addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "add-stock-card";
+    addBtn.innerHTML = "<span>＋</span><span>添加自选</span>";
+    addBtn.addEventListener("click", () => openModal("modal-add-stock"));
+  }
 
-  container.innerHTML = cardsHtml + addBtnHtml;
+  const wantedSymbols = new Set(state.watchlist.map((it) => it.symbol));
+  for (const [sym, el] of existingBySym.entries()) {
+    if (!wantedSymbols.has(sym) && el.parentNode === container) {
+      container.removeChild(el);
+      existingBySym.delete(sym);
+    }
+  }
+
+  let cursor = container.firstElementChild;
+  for (const item of state.watchlist) {
+    let card = existingBySym.get(item.symbol);
+    if (!card) {
+      card = _createWatchlistCardElement(item.symbol);
+      existingBySym.set(item.symbol, card);
+    }
+    _patchWatchlistCardElement(card, item);
+    if (card !== cursor) {
+      container.insertBefore(card, cursor);
+    } else {
+      cursor = cursor.nextElementSibling;
+    }
+  }
+
+  if (addBtn.parentNode !== container || container.lastElementChild !== addBtn) {
+    container.appendChild(addBtn);
+  }
+
+  if (container.scrollTop !== prevScrollTop) {
+    container.scrollTop = prevScrollTop;
+  }
 }
 
 // Long-press pointer drag-to-reorder on the watchlist rail
 (function initWatchlistLongPressDrag() {
-  const LONG_PRESS_MS = 180;
+  const LONG_PRESS_MS = 360;
   const MOVE_CANCEL_PX = 8;
 
   let pressTimer = null;
@@ -880,7 +994,7 @@ function renderWatchlistCards() {
         loadWatchlist(true);
       });
     } else if (st.active) {
-      renderWatchlistCards();
+      syncWatchlistSelection();
     }
   }
 
@@ -1036,7 +1150,7 @@ window.selectStock = async function (symbol) {
     state.predDeckPageDir = 0;
   }
   state.selectedSymbol = symbol;
-  renderWatchlistCards();
+  syncWatchlistSelection();
 
   const item = state.watchlist.find((x) => x.symbol === symbol);
   if (!item) return;
