@@ -251,7 +251,11 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "cloud_base_url": os.getenv("CLOUD_BASE_URL", "https://stop-dreaming.com/lights-pay"),
     "cloud_auth_token": os.getenv("CLOUD_AUTH_TOKEN", ""),
     "cloud_user_email": os.getenv("CLOUD_USER_EMAIL", ""),
+    "cloud_user_id": "",
     "cloud_balance_credits": "0",
+    "cloud_portfolio_revision": "0",
+    "local_portfolio_dirty": "",
+    "last_bound_user_id": "",
     "reasoning_provider": os.getenv("REASONING_PROVIDER", "gemini"),
     "stress_tester_provider": os.getenv("STRESS_TESTER_PROVIDER", "same"),
     # 1. Gemini

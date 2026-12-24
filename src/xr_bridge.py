@@ -112,6 +112,13 @@ from src.llm.clients import (
 )
 from src.llm.pricing import aggregate_usage_summaries
 from src.portfolio import FeeConfig, compute_position, estimate_a_share_fee
+from src.portfolio_sync import (
+    clear_local_personal_portfolio,
+    pull_cloud_portfolio_if_updated_async,
+    pull_cloud_portfolio_if_updated_sync,
+    push_local_portfolio_to_cloud_sync,
+    sync_portfolio_on_login_async,
+)
 from src.tracking.midweek import (
     compute_t1_position_snapshot,
     run_midweek_light_check,
@@ -520,6 +527,36 @@ def _bump_sqlite_sequences_in_conn(conn: Any) -> None:
                 conn.execute("UPDATE sqlite_sequence SET seq = ? WHERE name = ?", (max_id, tbl))
 
 
+def _load_default_seed_watchlist() -> list[dict[str, Any]]:
+    seed_path = Path(__file__).resolve().parent / "data" / "server_predictions_seed.json"
+    if not seed_path.is_file():
+        return []
+    try:
+        bundle = json.loads(seed_path.read_text(encoding="utf-8"))
+        wl = bundle.get("watchlist")
+        if isinstance(wl, list) and wl:
+            return [x for x in wl if isinstance(x, dict) and x.get("symbol")]
+    except Exception:
+        pass
+    return [
+        {"symbol": code, "name": nm, "market": mkt, "industry": ind, "sort_order": idx}
+        for idx, (code, nm, mkt, ind) in enumerate(
+            [
+                ("601975", "招商南油", "sh", "航运港口"),
+                ("002414", "高德红外", "sz", "军工电子"),
+                ("688522", "纳睿雷达", "sh", "军工电子"),
+                ("601890", "亚星锚链", "sh", "航海装备"),
+                ("600372", "中航机载", "sh", "航空装备"),
+                ("000519", "中兵红箭", "sz", "地面兵装"),
+                ("600764", "中国海防", "sh", "航海装备"),
+                ("002389", "航天彩虹", "sz", "航空装备"),
+                ("600506", "统一股份", "sh", "炼化及贸易"),
+            ],
+            start=1,
+        )
+    ]
+
+
 def _seed_bundled_server_predictions_in_conn(conn: Any, ts: str) -> None:
     """One-time offline seed of authentic predictions, midweek checks, reviews, and trades from server_predictions_seed.json."""
     already = conn.execute(
@@ -782,7 +819,11 @@ async def _cloud_http_request(
         headers["Authorization"] = f"Bearer {token}"
     if isinstance(json_body, dict) and path.startswith("/v1/auth/"):
         json_body = {**json_body, "client_meta": xr_meta}
-    async with httpx.AsyncClient(timeout=20.0, trust_env=False, follow_redirects=True) as client:
+    client_kwargs: dict[str, Any] = {"timeout": 20.0, "trust_env": False, "follow_redirects": True}
+    custom_transport = getattr(_RUNTIME, "cloud_http_transport", None)
+    if custom_transport is not None:
+        client_kwargs["transport"] = custom_transport
+    async with httpx.AsyncClient(**client_kwargs) as client:
         resp = await client.request(method, url, json=json_body, headers=headers)
     try:
         data = resp.json()
@@ -799,6 +840,12 @@ async def _cloud_http_request(
 # ==============================================================================
 
 def _list_watchlist_sync(db: Database, refresh_quotes: bool = True) -> dict[str, Any]:
+    if _RUNTIME.enable_live_quotes or getattr(_RUNTIME, "cloud_http_transport", None) is not None:
+        pull_cloud_portfolio_if_updated_sync(
+            db,
+            min_interval_sec=2.5 if refresh_quotes else 10.0,
+            transport=getattr(_RUNTIME, "cloud_http_transport", None),
+        )
     with db.connect() as conn:
         stocks = conn.execute("SELECT * FROM watchlist ORDER BY sort_order ASC, id ASC").fetchall()
         all_recent_preds = conn.execute(
@@ -2491,6 +2538,7 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
                         """,
                         (norm.code, d_str, init_shares, init_cost, round(init_shares * init_cost, 4), ts),
                     )
+        push_local_portfolio_to_cloud_sync(db, transport=getattr(_RUNTIME, "cloud_http_transport", None))
         return {"symbol": norm.code, "name": stock_name or norm.code, "market": norm.market}
 
     if action == "remove_watchlist":
@@ -2503,7 +2551,16 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
                 conn.execute("DELETE FROM predictions WHERE symbol = ?", (norm.code,))
                 conn.execute("DELETE FROM debate_runs WHERE symbol = ?", (norm.code,))
                 conn.execute("DELETE FROM stock_memories WHERE symbol = ?", (norm.code,))
+        push_local_portfolio_to_cloud_sync(db, transport=getattr(_RUNTIME, "cloud_http_transport", None))
         return {"deleted": norm.code}
+
+    if action == "clear_watchlist":
+        with db.connect() as conn:
+            deleted_count = conn.execute("DELETE FROM watchlist").rowcount
+            if payload.get("delete_trades"):
+                conn.execute("DELETE FROM trades")
+        push_local_portfolio_to_cloud_sync(db, transport=getattr(_RUNTIME, "cloud_http_transport", None))
+        return {"ok": True, "deleted_count": int(deleted_count or 0)}
 
     if action == "reorder_watchlist":
         raw_syms = list(payload.get("symbols") or [])
@@ -2528,6 +2585,7 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
                     "UPDATE watchlist SET sort_order = ?, updated_at = ? WHERE symbol = ?",
                     (idx, ts, code),
                 )
+        push_local_portfolio_to_cloud_sync(db, transport=getattr(_RUNTIME, "cloud_http_transport", None))
         return {"ok": True, "order": final_order}
 
     if action == "get_multi_stock_panels":
@@ -2654,6 +2712,7 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
                 (norm.code, t_type, t_date, shares, price, amount, fee, str(payload.get("note") or "").strip(), ts),
             )
             trade_id = int(cur.lastrowid)
+        push_local_portfolio_to_cloud_sync(db, transport=getattr(_RUNTIME, "cloud_http_transport", None))
         return {"trade_id": trade_id, "position": compute_t1_position_snapshot(db, norm.code, price or None)}
 
     if action == "list_trades":
@@ -2675,6 +2734,7 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
             rem = [dict(r) for r in conn.execute("SELECT * FROM trades WHERE symbol = ? AND id != ? ORDER BY trade_date ASC, id ASC", (sym, tid)).fetchall()]
             compute_position(sym, rem)
             conn.execute("DELETE FROM trades WHERE id = ?", (tid,))
+        push_local_portfolio_to_cloud_sync(db, transport=getattr(_RUNTIME, "cloud_http_transport", None))
         return {"deleted_id": tid, "position": compute_t1_position_snapshot(db, sym, None)}
 
     if action == "start_debate":
@@ -3023,7 +3083,22 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
             tok = str(data.get("token") or "")
             me = await _cloud_http_request("GET", "/v1/auth/me", base_url=base, token=tok) if tok else {}
             final_user = me.get("user") or user
+            uid = int(final_user.get("id") or 0)
             bal = int(final_user.get("balance_credits") or 0)
+
+            prev_bound = (cur_s.get("last_bound_user_id") or "").strip()
+            can_seed = bool(cur_s.get("local_portfolio_dirty") == "1" and prev_bound in {"", str(uid)})
+            xr_hdrs, _ = _detect_xr_client_headers()
+            sync_res = await sync_portfolio_on_login_async(
+                db,
+                base_url=base,
+                token=tok,
+                user_id=uid or "",
+                can_seed_cloud=can_seed,
+                extra_headers=xr_hdrs,
+                transport=getattr(_RUNTIME, "cloud_http_transport", None),
+            )
+
             has_byok = any(
                 bool((cur_s.get(sp["api_key_field"]) or "").strip())
                 for sp in PROVIDER_CATALOG
@@ -3034,6 +3109,8 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
                     "compute_mode": next_mode,
                     "cloud_base_url": base,
                     "cloud_auth_token": tok,
+                    "cloud_user_id": str(uid) if uid else "",
+                    "last_bound_user_id": str(uid) if uid else "",
                     "cloud_user_email": str(final_user.get("email") or email),
                     "cloud_balance_credits": str(bal),
                 }
@@ -3041,6 +3118,7 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
             return {
                 "user": final_user,
                 "store_url": me.get("store_url") or base,
+                "portfolio_sync": sync_res,
                 "settings": sanitize_settings_for_client(updated),
             }
 
@@ -3059,12 +3137,29 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
             user = ex.get("user") or {}
             me = await _cloud_http_request("GET", "/v1/auth/me", base_url=base, token=tok) if tok else {}
             final_user = me.get("user") or user
+            uid = int(final_user.get("id") or 0)
             bal = int(final_user.get("balance_credits") or 0)
+
+            prev_bound = (cur_s.get("last_bound_user_id") or "").strip()
+            can_seed = bool(cur_s.get("local_portfolio_dirty") == "1" and prev_bound in {"", str(uid)})
+            xr_hdrs, _ = _detect_xr_client_headers()
+            sync_res = await sync_portfolio_on_login_async(
+                db,
+                base_url=base,
+                token=tok,
+                user_id=uid or "",
+                can_seed_cloud=can_seed,
+                extra_headers=xr_hdrs,
+                transport=getattr(_RUNTIME, "cloud_http_transport", None),
+            )
+
             updated = db.update_settings(
                 {
                     "compute_mode": "cloud",
                     "cloud_base_url": base,
                     "cloud_auth_token": tok,
+                    "cloud_user_id": str(uid) if uid else "",
+                    "last_bound_user_id": str(uid) if uid else "",
                     "cloud_user_email": str(final_user.get("email") or ""),
                     "cloud_balance_credits": str(bal),
                 }
@@ -3072,6 +3167,7 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
             return {
                 "user": final_user,
                 "store_url": me.get("store_url") or base,
+                "portfolio_sync": sync_res,
                 "settings": sanitize_settings_for_client(updated),
             }
 
@@ -3090,23 +3186,38 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
             db.update_settings(
                 {
                     "cloud_user_email": str(u.get("email") or ""),
+                    "cloud_user_id": str(u.get("id") or cur_s.get("cloud_user_id") or ""),
                     "cloud_balance_credits": str(int(u.get("balance_credits") or 0)),
                 }
             )
-            return {"logged_in": True, "user": u, "store_url": me.get("store_url") or base}
+            xr_hdrs, _ = _detect_xr_client_headers()
+            synced = await pull_cloud_portfolio_if_updated_async(
+                db,
+                base_url=base,
+                token=tok,
+                force=True,
+                extra_headers=xr_hdrs,
+                transport=getattr(_RUNTIME, "cloud_http_transport", None),
+            )
+            return {"logged_in": True, "user": u, "store_url": me.get("store_url") or base, "portfolio_synced": synced}
 
         return _RUNTIME.run_async(_me(), timeout=20.0)
 
     if action == "cloud_logout":
+        keep_local = bool(payload.get("keep_local_data", False))
+        if not keep_local:
+            clear_local_personal_portfolio(db, seed_watchlist=_load_default_seed_watchlist())
         updated = db.update_settings(
             {
                 "compute_mode": "byok",
                 "cloud_auth_token": "",
                 "cloud_user_email": "",
+                "cloud_user_id": "",
                 "cloud_balance_credits": "0",
+                "cloud_portfolio_revision": "0",
             }
         )
-        return {"settings": sanitize_settings_for_client(updated)}
+        return {"kept_local_data": keep_local, "settings": sanitize_settings_for_client(updated)}
 
     if action == "get_usage_summary":
         db.sync_unlogged_predictions_to_usage_events()

@@ -1502,15 +1502,186 @@ def test_decoupled_provider_save_heterogeneous_connectivity_and_multi_model_pric
     assert sum_hetero["total_cost_cny"] > 0
 
 
+def _build_fake_cloud_transport():
+    import json
+    import httpx
+
+    state = {
+        "next_uid": 1,
+        "users_by_email": {},
+        "users_by_token": {},
+        "portfolios": {},
+    }
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.startswith("/lights-pay/"):
+            path = path[len("/lights-pay"):]
+        method = request.method.upper()
+        body = json.loads(request.content.decode("utf-8")) if request.content else {}
+        auth = request.headers.get("Authorization", "")
+        tok = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+
+        if method == "POST" and path == "/v1/auth/register":
+            email = str(body.get("email") or "").strip().lower()
+            if email in state["users_by_email"]:
+                return httpx.Response(400, json={"detail": "该邮箱已注册"})
+            uid = state["next_uid"]
+            state["next_uid"] += 1
+            user = {"id": uid, "email": email, "password": body.get("password"), "balance_credits": 0}
+            token = f"tok-user-{uid}"
+            state["users_by_email"][email] = user
+            state["users_by_token"][token] = user
+            state["portfolios"][uid] = {"initialized": False, "revision": 0, "watchlist": [], "trades": []}
+            return httpx.Response(200, json={"token": token, "user": user})
+
+        if method == "POST" and path == "/v1/auth/login":
+            email = str(body.get("email") or "").strip().lower()
+            user = state["users_by_email"].get(email)
+            if not user or user["password"] != body.get("password"):
+                return httpx.Response(401, json={"detail": "邮箱或密码错误"})
+            token = f"tok-user-{user['id']}"
+            state["users_by_token"][token] = user
+            return httpx.Response(200, json={"token": token, "user": user})
+
+        user = state["users_by_token"].get(tok)
+        if not user:
+            return httpx.Response(401, json={"detail": "未登录"})
+        uid = user["id"]
+        port = state["portfolios"][uid]
+
+        if method == "GET" and path == "/v1/auth/me":
+            return httpx.Response(
+                200,
+                json={"user": user, "store_url": "https://stop-dreaming.com/lights-pay", "ledger": []},
+            )
+
+        if method == "POST" and path == "/v1/portfolio/bind-or-pull":
+            if port["initialized"]:
+                return httpx.Response(200, json={**port, "sync_action": "pulled_from_cloud"})
+            wl = list(body.get("local_watchlist") or [])
+            tr = list(body.get("local_trades") or [])
+            if body.get("can_seed_cloud", True) and (wl or tr):
+                port["initialized"] = True
+                port["revision"] = 1
+                port["watchlist"] = wl
+                port["trades"] = tr
+                return httpx.Response(200, json={**port, "sync_action": "bound_local_to_cloud"})
+            return httpx.Response(200, json={**port, "sync_action": "empty_uninitialized"})
+
+        if method == "GET" and path == "/v1/portfolio":
+            known = request.url.params.get("known_revision")
+            if not port["initialized"]:
+                return httpx.Response(200, json=port)
+            if known is not None and int(known) == port["revision"]:
+                return httpx.Response(200, json={"not_modified": True, "initialized": True, "revision": port["revision"]})
+            return httpx.Response(200, json=port)
+
+        if method == "PUT" and path == "/v1/portfolio":
+            port["initialized"] = True
+            port["revision"] += 1
+            port["watchlist"] = list(body.get("watchlist") or [])
+            port["trades"] = list(body.get("trades") or [])
+            return httpx.Response(200, json=port)
+
+        return httpx.Response(404, json={"detail": f"Unhandled {method} {path}"})
+
+    return httpx.MockTransport(_handler), state
 
 
+def test_cloud_account_portfolio_sync_desktop_and_multi_user_web(tmp_path: Path) -> None:
+    transport, cloud_state = _build_fake_cloud_transport()
 
+    # --- A. Desktop Device 1: curate watchlist + holding before registering -> auto-binds on register ---
+    desktop1_app = create_app(db_path=tmp_path / "desktop1.db", enable_live_quotes=False, multi_user_web=False)
+    desktop1_app.state.cloud_http_transport = transport
+    d1 = TestClient(desktop1_app)
 
+    assert d1.post(
+        "/api/watchlist",
+        json={"symbol": "600519", "name": "贵州茅台", "initial_shares": 100, "initial_cost": 1500.0},
+    ).status_code == 201
 
+    reg_res = d1.post("/api/cloud/register", json={"email": "investor@example.com", "password": "secret123"})
+    assert reg_res.status_code == 200
+    assert reg_res.json()["portfolio_sync"]["sync_action"] == "bound_local_to_cloud"
+    assert cloud_state["portfolios"][1]["revision"] == 1
+    assert len(cloud_state["portfolios"][1]["watchlist"]) == 1
+    assert len(cloud_state["portfolios"][1]["trades"]) == 1
 
+    # Adding a 2nd stock while logged in pushes immediately to cloud (revision -> 2)
+    assert d1.post("/api/watchlist", json={"symbol": "300750", "name": "宁德时代"}).status_code == 201
+    assert cloud_state["portfolios"][1]["revision"] == 2
+    assert [w["symbol"] for w in cloud_state["portfolios"][1]["watchlist"]] == ["600519", "300750"]
 
+    # --- B. Multi-User Web Server: public showcase isolation + multi-browser independent login ---
+    web_app = create_app(db_path=tmp_path / "server" / "app.db", enable_live_quotes=False, multi_user_web=True)
+    web_app.state.cloud_http_transport = transport
+    # Seed public showcase DB with 1 showcase stock and a server-side secret API key that MUST NEVER leak to guests
+    web_app.state.db.update_settings({"gemini_api_key": "AIzaServerPrivateKey999999"})
+    with web_app.state.db.connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO watchlist (symbol, name, market, industry, note, sort_order, created_at, updated_at)
+            VALUES ('601975', '招商南油', 'sh', '航运', '', 1, '2026-12-20', '2026-12-20')
+            """
+        )
 
+    guest_browser = TestClient(web_app)
+    g_wl = guest_browser.get("/api/watchlist?refresh_quotes=false").json()
+    assert [it["symbol"] for it in g_wl["items"]] == ["601975"]
+    g_settings = guest_browser.get("/api/settings").json()["settings"]
+    assert g_settings["web_guest_readonly"] is True
+    assert g_settings["has_gemini_api_key"] is False  # Never leaks server BYOK key!
+    # Guest write blocked with X-Auth-Required header
+    g_add = guest_browser.post("/api/watchlist", json={"symbol": "000001", "name": "平安银行"})
+    assert g_add.status_code == 401
+    assert g_add.headers.get("X-Auth-Required") == "cloud_account"
 
+    # Browser A logs into `investor@example.com` on Web -> automatically pulls 600519 (100 shares) & 300750!
+    browser_a = TestClient(web_app)
+    login_a = browser_a.post("/api/cloud/login", json={"email": "investor@example.com", "password": "secret123"})
+    assert login_a.status_code == 200
+    assert login_a.json()["portfolio_sync"]["sync_action"] == "pulled_from_cloud"
+    wl_a = browser_a.get("/api/watchlist?refresh_quotes=false").json()
+    assert [it["symbol"] for it in wl_a["items"]] == ["600519", "300750"]
+    assert wl_a["items"][0]["position"]["shares"] == 100.0
 
+    # Browser B registers a different account `other@example.com` on Web -> completely isolated, does NOT inherit 601975 showcase or User A's stocks!
+    browser_b = TestClient(web_app)
+    reg_b = browser_b.post("/api/cloud/register", json={"email": "other@example.com", "password": "secret456"})
+    assert reg_b.status_code == 200
+    wl_b = browser_b.get("/api/watchlist?refresh_quotes=false").json()
+    assert wl_b["items"] == []
 
+    # Browser A adds 002594 on Web -> Desktop 1 refreshes `/api/watchlist` and automatically pulls 002594!
+    assert browser_a.post("/api/watchlist", json={"symbol": "002594", "name": "比亚迪"}).status_code == 201
+    from src.portfolio_sync import pull_cloud_portfolio_if_updated_sync
+
+    assert pull_cloud_portfolio_if_updated_sync(desktop1_app.state.db, force=True, transport=transport) is True
+    wl_d1 = d1.get("/api/watchlist?refresh_quotes=false").json()
+    assert [it["symbol"] for it in wl_d1["items"]] == ["600519", "300750", "002594"]
+
+    # --- C. User-selectable Logout choices (`keep_local_data=True` vs `keep_local_data=False`) ---
+    # 1) Logout keeping local copy on Desktop 1
+    out_keep = d1.post("/api/cloud/logout", json={"keep_local_data": True})
+    assert out_keep.status_code == 200
+    assert len(d1.get("/api/watchlist?refresh_quotes=false").json()["items"]) == 3
+
+    # Re-login then logout clearing local personal data on Desktop 1
+    assert d1.post("/api/cloud/login", json={"email": "investor@example.com", "password": "secret123"}).status_code == 200
+    out_clear = d1.post("/api/cloud/logout", json={"keep_local_data": False})
+    assert out_clear.status_code == 200
+    assert d1.get("/api/watchlist?refresh_quotes=false").json()["items"] == []
+
+    # Re-login restores all 3 stocks + 100-share holding from cloud!
+    assert d1.post("/api/cloud/login", json={"email": "investor@example.com", "password": "secret123"}).status_code == 200
+    restored = d1.get("/api/watchlist?refresh_quotes=false").json()
+    assert [it["symbol"] for it in restored["items"]] == ["600519", "300750", "002594"]
+    assert restored["items"][0]["position"]["shares"] == 100.0
+
+    # 2) On Web Browser A: logout with `keep_local_data=False` returns to public showcase (601975) without hurting Guest Browser or cloud data
+    web_out_clear = browser_a.post("/api/cloud/logout", json={"keep_local_data": False})
+    assert web_out_clear.status_code == 200
+    assert [it["symbol"] for it in browser_a.get("/api/watchlist?refresh_quotes=false").json()["items"]] == ["601975"]
 

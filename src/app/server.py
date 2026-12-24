@@ -4,8 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from contextvars import ContextVar
 import json
+import os
 import platform
+import re
+import secrets
+import threading
 import time
 from datetime import date
 from pathlib import Path
@@ -14,8 +19,8 @@ from typing import Any, AsyncIterator
 from urllib.parse import quote
 
 import httpx
-from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
+from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -57,6 +62,15 @@ from src.llm.clients import (
 )
 from src.llm.pricing import aggregate_usage_summaries
 from src.portfolio import FeeConfig, compute_position, estimate_a_share_fee
+from src.portfolio_sync import (
+    apply_cloud_portfolio_snapshot,
+    clear_local_personal_portfolio,
+    export_local_portfolio_snapshot,
+    pull_cloud_portfolio_if_updated_async,
+    pull_cloud_portfolio_if_updated_sync,
+    push_local_portfolio_to_cloud_sync,
+    sync_portfolio_on_login_async,
+)
 from src.tracking.midweek import run_midweek_light_check, run_midweek_revision
 from src.tracking.review import get_review_scoreboard, run_weekly_review
 
@@ -135,6 +149,15 @@ class CloudAuthRequest(BaseModel):
     client_meta: dict[str, Any] | None = None
 
 
+class CloudLogoutRequest(BaseModel):
+    keep_local_data: bool = False
+
+
+LO_WEB_TOKEN_COOKIE = "lo_cloud_token"
+LO_WEB_GUEST_COOKIE = "lo_guest_sid"
+_GUEST_SID_RE = re.compile(r"^[a-f0-9]{24,64}$")
+
+
 def _get_fee_config(settings: dict[str, str]) -> FeeConfig:
     def _flt(k: str, fallback: float) -> float:
         try:
@@ -150,16 +173,95 @@ def _get_fee_config(settings: dict[str, str]) -> FeeConfig:
     )
 
 
-def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> FastAPI:
+def create_app(
+    db_path: Path | None = None,
+    enable_live_quotes: bool = True,
+    multi_user_web: bool | None = None,
+) -> FastAPI:
     app = FastAPI(title="大A下周关灯吗？", version="1.0.0")
-    db = Database(db_path=db_path)
-    app.state.db = db
+    is_multi_user_web = (
+        bool(multi_user_web)
+        if multi_user_web is not None
+        else (os.getenv("LIGHTS_OUT_MULTI_USER_WEB", "").strip().lower() in {"1", "true", "yes"})
+    )
+    public_db = Database(db_path=db_path)
+    app.state.db = public_db
+    app.state.multi_user_web = is_multi_user_web
     app.state.enable_live_quotes = enable_live_quotes
-    active_debate_tasks: dict[int, asyncio.Task[None]] = {}
+    active_debate_tasks: dict[Any, asyncio.Task[None]] = {}
     app.state.active_debate_tasks = active_debate_tasks
 
+    _session_db_var: ContextVar[Database | None] = ContextVar("lo_session_db", default=None)
+    _session_guest_ro_var: ContextVar[bool] = ContextVar("lo_session_guest_ro", default=False)
+    _db_pool_lock = threading.Lock()
+    _user_dbs: dict[int, Database] = {}
+    _guest_dbs: dict[str, Database] = {}
+    _token_session_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+
+    def _get_user_db(user_id: int) -> Database:
+        uid = int(user_id)
+        with _db_pool_lock:
+            cached = _user_dbs.get(uid)
+            if cached is not None:
+                return cached
+            u_path = public_db.db_path.parent / "users" / f"user_{uid}.db"
+            inst = Database(db_path=u_path)
+            _user_dbs[uid] = inst
+            return inst
+
+    def _guest_db_path(guest_sid: str) -> Path:
+        return public_db.db_path.parent / "guests" / f"guest_{guest_sid}.db"
+
+    def _get_guest_db(guest_sid: str) -> Database:
+        with _db_pool_lock:
+            cached = _guest_dbs.get(guest_sid)
+            if cached is not None:
+                return cached
+            inst = Database(db_path=_guest_db_path(guest_sid))
+            _guest_dbs[guest_sid] = inst
+            return inst
+
+    def _cur_db() -> Database:
+        return _session_db_var.get() or public_db
+
+    def _is_guest_ro() -> bool:
+        return bool(is_multi_user_web and _session_guest_ro_var.get())
+
+    def _require_writable_db() -> Database:
+        if _is_guest_ro():
+            raise HTTPException(
+                status_code=401,
+                detail="请先注册或登录账号，自选股与持仓将自动绑定您的账户",
+                headers={"X-Auth-Required": "cloud_account"},
+            )
+        return _cur_db()
+
+    class _SessionDbProxy:
+        """Delegates `db.*` calls dynamically to the request's isolated `Database` instance."""
+
+        @property
+        def db_path(self) -> Path:
+            return _cur_db().db_path
+
+        def connect(self):
+            return _cur_db().connect()
+
+        def get_all_settings(self) -> dict[str, str]:
+            return _cur_db().get_all_settings()
+
+        def update_settings(self, updates: dict[str, str]) -> dict[str, str]:
+            return _cur_db().update_settings(updates)
+
+        def record_usage_event(self, **kwargs: Any) -> int:
+            return _cur_db().record_usage_event(**kwargs)
+
+        def sync_unlogged_predictions_to_usage_events(self) -> int:
+            return _cur_db().sync_unlogged_predictions_to_usage_events()
+
+    db: Any = _SessionDbProxy()
+
     # Clean up any orphaned RUNNING debate_runs left behind by a prior hard crash or service restart
-    with db.connect() as conn:
+    with public_db.connect() as conn:
         conn.execute(
             """
             UPDATE debate_runs
@@ -175,9 +277,86 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     @app.middleware("http")
-    async def no_cache_static(request, call_next):
-        response = await call_next(request)
-        if request.url.path == "/" or request.url.path.startswith("/static/"):
+    async def no_cache_and_session_middleware(request: Request, call_next):
+        target_db: Database = public_db
+        guest_ro = False
+        clear_stale_token_cookie = False
+
+        if is_multi_user_web and request.url.path.startswith("/api/") and request.url.path != "/api/health":
+            tok = (request.cookies.get(LO_WEB_TOKEN_COOKIE) or "").strip()
+            if not tok:
+                auth_hdr = (request.headers.get("Authorization") or "").strip()
+                if auth_hdr.lower().startswith("bearer "):
+                    tok = auth_hdr[7:].strip()
+
+            authed_user: dict[str, Any] | None = None
+            if tok:
+                now_m = time.monotonic()
+                cached_entry = _token_session_cache.get(tok)
+                if cached_entry and cached_entry[0] > now_m:
+                    authed_user = cached_entry[1]
+                else:
+                    default_base = (
+                        os.getenv("CLOUD_BASE_URL")
+                        or public_db.get_all_settings().get("cloud_base_url")
+                        or "https://stop-dreaming.com/lights-pay"
+                    ).strip().rstrip("/")
+                    try:
+                        me_data = await _cloud_http_request("GET", "/v1/auth/me", base_url=default_base, token=tok)
+                        u_obj = me_data.get("user")
+                        if isinstance(u_obj, dict) and u_obj.get("id"):
+                            authed_user = u_obj
+                            _token_session_cache[tok] = (now_m + 90.0, u_obj)
+                    except HTTPException as exc:
+                        if exc.status_code == 401:
+                            _token_session_cache.pop(tok, None)
+                            clear_stale_token_cookie = True
+
+            if authed_user and authed_user.get("id"):
+                uid = int(authed_user["id"])
+                target_db = _get_user_db(uid)
+                u_settings = target_db.get_all_settings()
+                u_email = str(authed_user.get("email") or "")
+                u_bal = str(int(authed_user.get("balance_credits") or 0))
+                if (
+                    u_settings.get("cloud_auth_token") != tok
+                    or u_settings.get("cloud_user_id") != str(uid)
+                    or u_settings.get("cloud_user_email") != u_email
+                ):
+                    target_db.update_settings(
+                        {
+                            "cloud_auth_token": tok,
+                            "cloud_user_id": str(uid),
+                            "last_bound_user_id": str(uid),
+                            "cloud_user_email": u_email,
+                            "cloud_balance_credits": u_bal,
+                        }
+                    )
+                guest_ro = False
+            else:
+                guest_sid = (request.cookies.get(LO_WEB_GUEST_COOKIE) or "").strip()
+                if _GUEST_SID_RE.match(guest_sid) and _guest_db_path(guest_sid).is_file():
+                    target_db = _get_guest_db(guest_sid)
+                    guest_ro = False
+                else:
+                    target_db = public_db
+                    guest_ro = True
+
+        tok_db = _session_db_var.set(target_db)
+        tok_ro = _session_guest_ro_var.set(guest_ro)
+        try:
+            response = await call_next(request)
+        finally:
+            _session_db_var.reset(tok_db)
+            _session_guest_ro_var.reset(tok_ro)
+
+        if clear_stale_token_cookie:
+            response.delete_cookie(LO_WEB_TOKEN_COOKIE, path="/")
+        if (
+            request.url.path == "/"
+            or request.url.path.startswith("/static/")
+            or (is_multi_user_web and request.url.path.startswith("/api/"))
+        ):
             response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
             response.headers["Pragma"] = "no-cache"
         return response
@@ -576,11 +755,19 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             _mem_set(cache_key, result, ttl_sec=120.0)
         return result
 
-    def _build_local_stock_bundle(sym_code: str) -> dict[str, Any]:
+    def _build_local_stock_bundle(sym_code: str, target_db: Database | None = None) -> dict[str, Any]:
+        eff_db = target_db or _cur_db()
+        preds = list_predictions(eff_db, symbol=sym_code, limit=30)
+        sb = get_review_scoreboard(eff_db, symbol=sym_code)
+        runs = [] if _is_guest_ro() else list_debate_runs(eff_db, symbol=sym_code, limit=10)
+        if is_multi_user_web and eff_db is not public_db and not preds:
+            preds = list_predictions(public_db, symbol=sym_code, limit=30)
+            if preds:
+                sb = get_review_scoreboard(public_db, symbol=sym_code)
         return {
-            "predictions": list_predictions(db, symbol=sym_code, limit=30),
-            "scoreboard": get_review_scoreboard(db, symbol=sym_code),
-            "runs": list_debate_runs(db, symbol=sym_code, limit=10),
+            "predictions": preds,
+            "scoreboard": sb,
+            "runs": runs,
         }
 
     @app.get("/api/stocks/{symbol}/local-bundle")
@@ -671,13 +858,26 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
 
     @app.get("/api/watchlist")
     def list_watchlist(refresh_quotes: bool = True) -> dict[str, Any]:
-        with db.connect() as conn:
+        cur_db = _cur_db()
+        guest_ro = _is_guest_ro()
+        if not guest_ro:
+            pull_cloud_portfolio_if_updated_sync(
+                cur_db,
+                min_interval_sec=2.0 if refresh_quotes else 10.0,
+                transport=getattr(app.state, "cloud_http_transport", None),
+            )
+
+        with cur_db.connect() as conn:
             stocks = conn.execute(
                 "SELECT * FROM watchlist ORDER BY sort_order ASC, id ASC"
             ).fetchall()
-            all_trades = conn.execute(
-                "SELECT * FROM trades ORDER BY trade_date ASC, id ASC"
-            ).fetchall()
+            all_trades = (
+                []
+                if guest_ro
+                else conn.execute(
+                    "SELECT * FROM trades ORDER BY trade_date ASC, id ASC"
+                ).fetchall()
+            )
             latest_preds = conn.execute(
                 """
                 SELECT p.id, p.symbol, p.week_label, p.version, p.lights_rating,
@@ -695,6 +895,28 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             trades_by_symbol.setdefault(row["symbol"], []).append(dict(row))
 
         pred_by_symbol = {row["symbol"]: dict(row) for row in latest_preds}
+        if is_multi_user_web and cur_db is not public_db and stocks:
+            missing_syms = [r["symbol"] for r in stocks if r["symbol"] not in pred_by_symbol]
+            if missing_syms:
+                ph = ",".join("?" for _ in missing_syms)
+                with public_db.connect() as pconn:
+                    pub_preds = pconn.execute(
+                        f"""
+                        SELECT p.id, p.symbol, p.week_label, p.version, p.lights_rating,
+                               p.expected_direction, p.expected_low_pct, p.expected_high_pct,
+                               p.confidence, p.created_at
+                        FROM predictions p
+                        INNER JOIN (
+                            SELECT symbol, MAX(id) AS max_id
+                            FROM predictions
+                            WHERE symbol IN ({ph})
+                            GROUP BY symbol
+                        ) latest ON p.id = latest.max_id
+                        """,
+                        missing_syms,
+                    ).fetchall()
+                for row in pub_preds:
+                    pred_by_symbol.setdefault(row["symbol"], dict(row))
 
         symbols = [row["symbol"] for row in stocks]
         quotes = (
@@ -773,6 +995,7 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
 
     @app.post("/api/watchlist", status_code=201)
     def add_watchlist_stock(payload: WatchlistCreateRequest) -> dict[str, Any]:
+        cur_db = _require_writable_db()
         try:
             norm = normalize_a_share_symbol(payload.symbol)
         except ValueError as exc:
@@ -785,7 +1008,7 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
                 stock_name = str(quote["name"])
 
         ts = now_iso()
-        with db.connect() as conn:
+        with cur_db.connect() as conn:
             existing = conn.execute("SELECT id FROM watchlist WHERE symbol = ?", (norm.code,)).fetchone()
             if existing:
                 raise HTTPException(status_code=409, detail=f"自选股 {norm.code} 已存在")
@@ -811,10 +1034,12 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
                     (norm.code, init_date, payload.initial_shares, payload.initial_cost, init_amount, ts),
                 )
 
+        push_local_portfolio_to_cloud_sync(cur_db, transport=getattr(app.state, "cloud_http_transport", None))
         return {"status": "ok", "symbol": norm.code, "name": stock_name or norm.code, "market": norm.market}
 
     @app.put("/api/watchlist/reorder")
     def reorder_watchlist(payload: WatchlistReorderRequest) -> dict[str, Any]:
+        cur_db = _require_writable_db()
         ordered_codes: list[str] = []
         seen: set[str] = set()
         for raw in payload.symbols:
@@ -825,7 +1050,7 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             if c not in seen:
                 seen.add(c)
                 ordered_codes.append(c)
-        with db.connect() as conn:
+        with cur_db.connect() as conn:
             existing = [
                 r["symbol"]
                 for r in conn.execute("SELECT symbol FROM watchlist ORDER BY sort_order ASC, id ASC").fetchall()
@@ -834,10 +1059,12 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             final_order = [c for c in ordered_codes if c in set(existing)] + [c for c in existing if c not in seen]
             for idx, code in enumerate(final_order, start=1):
                 conn.execute("UPDATE watchlist SET sort_order = ? WHERE symbol = ?", (idx, code))
+        push_local_portfolio_to_cloud_sync(cur_db, transport=getattr(app.state, "cloud_http_transport", None))
         return {"status": "ok", "order": final_order}
 
     @app.patch("/api/watchlist/{symbol}")
     def update_watchlist_stock(symbol: str, payload: WatchlistUpdateRequest) -> dict[str, Any]:
+        cur_db = _require_writable_db()
         norm = normalize_a_share_symbol(symbol)
         fields: list[str] = []
         values: list[Any] = []
@@ -856,10 +1083,11 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
         values.append(now_iso())
         values.append(norm.code)
 
-        with db.connect() as conn:
+        with cur_db.connect() as conn:
             cur = conn.execute(f"UPDATE watchlist SET {', '.join(fields)} WHERE symbol = ?", values)
             if cur.rowcount == 0:
                 raise HTTPException(status_code=404, detail=f"未找到自选股 {norm.code}")
+        push_local_portfolio_to_cloud_sync(cur_db, transport=getattr(app.state, "cloud_http_transport", None))
         return {"status": "ok", "symbol": norm.code}
 
     @app.delete("/api/watchlist/{symbol}")
@@ -868,12 +1096,13 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
         delete_trades: bool = False,
         delete_debates: bool = False,
     ) -> dict[str, Any]:
+        cur_db = _require_writable_db()
         norm = normalize_a_share_symbol(symbol)
         deleted_trades = 0
         deleted_predictions = 0
         deleted_runs = 0
         deleted_memories = 0
-        with db.connect() as conn:
+        with cur_db.connect() as conn:
             cur = conn.execute("DELETE FROM watchlist WHERE symbol = ?", (norm.code,))
             if cur.rowcount == 0:
                 raise HTTPException(status_code=404, detail=f"未找到自选股 {norm.code}")
@@ -884,6 +1113,7 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
                 deleted_predictions = conn.execute("DELETE FROM predictions WHERE symbol = ?", (norm.code,)).rowcount
                 deleted_runs = conn.execute("DELETE FROM debate_runs WHERE symbol = ?", (norm.code,)).rowcount
                 deleted_memories = conn.execute("DELETE FROM stock_memories WHERE symbol = ?", (norm.code,)).rowcount
+        push_local_portfolio_to_cloud_sync(cur_db, transport=getattr(app.state, "cloud_http_transport", None))
         return {
             "status": "ok",
             "deleted": norm.code,
@@ -902,12 +1132,18 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        with db.connect() as conn:
+        cur_db = _cur_db()
+        guest_ro = _is_guest_ro()
+        with cur_db.connect() as conn:
             stock = conn.execute("SELECT * FROM watchlist WHERE symbol = ?", (norm.code,)).fetchone()
-            rows = conn.execute(
-                "SELECT * FROM trades WHERE symbol = ? ORDER BY trade_date ASC, id ASC",
-                (norm.code,),
-            ).fetchall()
+            rows = (
+                []
+                if guest_ro
+                else conn.execute(
+                    "SELECT * FROM trades WHERE symbol = ? ORDER BY trade_date ASC, id ASC",
+                    (norm.code,),
+                ).fetchall()
+            )
             if not stock and not rows:
                 raise HTTPException(status_code=404, detail=f"未找到自选股或历史流水 {norm.code}")
 
@@ -925,12 +1161,13 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
 
     @app.post("/api/trades", status_code=201)
     def create_trade(payload: TradeCreateRequest) -> dict[str, Any]:
+        cur_db = _require_writable_db()
         try:
             norm = normalize_a_share_symbol(payload.symbol)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        settings = db.get_all_settings()
+        settings = cur_db.get_all_settings()
         fee_cfg = _get_fee_config(settings)
 
         trade_type = payload.trade_type.upper()
@@ -963,7 +1200,7 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             )
 
         ts = now_iso()
-        with db.connect() as conn:
+        with cur_db.connect() as conn:
             stock = conn.execute("SELECT id FROM watchlist WHERE symbol = ?", (norm.code,)).fetchone()
             if not stock:
                 raise HTTPException(status_code=404, detail=f"请先将 {norm.code} 加入自选股")
@@ -1000,6 +1237,7 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             conn.execute("UPDATE watchlist SET updated_at = ? WHERE symbol = ?", (ts, norm.code))
             trade_id = cur.lastrowid
 
+        push_local_portfolio_to_cloud_sync(cur_db, transport=getattr(app.state, "cloud_http_transport", None))
         return {
             "status": "ok",
             "trade_id": trade_id,
@@ -1010,7 +1248,8 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
 
     @app.delete("/api/trades/{trade_id}")
     def delete_trade(trade_id: int) -> dict[str, Any]:
-        with db.connect() as conn:
+        cur_db = _require_writable_db()
+        with cur_db.connect() as conn:
             row = conn.execute("SELECT * FROM trades WHERE id = ?", (trade_id,)).fetchone()
             if not row:
                 raise HTTPException(status_code=404, detail="交易记录不存在")
@@ -1025,22 +1264,25 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
                 raise HTTPException(status_code=400, detail=f"删除该记录会导致后续卖出股数超限：{exc}") from exc
             conn.execute("DELETE FROM trades WHERE id = ?", (trade_id,))
             conn.execute("UPDATE watchlist SET updated_at = ? WHERE symbol = ?", (now_iso(), symbol))
+        push_local_portfolio_to_cloud_sync(cur_db, transport=getattr(app.state, "cloud_http_transport", None))
         return {"status": "ok", "deleted_id": trade_id, "symbol": symbol}
 
     # ---------- Debate Engine & Predictions (Stage 3) ----------
 
     @app.post("/api/debate/stream")
     async def stream_weekly_debate(payload: DebateStartRequest) -> StreamingResponse:
+        cur_db = _require_writable_db()
         queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
         try:
-            run_id = create_debate_run(db, payload.symbol, custom_focus=payload.custom_focus)
+            run_id = create_debate_run(cur_db, payload.symbol, custom_focus=payload.custom_focus)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+        task_key = (str(cur_db.db_path), run_id)
         client_connected = True
 
         async def on_progress(step: str, message: str, data: dict[str, Any] | None) -> None:
-            pct, label = append_debate_run_log(db, run_id, step, message)
+            pct, label = append_debate_run_log(cur_db, run_id, step, message)
             if client_connected:
                 await queue.put(
                     {
@@ -1069,21 +1311,21 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
                 )
             try:
                 record = await run_weekly_debate(
-                    db=db,
+                    db=cur_db,
                     symbol=payload.symbol,
                     custom_focus=payload.custom_focus,
                     week_label=payload.week_label,
                     on_progress=on_progress,
                 )
                 finish_debate_run(
-                    db,
+                    cur_db,
                     run_id,
                     status="COMPLETED",
                     prediction_id=int(record["id"]) if isinstance(record, dict) and record.get("id") else None,
                 )
             except asyncio.CancelledError:
                 finish_debate_run(
-                    db,
+                    cur_db,
                     run_id,
                     status="FAILED",
                     error_message="CancelledError: 后台推演任务被系统取消",
@@ -1097,7 +1339,7 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
                 err_msg = f"{type(exc).__name__}: {err_detail}" if err_detail else type(exc).__name__
                 tb_str = traceback.format_exc()
                 finish_debate_run(
-                    db,
+                    cur_db,
                     run_id,
                     status="FAILED",
                     error_message=err_msg,
@@ -1123,12 +1365,12 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
                         }
                     )
             finally:
-                active_debate_tasks.pop(run_id, None)
+                active_debate_tasks.pop(task_key, None)
                 if client_connected:
                     await queue.put(None)
 
         task = asyncio.create_task(worker())
-        active_debate_tasks[run_id] = task
+        active_debate_tasks[task_key] = task
 
         async def event_generator() -> AsyncIterator[str]:
             nonlocal client_connected
@@ -1157,6 +1399,8 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
 
     @app.get("/api/debate/runs")
     def api_list_debate_runs(symbol: str | None = None, limit: int = 15) -> dict[str, Any]:
+        if _is_guest_ro():
+            return {"items": []}
         try:
             items = list_debate_runs(db, symbol=symbol, limit=limit)
         except ValueError as exc:
@@ -1165,6 +1409,8 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
 
     @app.get("/api/debate/runs/{run_id}")
     def api_get_debate_run(run_id: int) -> dict[str, Any]:
+        if _is_guest_ro():
+            raise HTTPException(status_code=404, detail="运行日志不存在")
         try:
             return {"run": get_debate_run(db, run_id)}
         except KeyError as exc:
@@ -1172,6 +1418,8 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
 
     @app.get("/api/debate/runs/{run_id}/export.md")
     def api_export_debate_run_md(run_id: int) -> PlainTextResponse:
+        if _is_guest_ro():
+            raise HTTPException(status_code=404, detail="运行日志不存在")
         try:
             run = get_debate_run(db, run_id)
         except KeyError as exc:
@@ -1189,7 +1437,8 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
 
     @app.delete("/api/debate/runs/{run_id}")
     def api_delete_debate_run(run_id: int) -> dict[str, Any]:
-        with db.connect() as conn:
+        cur_db = _require_writable_db()
+        with cur_db.connect() as conn:
             cur = conn.execute("DELETE FROM debate_runs WHERE id = ?", (run_id,))
             if cur.rowcount == 0:
                 raise HTTPException(status_code=404, detail="运行日志不存在")
@@ -1197,25 +1446,41 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
 
     @app.get("/api/predictions")
     def api_list_predictions(symbol: str | None = None, limit: int = 30) -> dict[str, Any]:
+        cur_db = _cur_db()
         try:
-            items = list_predictions(db, symbol=symbol, limit=limit)
+            items = list_predictions(cur_db, symbol=symbol, limit=limit)
+            if is_multi_user_web and cur_db is not public_db and symbol and not items:
+                items = list_predictions(public_db, symbol=symbol, limit=limit)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"items": items}
 
     @app.get("/api/predictions/{prediction_id}")
     def api_get_prediction(prediction_id: int) -> dict[str, Any]:
+        cur_db = _cur_db()
         try:
-            return {"prediction": get_prediction_detail(db, prediction_id)}
+            return {"prediction": get_prediction_detail(cur_db, prediction_id)}
         except KeyError as exc:
+            if is_multi_user_web and cur_db is not public_db:
+                try:
+                    return {"prediction": get_prediction_detail(public_db, prediction_id)}
+                except KeyError:
+                    pass
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.get("/api/predictions/{prediction_id}/export.md")
     def api_export_prediction_md(prediction_id: int) -> PlainTextResponse:
+        cur_db = _cur_db()
         try:
-            pred = get_prediction_detail(db, prediction_id)
+            pred = get_prediction_detail(cur_db, prediction_id)
         except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+            if is_multi_user_web and cur_db is not public_db:
+                try:
+                    pred = get_prediction_detail(public_db, prediction_id)
+                except KeyError:
+                    raise HTTPException(status_code=404, detail=str(exc)) from exc
+            else:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
         filename, md_text = render_prediction_markdown(pred)
         encoded = quote(filename)
         return PlainTextResponse(
@@ -1229,6 +1494,7 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
 
     @app.delete("/api/predictions/{prediction_id}")
     def api_delete_prediction(prediction_id: int) -> dict[str, Any]:
+        _require_writable_db()
         from src.debate.engine import extract_iso_week_key
 
         with db.connect() as conn:
@@ -1305,8 +1571,9 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
 
     @app.post("/api/tracking/check/{prediction_id}")
     async def api_midweek_check(prediction_id: int, payload: MidweekActionRequest) -> dict[str, Any]:
+        cur_db = _require_writable_db()
         try:
-            res = await run_midweek_light_check(db=db, prediction_id=prediction_id, user_note=payload.user_note)
+            res = await run_midweek_light_check(db=cur_db, prediction_id=prediction_id, user_note=payload.user_note)
             return {"status": "ok", "check": res}
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -1315,9 +1582,10 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
 
     @app.post("/api/tracking/revise/{prediction_id}")
     async def api_midweek_revise(prediction_id: int, payload: MidweekActionRequest) -> dict[str, Any]:
+        cur_db = _require_writable_db()
         try:
             revised = await run_midweek_revision(
-                db=db,
+                db=cur_db,
                 prediction_id=prediction_id,
                 user_note=payload.user_note,
                 check_id=payload.check_id,
@@ -1330,6 +1598,7 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
 
     @app.post("/api/reviews/{prediction_id}")
     async def api_run_review(prediction_id: int, payload: ReviewRunRequest | None = None) -> dict[str, Any]:
+        cur_db = _require_writable_db()
         actual_override = None
         if payload and payload.actual_pct is not None and payload.actual_close is not None:
             actual_override = {
@@ -1341,7 +1610,7 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             }
         try:
             review = await run_weekly_review(
-                db=db,
+                db=cur_db,
                 prediction_id=prediction_id,
                 actual_override=actual_override,
             )
@@ -1359,10 +1628,15 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
                 norm_code = normalize_a_share_symbol(symbol).code
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return get_review_scoreboard(db, symbol=norm_code)
+        cur_db = _cur_db()
+        sb = get_review_scoreboard(cur_db, symbol=norm_code)
+        if is_multi_user_web and cur_db is not public_db and norm_code and not sb.get("reviewed_count"):
+            sb = get_review_scoreboard(public_db, symbol=norm_code)
+        return sb
 
     @app.patch("/api/memories/{memory_id}")
     def api_toggle_memory(memory_id: int, payload: MemoryToggleRequest) -> dict[str, Any]:
+        _require_writable_db()
         from datetime import datetime, timedelta
         from src.tracking.review import EMPIRICAL_MISS_TTL_DAYS, MAX_EMPIRICAL_MISS_CARDS_PER_STOCK
 
@@ -1407,7 +1681,8 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
 
     @app.delete("/api/memories/{memory_id}")
     def api_delete_memory(memory_id: int) -> dict[str, Any]:
-        with db.connect() as conn:
+        cur_db = _require_writable_db()
+        with cur_db.connect() as conn:
             cur = conn.execute("DELETE FROM stock_memories WHERE id = ?", (memory_id,))
             if cur.rowcount == 0:
                 raise HTTPException(status_code=404, detail="复盘记忆不存在")
@@ -1648,35 +1923,58 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
             out_res["stress_tester"] = gathered[3]
         return out_res
 
+    def _sanitize_guest_showcase_settings() -> dict[str, Any]:
+        guest_raw = {k: ("" if k in SECRET_SETTING_KEYS else v) for k, v in DEFAULT_SETTINGS.items()}
+        guest_raw["compute_mode"] = "byok"
+        guest_raw["cloud_user_email"] = ""
+        guest_raw["cloud_user_id"] = ""
+        guest_raw["cloud_balance_credits"] = "0"
+        out = sanitize_settings_for_client(guest_raw)
+        out["web_multi_user"] = True
+        out["web_guest_readonly"] = True
+        return out
+
     @app.get("/api/settings")
     def get_settings() -> dict[str, Any]:
+        if _is_guest_ro():
+            client_settings = _sanitize_guest_showcase_settings()
+        else:
+            client_settings = sanitize_settings_for_client(_cur_db().get_all_settings())
+            client_settings["web_multi_user"] = is_multi_user_web
+            client_settings["web_guest_readonly"] = False
         return {
-            "settings": sanitize_settings_for_client(db.get_all_settings()),
+            "settings": client_settings,
             "providers": PROVIDER_CATALOG,
             "unrecommended_warning": UNRECOMMENDED_MODELS_WARNING,
         }
 
     @app.put("/api/settings")
     def put_settings(payload: SettingsUpdateRequest) -> dict[str, Any]:
+        cur_db = _require_writable_db()
         updates = _prepare_setting_updates(payload.values)
-        updated = db.update_settings(updates)
+        updated = cur_db.update_settings(updates)
+        client_settings = sanitize_settings_for_client(updated)
+        client_settings["web_multi_user"] = is_multi_user_web
+        client_settings["web_guest_readonly"] = False
         return {
             "status": "ok",
-            "settings": sanitize_settings_for_client(updated),
+            "settings": client_settings,
             "providers": PROVIDER_CATALOG,
             "unrecommended_warning": UNRECOMMENDED_MODELS_WARNING,
         }
 
     @app.post("/api/settings/test")
     async def test_api_connections() -> dict[str, Any]:
-        settings = db.get_all_settings()
+        cur_db = _require_writable_db()
+        settings = cur_db.get_all_settings()
         return await _run_connectivity_checks(settings)
 
     @app.post("/api/settings/verify-and-save")
     async def verify_and_save_settings(payload: SettingsUpdateRequest) -> dict[str, Any]:
         """Verify connectivity on candidate settings first; persist only if all required checks pass."""
+        cur_db = _require_writable_db()
         updates = _prepare_setting_updates(payload.values)
-        candidate = dict(db.get_all_settings())
+        candidate = dict(cur_db.get_all_settings())
         candidate.update(updates)
         results = await _run_connectivity_checks(candidate, target_provider_id=payload.verify_provider_id)
         check_keys = ["gemini", "deepseek", "bocha"]
@@ -1689,85 +1987,146 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
                 "saved": False,
                 "results": results,
             }
-        updated = db.update_settings(updates)
+        updated = cur_db.update_settings(updates)
+        client_settings = sanitize_settings_for_client(updated)
+        client_settings["web_multi_user"] = is_multi_user_web
+        client_settings["web_guest_readonly"] = False
         return {
             "ok": True,
             "saved": True,
-            "settings": sanitize_settings_for_client(updated),
+            "settings": client_settings,
             "results": results,
         }
 
-    @app.post("/api/cloud/register")
-    async def api_cloud_register(payload: CloudAuthRequest, request: Request) -> dict[str, Any]:
-        base = (payload.cloud_base_url or db.get_all_settings().get("cloud_base_url") or "https://stop-dreaming.com/lights-pay").strip().rstrip("/")
+    async def _finish_cloud_auth(
+        auth_path: str,
+        payload: CloudAuthRequest,
+        request: Request,
+    ) -> Response:
+        cur_before = _cur_db()
+        was_guest_ro = _is_guest_ro()
+        base_fallback = (
+            os.getenv("CLOUD_BASE_URL")
+            or (public_db.get_all_settings().get("cloud_base_url") if was_guest_ro else cur_before.get_all_settings().get("cloud_base_url"))
+            or "https://stop-dreaming.com/lights-pay"
+        )
+        base = (payload.cloud_base_url or base_fallback).strip().rstrip("/")
         fwd_headers, enriched_meta = _extract_incoming_client_context(request, payload.client_meta)
         data = await _cloud_http_request(
             "POST",
-            "/v1/auth/register",
+            auth_path,
             base_url=base,
             json_body={"email": payload.email, "password": payload.password, "client_meta": enriched_meta},
             extra_headers=fwd_headers,
         )
         user = data.get("user") or {}
         tok = str(data.get("token") or "")
+        uid = int(user.get("id") or 0)
         bal = int(user.get("balance_credits") or 0)
-        cur_s = db.get_all_settings()
+
+        if is_multi_user_web and uid > 0:
+            target_db = _get_user_db(uid)
+            # If this browser previously kept a local guest copy for the same user (or unassigned), carry it in when user_db is empty
+            if not was_guest_ro and cur_before is not public_db and cur_before is not target_db:
+                g_settings = cur_before.get_all_settings()
+                g_bound = (g_settings.get("last_bound_user_id") or "").strip()
+                t_snap = export_local_portfolio_snapshot(target_db)
+                if (
+                    g_settings.get("local_portfolio_dirty") == "1"
+                    and g_bound in {"", str(uid)}
+                    and not t_snap["watchlist"]
+                    and not t_snap["trades"]
+                ):
+                    g_snap = export_local_portfolio_snapshot(cur_before)
+                    apply_cloud_portfolio_snapshot(target_db, g_snap["watchlist"], g_snap["trades"], 0)
+                    target_db.update_settings({"local_portfolio_dirty": "1"})
+            t_settings = target_db.get_all_settings()
+            t_snap_now = export_local_portfolio_snapshot(target_db)
+            can_seed = bool(
+                t_settings.get("local_portfolio_dirty") == "1"
+                or t_snap_now["watchlist"]
+                or t_snap_now["trades"]
+            )
+        else:
+            target_db = public_db
+            cur_s0 = target_db.get_all_settings()
+            prev_bound = (cur_s0.get("last_bound_user_id") or "").strip()
+            can_seed = prev_bound in {"", str(uid)}
+
+        sync_res = await sync_portfolio_on_login_async(
+            target_db,
+            base_url=base,
+            token=tok,
+            user_id=uid or "",
+            can_seed_cloud=can_seed,
+            extra_headers=fwd_headers,
+            transport=getattr(app.state, "cloud_http_transport", None),
+        )
+
+        cur_s = target_db.get_all_settings()
         has_byok = bool((cur_s.get("gemini_api_key") or "").strip() or (cur_s.get("reasoning_api_key") or "").strip())
         next_mode = "cloud" if (bal > 0 or not has_byok) else (cur_s.get("compute_mode") or "byok")
-        updated = db.update_settings(
+        updated = target_db.update_settings(
             {
                 "compute_mode": next_mode,
                 "cloud_base_url": base,
                 "cloud_auth_token": tok,
+                "cloud_user_id": str(uid) if uid else "",
+                "last_bound_user_id": str(uid) if uid else "",
                 "cloud_user_email": str(user.get("email") or payload.email.strip().lower()),
                 "cloud_balance_credits": str(bal),
             }
         )
         me = await _cloud_http_request("GET", "/v1/auth/me", base_url=base, token=tok, extra_headers=fwd_headers)
-        return {
+        final_user = me.get("user") or user
+        if is_multi_user_web and tok and isinstance(final_user, dict) and final_user.get("id"):
+            _token_session_cache[tok] = (time.monotonic() + 90.0, final_user)
+
+        client_settings = sanitize_settings_for_client(updated)
+        client_settings["web_multi_user"] = is_multi_user_web
+        client_settings["web_guest_readonly"] = False
+
+        body = {
             "status": "ok",
-            "user": me.get("user") or user,
+            "user": final_user,
             "store_url": me.get("store_url") or base,
-            "settings": sanitize_settings_for_client(updated),
+            "portfolio_sync": sync_res,
+            "settings": client_settings,
         }
+        resp = JSONResponse(content=body)
+        if is_multi_user_web and tok:
+            is_https = (request.headers.get("X-Forwarded-Proto") or request.url.scheme or "").lower() == "https"
+            resp.set_cookie(
+                key=LO_WEB_TOKEN_COOKIE,
+                value=tok,
+                max_age=30 * 86400,
+                httponly=True,
+                samesite="lax",
+                secure=is_https,
+                path="/",
+            )
+            resp.delete_cookie(LO_WEB_GUEST_COOKIE, path="/")
+        return resp
+
+    @app.post("/api/cloud/register")
+    async def api_cloud_register(payload: CloudAuthRequest, request: Request) -> Response:
+        return await _finish_cloud_auth("/v1/auth/register", payload, request)
 
     @app.post("/api/cloud/login")
-    async def api_cloud_login(payload: CloudAuthRequest, request: Request) -> dict[str, Any]:
-        base = (payload.cloud_base_url or db.get_all_settings().get("cloud_base_url") or "https://stop-dreaming.com/lights-pay").strip().rstrip("/")
-        fwd_headers, enriched_meta = _extract_incoming_client_context(request, payload.client_meta)
-        data = await _cloud_http_request(
-            "POST",
-            "/v1/auth/login",
-            base_url=base,
-            json_body={"email": payload.email, "password": payload.password, "client_meta": enriched_meta},
-            extra_headers=fwd_headers,
-        )
-        user = data.get("user") or {}
-        tok = str(data.get("token") or "")
-        bal = int(user.get("balance_credits") or 0)
-        cur_s = db.get_all_settings()
-        has_byok = bool((cur_s.get("gemini_api_key") or "").strip() or (cur_s.get("reasoning_api_key") or "").strip())
-        next_mode = "cloud" if (bal > 0 or not has_byok) else (cur_s.get("compute_mode") or "byok")
-        updated = db.update_settings(
-            {
-                "compute_mode": next_mode,
-                "cloud_base_url": base,
-                "cloud_auth_token": tok,
-                "cloud_user_email": str(user.get("email") or payload.email.strip().lower()),
-                "cloud_balance_credits": str(bal),
-            }
-        )
-        me = await _cloud_http_request("GET", "/v1/auth/me", base_url=base, token=tok, extra_headers=fwd_headers)
-        return {
-            "status": "ok",
-            "user": me.get("user") or user,
-            "store_url": me.get("store_url") or base,
-            "settings": sanitize_settings_for_client(updated),
-        }
+    async def api_cloud_login(payload: CloudAuthRequest, request: Request) -> Response:
+        return await _finish_cloud_auth("/v1/auth/login", payload, request)
 
     @app.get("/api/cloud/me")
     async def api_cloud_me(request: Request) -> dict[str, Any]:
-        cur = db.get_all_settings()
+        if _is_guest_ro():
+            default_base = (
+                os.getenv("CLOUD_BASE_URL")
+                or public_db.get_all_settings().get("cloud_base_url")
+                or "https://stop-dreaming.com/lights-pay"
+            ).strip().rstrip("/")
+            return {"logged_in": False, "store_url": default_base}
+        cur_db = _cur_db()
+        cur = cur_db.get_all_settings()
         tok = (cur.get("cloud_auth_token") or "").strip()
         base = (cur.get("cloud_base_url") or "https://stop-dreaming.com/lights-pay").strip().rstrip("/")
         if not tok:
@@ -1776,41 +2135,135 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
         try:
             me = await _cloud_http_request("GET", "/v1/auth/me", base_url=base, token=tok, extra_headers=fwd_headers)
             user = me.get("user") or {}
-            db.update_settings(
+            cur_db.update_settings(
                 {
                     "cloud_user_email": str(user.get("email") or ""),
+                    "cloud_user_id": str(user.get("id") or cur.get("cloud_user_id") or ""),
                     "cloud_balance_credits": str(int(user.get("balance_credits") or 0)),
                 }
+            )
+            synced = await pull_cloud_portfolio_if_updated_async(
+                cur_db,
+                base_url=base,
+                token=tok,
+                force=True,
+                extra_headers=fwd_headers,
+                transport=getattr(app.state, "cloud_http_transport", None),
             )
             return {
                 "logged_in": True,
                 "user": user,
                 "store_url": me.get("store_url") or base,
                 "ledger": me.get("ledger") or [],
+                "portfolio_synced": synced,
             }
         except HTTPException as exc:
             if exc.status_code == 401:
-                db.update_settings({"cloud_auth_token": "", "cloud_balance_credits": "0"})
+                cur_db.update_settings({"cloud_auth_token": "", "cloud_balance_credits": "0"})
                 return {"logged_in": False, "store_url": base}
             raise
 
     @app.post("/api/cloud/logout")
-    def api_cloud_logout() -> dict[str, Any]:
-        updated = db.update_settings(
+    def api_cloud_logout(
+        request: Request,
+        payload: CloudLogoutRequest | None = None,
+    ) -> Response:
+        keep_local = bool(payload.keep_local_data) if payload is not None else False
+        cur_db = _cur_db()
+
+        if is_multi_user_web:
+            old_tok = (request.cookies.get(LO_WEB_TOKEN_COOKIE) or "").strip()
+            if old_tok:
+                _token_session_cache.pop(old_tok, None)
+
+            if keep_local and not _is_guest_ro():
+                snap = export_local_portfolio_snapshot(cur_db)
+                prev_uid = (cur_db.get_all_settings().get("cloud_user_id") or "").strip()
+                guest_sid = secrets.token_hex(16)
+                g_db = _get_guest_db(guest_sid)
+                apply_cloud_portfolio_snapshot(g_db, snap["watchlist"], snap["trades"], 0)
+                g_updated = g_db.update_settings(
+                    {
+                        "compute_mode": "byok",
+                        "cloud_auth_token": "",
+                        "cloud_user_email": "",
+                        "cloud_user_id": "",
+                        "cloud_balance_credits": "0",
+                        "cloud_portfolio_revision": "0",
+                        "local_portfolio_dirty": "1" if (snap["watchlist"] or snap["trades"]) else "",
+                        "last_bound_user_id": prev_uid,
+                    }
+                )
+                client_settings = sanitize_settings_for_client(g_updated)
+                client_settings["web_multi_user"] = True
+                client_settings["web_guest_readonly"] = False
+                resp = JSONResponse(
+                    content={"status": "ok", "kept_local_data": True, "settings": client_settings}
+                )
+                is_https = (request.headers.get("X-Forwarded-Proto") or request.url.scheme or "").lower() == "https"
+                resp.delete_cookie(LO_WEB_TOKEN_COOKIE, path="/")
+                resp.set_cookie(
+                    key=LO_WEB_GUEST_COOKIE,
+                    value=guest_sid,
+                    max_age=30 * 86400,
+                    httponly=True,
+                    samesite="lax",
+                    secure=is_https,
+                    path="/",
+                )
+                return resp
+
+            resp = JSONResponse(
+                content={
+                    "status": "ok",
+                    "kept_local_data": False,
+                    "settings": _sanitize_guest_showcase_settings(),
+                }
+            )
+            resp.delete_cookie(LO_WEB_TOKEN_COOKIE, path="/")
+            resp.delete_cookie(LO_WEB_GUEST_COOKIE, path="/")
+            return resp
+
+        if not keep_local:
+            clear_local_personal_portfolio(cur_db)
+        updated = cur_db.update_settings(
             {
                 "compute_mode": "byok",
                 "cloud_auth_token": "",
                 "cloud_user_email": "",
+                "cloud_user_id": "",
                 "cloud_balance_credits": "0",
+                "cloud_portfolio_revision": "0",
             }
         )
-        return {"status": "ok", "settings": sanitize_settings_for_client(updated)}
+        client_settings = sanitize_settings_for_client(updated)
+        client_settings["web_multi_user"] = False
+        client_settings["web_guest_readonly"] = False
+        return JSONResponse(
+            content={"status": "ok", "kept_local_data": keep_local, "settings": client_settings}
+        )
 
     @app.get("/api/usage/summary")
     def get_usage_summary() -> dict[str, Any]:
         """Return latest-operation delta and cumulative token & CNY cost breakdown across all operations."""
-        db.sync_unlogged_predictions_to_usage_events()
-        with db.connect() as conn:
+        if _is_guest_ro():
+            summary = aggregate_usage_summaries([])
+            summary["compute_mode"] = "byok"
+            summary["cloud_account"] = {"logged_in": False, "email": "", "balance_credits": 0}
+            summary["active_providers"] = {
+                "provider_id": "gemini",
+                "provider_name": "Gemini",
+                "reasoning": "gemini",
+                "stress_tester": "gemini",
+                "stress_tester_name": "Gemini",
+                "cleaning": "gemini",
+                "search": "gemini_search",
+            }
+            return summary
+
+        cur_db = _cur_db()
+        cur_db.sync_unlogged_predictions_to_usage_events()
+        with cur_db.connect() as conn:
             rows = conn.execute(
                 """
                 SELECT u.id, u.op_type, u.op_label, u.symbol,
@@ -1822,7 +2275,7 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
                 """
             ).fetchall()
         summary = aggregate_usage_summaries([dict(r) for r in rows])
-        settings = db.get_all_settings()
+        settings = cur_db.get_all_settings()
         summary["compute_mode"] = (settings.get("compute_mode") or "byok").strip().lower()
         summary["cloud_account"] = {
             "logged_in": bool((settings.get("cloud_auth_token") or "").strip()),
@@ -1848,18 +2301,20 @@ def create_app(db_path: Path | None = None, enable_live_quotes: bool = True) -> 
     def api_get_prompts() -> dict[str, Any]:
         from src.prompts_registry import serialize_prompts_for_client
 
-        return serialize_prompts_for_client(db)
+        return serialize_prompts_for_client(public_db if _is_guest_ro() else _cur_db())
 
     @app.put("/api/prompts")
     def api_save_prompts(payload: PromptsUpdateRequest) -> dict[str, Any]:
+        cur_db = _require_writable_db()
         from src.prompts_registry import save_prompt_overrides_to_db
 
-        return save_prompt_overrides_to_db(db, payload.overrides)
+        return save_prompt_overrides_to_db(cur_db, payload.overrides)
 
     @app.post("/api/prompts/reset")
     def api_reset_prompts(payload: PromptResetRequest | None = None) -> dict[str, Any]:
+        cur_db = _require_writable_db()
         from src.prompts_registry import reset_prompt_overrides_in_db
 
-        return reset_prompt_overrides_in_db(db, key=payload.key if payload else None)
+        return reset_prompt_overrides_in_db(cur_db, key=payload.key if payload else None)
 
     return app

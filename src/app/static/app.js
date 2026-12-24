@@ -210,8 +210,8 @@ _syncDesktopWindowChrome();
 window.addEventListener("pywebviewready", _syncDesktopWindowChrome);
 
 let _redirectingWebAuth = false;
-function _handleWebAuthExpired(status) {
-  if ((status === 401 || status === 403) && !document.documentElement.classList.contains("is-desktop-client")) {
+function _handleWebAuthExpired(status, hasJsonDetail = false) {
+  if (status === 403 && !hasJsonDetail && !document.documentElement.classList.contains("is-desktop-client")) {
     if (!_redirectingWebAuth) {
       _redirectingWebAuth = true;
       showToast("门禁会话已过期，正在返回验证页...");
@@ -224,16 +224,34 @@ function _handleWebAuthExpired(status) {
   return false;
 }
 
+function promptCloudLoginForPortfolio(customMsg) {
+  showToast(customMsg || "请先登录或注册账号，自选股与持仓将自动绑定您的账户");
+  setBetaAuthMode("login");
+  openModal("modal-beta-token");
+}
+
 async function api(url, options = {}) {
   const res = await fetch(apiUrl(url), {
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
     ...options,
   });
-  if (_handleWebAuthExpired(res.status)) {
+  let data = null;
+  const ct = (res.headers.get("content-type") || "").toLowerCase();
+  if (ct.includes("application/json")) {
+    data = await res.json().catch(() => null);
+  }
+  if (_handleWebAuthExpired(res.status, Boolean(data && data.detail))) {
     throw new Error("门禁会话已过期，请重新验证");
   }
-  const data = await res.json().catch(() => ({}));
+  if (res.headers.get("X-Auth-Required") === "cloud_account") {
+    const msg = (data && data.detail) || "请先登录或注册账号，自选股与持仓将自动绑定您的账户";
+    promptCloudLoginForPortfolio(msg);
+    const authErr = new Error(msg);
+    authErr.cloudLoginRequired = true;
+    throw authErr;
+  }
+  if (!data) data = {};
   if (!res.ok) throw new Error(data.detail || `请求失败 (${res.status})`);
   return data;
 }
@@ -254,8 +272,8 @@ function resolveConfirmDialog(result) {
   const optsEl = document.getElementById("confirm-modal-options");
   const values = {};
   if (_confirmHasOptions && optsEl) {
-    optsEl.querySelectorAll('input[type="checkbox"][data-opt-key]').forEach((cb) => {
-      values[cb.dataset.optKey] = !!cb.checked;
+    optsEl.querySelectorAll('input[data-opt-key]').forEach((inp) => {
+      values[inp.dataset.optKey] = !!inp.checked;
     });
   }
   if (modal) modal.classList.remove("open");
@@ -268,10 +286,11 @@ function resolveConfirmDialog(result) {
   }
 }
 
-function showConfirmDialog({ title = "确认操作", message = "", html = "", confirmText = "确认", cancelText = "取消", danger = true, options = null } = {}) {
+function showConfirmDialog({ title = "确认操作", message = "", html = "", confirmText = "确认", cancelText = "取消", danger = true, options = null, optionType = "checkbox" } = {}) {
   return new Promise((resolve) => {
     if (_confirmResolver) resolveConfirmDialog(false);
     const hasOpts = Array.isArray(options) && options.length > 0;
+    const inpType = optionType === "radio" ? "radio" : "checkbox";
     _confirmResolver = resolve;
     _confirmHasOptions = hasOpts;
     const titleEl = document.getElementById("confirm-modal-title");
@@ -294,7 +313,7 @@ function showConfirmDialog({ title = "确认操作", message = "", html = "", co
           .map(
             (opt) => `
             <label class="confirm-option-item">
-              <input type="checkbox" data-opt-key="${esc(opt.key)}" ${opt.checked ? "checked" : ""} />
+              <input type="${inpType}" ${inpType === "radio" ? 'name="confirm-modal-radio"' : ""} data-opt-key="${esc(opt.key)}" ${opt.checked ? "checked" : ""} />
               <span class="confirm-option-text">
                 <span class="confirm-option-label">${esc(opt.label)}</span>
                 ${opt.desc ? `<span class="confirm-option-desc">${esc(opt.desc)}</span>` : ""}
@@ -906,7 +925,13 @@ function renderWatchlistCards() {
     addBtn.type = "button";
     addBtn.className = "add-stock-card";
     addBtn.innerHTML = "<span>＋</span><span>添加自选</span>";
-    addBtn.addEventListener("click", () => openModal("modal-add-stock"));
+    addBtn.addEventListener("click", () => {
+      if (state.settings?.web_guest_readonly) {
+        promptCloudLoginForPortfolio("请先登录或注册账号，添加的自选股将自动绑定您的账户");
+        return;
+      }
+      openModal("modal-add-stock");
+    });
   }
 
   const wantedSymbols = new Set(state.watchlist.map((it) => it.symbol));
@@ -8303,6 +8328,10 @@ document.getElementById("form-add-stock").addEventListener("submit", async (e) =
 
 document.getElementById("btn-hero-remove").addEventListener("click", async () => {
   if (!state.selectedSymbol) return;
+  if (state.settings?.web_guest_readonly) {
+    promptCloudLoginForPortfolio("当前为公共默认展示自选，请先登录或注册以管理个人自选股");
+    return;
+  }
   const item = state.watchlist.find((x) => x.symbol === state.selectedSymbol);
   const label = item?.name ? `${item.name} (${state.selectedSymbol})` : state.selectedSymbol;
   const res = await showConfirmDialog({
@@ -8396,6 +8425,10 @@ function updateTradePreview() {
 }
 
 function openQuickTradeFor(symbol) {
+  if (state.settings?.web_guest_readonly) {
+    promptCloudLoginForPortfolio("请先登录或注册账号，记录的持仓将自动绑定您的账户跨端同步");
+    return;
+  }
   if (!state.watchlist.length) return showToast("请先添加自选");
   const select = document.getElementById("trade-symbol");
   select.innerHTML = state.watchlist.map((i) => `<option value="${i.symbol}">${esc(i.name)} (${i.symbol})</option>`).join("");
@@ -9649,7 +9682,10 @@ async function refreshCloudAccountLive(silent = true) {
       state.settings.cloud_user_email = me.user.email || "";
     }
     renderCloudAccountState(me);
-    if (!silent) showToast("内测额度已刷新");
+    if (me?.portfolio_synced) {
+      await loadWatchlist(true);
+    }
+    if (!silent) showToast(me?.portfolio_synced ? "账户额度与自选持仓已同步刷新" : "内测额度已刷新");
   } catch (err) {
     if (!silent) showToast(err.message);
   }
@@ -9735,8 +9771,19 @@ async function handleCloudAuthSubmit(action) {
       const el = document.getElementById(id);
       if (el) el.value = "";
     });
-    await loadUsageSummary();
-    showToast(isReg ? "已登记内测并自动登录，未来一周请留意邮件邀请获取额度" : "内测账号已登录");
+    await Promise.all([loadWatchlist(false), loadUsageSummary()]);
+    const pSync = res.portfolio_sync || {};
+    if (pSync.sync_action === "pulled_from_cloud") {
+      showToast(`已登录并同步账户自选（${Number(pSync.watchlist_count || 0)} 只标的）与持仓`);
+    } else if (pSync.sync_action === "bound_local_to_cloud") {
+      showToast(
+        isReg
+          ? `注册成功，当前自选（${Number(pSync.watchlist_count || 0)} 只标的）与持仓已绑定至账户`
+          : `已登录并将当前自选（${Number(pSync.watchlist_count || 0)} 只标的）与持仓绑定至账户`
+      );
+    } else {
+      showToast(isReg ? "已注册并登录，后续添加的自选与持仓将自动同步至账户" : "账号已登录，自选与持仓已开启自动同步");
+    }
   } catch (err) {
     if (msgEl) msgEl.textContent = err.message || "请求失败";
   } finally {
@@ -9754,12 +9801,38 @@ document.getElementById("cloud-login-form")?.addEventListener("submit", (e) => {
 });
 document.getElementById("btn-cloud-refresh")?.addEventListener("click", () => refreshCloudAccountLive(false));
 document.getElementById("btn-cloud-logout")?.addEventListener("click", async () => {
+  const choice = await showConfirmDialog({
+    title: "退出账号",
+    message: "请选择退出后本端自选股与持仓数据的处理方式：",
+    confirmText: "确认退出",
+    danger: false,
+    optionType: "radio",
+    options: [
+      {
+        key: "clear_local",
+        label: "清空本端个人自选与持仓（推荐）",
+        desc: "回到默认访客展示状态，保护持仓隐私；下次登录将从云端完整恢复",
+        checked: true,
+      },
+      {
+        key: "keep_local",
+        label: "在本端保留当前自选与持仓副本",
+        desc: "仅断开云端同步，当前自选股与持仓流水继续保留在本端",
+        checked: false,
+      },
+    ],
+  });
+  if (!choice?.confirmed) return;
+  const keepLocal = !!choice.values?.keep_local;
   try {
-    const res = await api("/api/cloud/logout", { method: "POST" });
+    const res = await api("/api/cloud/logout", {
+      method: "POST",
+      body: JSON.stringify({ keep_local_data: keepLocal }),
+    });
     state.settings = res.settings || state.settings;
     renderCloudAccountState({ logged_in: false });
-    await loadUsageSummary();
-    showToast("已退出内测账号");
+    await Promise.all([loadSettings(), loadWatchlist(false), loadUsageSummary()]);
+    showToast(keepLocal ? "已退出账号（本端已保留自选与持仓副本）" : "已退出账号并清理本端个人自选与持仓");
   } catch (err) {
     showToast(err.message);
   }

@@ -89,6 +89,14 @@ async def _post_with_retry(
 _DEFAULT_POST_WITH_RETRY = _post_with_retry
 
 
+def _normalize_proxy(proxy: str | None) -> str:
+    """Accept `host:port` as shorthand for `http://host:port`; strip all whitespace."""
+    p = "".join(str(proxy or "").split())
+    if p and "://" not in p:
+        p = f"http://{p}"
+    return p
+
+
 @dataclass
 class LLMResponse:
     text: str
@@ -244,7 +252,7 @@ class GeminiClient:
     ) -> None:
         self.api_key = (api_key or "").strip()
         self.model = (model or "gemini-4-carbon").strip()
-        self.proxy = (proxy or "").strip()
+        self.proxy = _normalize_proxy(proxy)
         self.enable_search = enable_search
         self.base_url = (base_url or self.API_BASE).strip().rstrip("/") or self.API_BASE
 
@@ -1099,7 +1107,7 @@ class OpenAIProviderClient(_BaseOpenAIChatMixin):
         self.api_key = (api_key or "").strip()
         self.base_url = (base_url or "https://api.openai.com/v1").strip().rstrip("/")
         self.model = (model or "gpt-6.3-astra").strip()
-        self.proxy = (proxy or "").strip()
+        self.proxy = _normalize_proxy(proxy)
         self.enable_search = enable_search
 
     async def _post_responses_with_sse_keepalive(
@@ -1286,7 +1294,7 @@ class ClaudeProviderClient(_BaseOpenAIChatMixin):
             raw_base = "https://api.anthropic.com/v1"
         self.base_url = raw_base
         self.model = (model or "claude-opus-5-5").strip()
-        self.proxy = (proxy or "").strip()
+        self.proxy = _normalize_proxy(proxy)
         self.enable_search = enable_search
 
     def _anthropic_headers(self) -> dict[str, str]:
@@ -1438,7 +1446,7 @@ class DeepSeekProviderClient(_BaseOpenAIChatMixin, DeepSeekClient):
         enable_search: bool = True,
     ) -> None:
         super().__init__(api_key=api_key, base_url=base_url, model=model)
-        self.proxy = (proxy or "").strip()
+        self.proxy = _normalize_proxy(proxy)
         self.enable_search = enable_search
 
     async def generate(
@@ -1511,7 +1519,7 @@ class QwenProviderClient(_BaseOpenAIChatMixin):
         self.api_key = (api_key or "").strip()
         self.base_url = (base_url or "https://dashscope.aliyuncs.com/compatible-mode/v1").strip().rstrip("/")
         self.model = (model or "qwen3.8-max").strip()
-        self.proxy = (proxy or "").strip()
+        self.proxy = _normalize_proxy(proxy)
         self.enable_search = enable_search
 
     async def generate(
@@ -1589,7 +1597,7 @@ class VolcengineProviderClient(_BaseOpenAIChatMixin):
         self.api_key = (api_key or "").strip()
         self.base_url = (base_url or "https://ark.cn-beijing.volces.com/api/v3").strip().rstrip("/")
         self.model = (model or "doubao-seed-2-1-pro-260915").strip()
-        self.proxy = (proxy or "").strip()
+        self.proxy = _normalize_proxy(proxy)
         self.enable_search = enable_search
 
     def _chat_endpoint_path(self) -> str:
@@ -1695,7 +1703,7 @@ class KimiProviderClient(_BaseOpenAIChatMixin):
         self.api_key = (api_key or "").strip()
         self.base_url = (base_url or "https://api.moonshot.cn/v1").strip().rstrip("/")
         self.model = (model or "kimi-k3.1-pro").strip()
-        self.proxy = (proxy or "").strip()
+        self.proxy = _normalize_proxy(proxy)
         self.enable_search = enable_search
 
     async def _fetch_formula_tools(self, timeout: float = 15.0) -> list[dict[str, Any]]:
@@ -1876,7 +1884,7 @@ class GLMProviderClient(_BaseOpenAIChatMixin):
         self.api_key = (api_key or "").strip()
         self.base_url = (base_url or "https://open.bigmodel.cn/api/paas/v4").strip().rstrip("/")
         self.model = (model or "glm-5.4").strip()
-        self.proxy = (proxy or "").strip()
+        self.proxy = _normalize_proxy(proxy)
         self.enable_search = enable_search
 
     async def generate(
@@ -1959,7 +1967,7 @@ class OpenAICompatReasoningClient(_BaseOpenAIChatMixin):
         self.api_key = (api_key or "").strip()
         self.base_url = (base_url or "https://api.openai.com/v1").rstrip("/")
         self.model = (model or "gpt-4o").strip()
-        self.proxy = (proxy or "").strip()
+        self.proxy = _normalize_proxy(proxy)
         self.enable_search = enable_search
 
     async def generate(
@@ -2277,7 +2285,7 @@ class GeminiSearchClient:
         base_url: str = "",
     ) -> None:
         self.model = (model or "gemini-4-neon").strip()
-        self.proxy = (proxy or "").strip()
+        self.proxy = _normalize_proxy(proxy)
         if client_override is not None:
             self.client = client_override
             self.api_key = (getattr(client_override, "api_key", "") or "").strip()

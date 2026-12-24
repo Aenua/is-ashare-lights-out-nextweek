@@ -306,3 +306,68 @@ def test_xr_eight_providers_settings_and_verify_and_save(tmp_path: Path, monkeyp
     usage = _rpc("get_usage_summary")
     assert usage["active_providers"]["provider_id"] == "claude"
     assert usage["active_providers"]["provider_name"] == "Claude"
+
+
+def test_xr_cloud_account_portfolio_sync_and_logout_choices(tmp_path: Path) -> None:
+    from src.xr_bridge import _RUNTIME
+    from tests.test_api import _build_fake_cloud_transport
+
+    transport, cloud_state = _build_fake_cloud_transport()
+    _RUNTIME.cloud_http_transport = transport
+    try:
+        # Pre-register an account on cloud with 2 personal stocks + 300-share holding
+        cloud_state["users_by_email"]["xruser@example.com"] = {
+            "id": 1,
+            "email": "xruser@example.com",
+            "password": "password123",
+            "balance_credits": 500,
+        }
+        cloud_state["users_by_token"]["tok-user-1"] = cloud_state["users_by_email"]["xruser@example.com"]
+        cloud_state["portfolios"][1] = {
+            "initialized": True,
+            "revision": 1,
+            "watchlist": [
+                {"symbol": "600519", "name": "贵州茅台", "market": "sh", "sort_order": 1},
+                {"symbol": "300750", "name": "宁德时代", "market": "sz", "sort_order": 2},
+            ],
+            "trades": [
+                {
+                    "symbol": "600519",
+                    "trade_type": "INIT",
+                    "trade_date": "2026-12-01",
+                    "shares": 300,
+                    "price": 1510.0,
+                    "amount": 453000.0,
+                    "fee": 0.0,
+                }
+            ],
+        }
+
+        # 1. XR boots with 9 pre-seeded default showcase stocks
+        _rpc("init_runtime", {"app_data_dir": str(tmp_path), "seed_defaults": True, "enable_live_quotes": False})
+        assert len(_rpc("list_watchlist", {"refresh_quotes": False})["items"]) == 9
+
+        # 2. Logging into `xruser@example.com` overwrites pre-seeded stocks with the user's 2 personal stocks + holding!
+        login_res = _rpc("cloud_login", {"email": "xruser@example.com", "password": "password123"})
+        assert login_res["portfolio_sync"]["sync_action"] == "pulled_from_cloud"
+        wl = _rpc("list_watchlist", {"refresh_quotes": False})
+        assert [x["symbol"] for x in wl["items"]] == ["600519", "300750"]
+        assert wl["items"][0]["position"]["shares"] == 300.0
+
+        # 3. Adding a stock on XR immediately pushes to cloud (revision -> 2)
+        _rpc("add_watchlist", {"symbol": "002594", "name": "比亚迪"})
+        assert cloud_state["portfolios"][1]["revision"] == 2
+        assert [w["symbol"] for w in cloud_state["portfolios"][1]["watchlist"]] == ["600519", "300750", "002594"]
+
+        # 4. Logout choice A (`keep_local_data=True`): keeps the 3 stocks locally on headset
+        _rpc("cloud_logout", {"keep_local_data": True})
+        assert [x["symbol"] for x in _rpc("list_watchlist", {"refresh_quotes": False})["items"]] == ["600519", "300750", "002594"]
+
+        # 5. Re-login then Logout choice B (`keep_local_data=False`): clears personal trades & restores default showcase watchlist
+        _rpc("cloud_login", {"email": "xruser@example.com", "password": "password123"})
+        _rpc("cloud_logout", {"keep_local_data": False})
+        after_clear = _rpc("list_watchlist", {"refresh_quotes": False})
+        assert len(after_clear["items"]) == 9
+        assert after_clear["summary"]["holding_count"] == 0
+    finally:
+        _RUNTIME.cloud_http_transport = None

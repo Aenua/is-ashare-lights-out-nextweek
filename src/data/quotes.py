@@ -274,21 +274,24 @@ def fetch_tencent_quotes(symbols: list[str], timeout: float = 8.0) -> dict[str, 
     if not tx_codes:
         return {}
 
-    url = TENCENT_QUOTE_URL.format(codes=",".join(dict.fromkeys(tx_codes)))
+    dedup_tx = list(dict.fromkeys(tx_codes))
     results: dict[str, dict[str, Any]] = {}
     try:
         with httpx.Client(timeout=timeout, trust_env=False, headers=DEFAULT_HEADERS) as client:
-            resp = client.get(url)
-            resp.raise_for_status()
-            text = resp.content.decode("gbk", errors="replace")
-        for line in text.splitlines():
-            parsed = parse_tencent_quote_line(line)
-            if parsed:
-                results[parsed["symbol"]] = parsed
-                results[parsed["tx_code"]] = parsed
-                results[parsed["tx_code"].lower()] = parsed
-                if parsed["tx_code"].lower().startswith("nq"):
-                    results["bj" + parsed["symbol"]] = parsed
+            for start_idx in range(0, len(dedup_tx), 50):
+                batch_codes = dedup_tx[start_idx : start_idx + 50]
+                url = TENCENT_QUOTE_URL.format(codes=",".join(batch_codes))
+                resp = client.get(url)
+                resp.raise_for_status()
+                text = resp.content.decode("gbk", errors="replace")
+                for line in text.splitlines():
+                    parsed = parse_tencent_quote_line(line)
+                    if parsed:
+                        results[parsed["symbol"]] = parsed
+                        results[parsed["tx_code"]] = parsed
+                        results[parsed["tx_code"].lower()] = parsed
+                        if parsed["tx_code"].lower().startswith("nq"):
+                            results["bj" + parsed["symbol"]] = parsed
     except Exception as exc:
         logger.warning("Tencent quote fetch failed: %s", exc)
 
