@@ -9683,9 +9683,11 @@ async function refreshCloudAccountLive(silent = true) {
     }
     renderCloudAccountState(me);
     if (me?.portfolio_synced) {
+      invalidatePredictionDetailCache();
       await loadWatchlist(true);
+      if (state.selectedSymbol) await selectStock(state.selectedSymbol, true);
     }
-    if (!silent) showToast(me?.portfolio_synced ? "账户额度与自选持仓已同步刷新" : "内测额度已刷新");
+    if (!silent) showToast(me?.portfolio_synced ? "账户额度、自选持仓与推演记录已同步刷新" : "内测额度已刷新");
   } catch (err) {
     if (!silent) showToast(err.message);
   }
@@ -9771,18 +9773,21 @@ async function handleCloudAuthSubmit(action) {
       const el = document.getElementById(id);
       if (el) el.value = "";
     });
+    invalidatePredictionDetailCache();
     await Promise.all([loadWatchlist(false), loadUsageSummary()]);
     const pSync = res.portfolio_sync || {};
+    const predCnt = Number(pSync.prediction_count || 0);
+    const predSuffix = predCnt > 0 ? `及 ${predCnt} 份推演报告` : "";
     if (pSync.sync_action === "pulled_from_cloud") {
-      showToast(`已登录并同步账户自选（${Number(pSync.watchlist_count || 0)} 只标的）与持仓`);
+      showToast(`已登录并同步账户自选（${Number(pSync.watchlist_count || 0)} 只标的）、持仓${predSuffix}`);
     } else if (pSync.sync_action === "bound_local_to_cloud") {
       showToast(
         isReg
-          ? `注册成功，当前自选（${Number(pSync.watchlist_count || 0)} 只标的）与持仓已绑定至账户`
-          : `已登录并将当前自选（${Number(pSync.watchlist_count || 0)} 只标的）与持仓绑定至账户`
+          ? `注册成功，当前自选（${Number(pSync.watchlist_count || 0)} 只标的）、持仓${predSuffix}已绑定至账户`
+          : `已登录并将当前自选（${Number(pSync.watchlist_count || 0)} 只标的）、持仓${predSuffix}绑定至账户`
       );
     } else {
-      showToast(isReg ? "已注册并登录，后续添加的自选与持仓将自动同步至账户" : "账号已登录，自选与持仓已开启自动同步");
+      showToast(isReg ? "已注册并登录，自选、持仓与推演记录将自动跨端同步" : `账号已登录，自选、持仓与推演已同步${predSuffix ? `（含${predSuffix}）` : ""}`);
     }
   } catch (err) {
     if (msgEl) msgEl.textContent = err.message || "请求失败";
@@ -9803,21 +9808,21 @@ document.getElementById("btn-cloud-refresh")?.addEventListener("click", () => re
 document.getElementById("btn-cloud-logout")?.addEventListener("click", async () => {
   const choice = await showConfirmDialog({
     title: "退出账号",
-    message: "请选择退出后本端自选股与持仓数据的处理方式：",
+    message: "请选择退出后本端自选股、持仓与推演数据的处理方式：",
     confirmText: "确认退出",
     danger: false,
     optionType: "radio",
     options: [
       {
         key: "clear_local",
-        label: "清空本端个人自选与持仓（推荐）",
-        desc: "回到默认访客展示状态，保护持仓隐私；下次登录将从云端完整恢复",
+        label: "清空本端个人自选、持仓与推演记录（推荐）",
+        desc: "回到默认访客展示状态，保护持仓与操作建议隐私；下次登录将从服务器完整恢复",
         checked: true,
       },
       {
         key: "keep_local",
-        label: "在本端保留当前自选与持仓副本",
-        desc: "仅断开云端同步，当前自选股与持仓流水继续保留在本端",
+        label: "在本端保留当前自选、持仓与推演副本",
+        desc: "仅断开云端同步，当前自选股、持仓流水与推演报告继续保留在本端",
         checked: false,
       },
     ],
@@ -9830,9 +9835,10 @@ document.getElementById("btn-cloud-logout")?.addEventListener("click", async () 
       body: JSON.stringify({ keep_local_data: keepLocal }),
     });
     state.settings = res.settings || state.settings;
+    invalidatePredictionDetailCache();
     renderCloudAccountState({ logged_in: false });
     await Promise.all([loadSettings(), loadWatchlist(false), loadUsageSummary()]);
-    showToast(keepLocal ? "已退出账号（本端已保留自选与持仓副本）" : "已退出账号并清理本端个人自选与持仓");
+    showToast(keepLocal ? "已退出账号（本端已保留自选、持仓与推演副本）" : "已退出账号并清理本端个人数据");
   } catch (err) {
     showToast(err.message);
   }

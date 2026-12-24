@@ -63,11 +63,20 @@ from src.llm.clients import (
 from src.llm.pricing import aggregate_usage_summaries
 from src.portfolio import FeeConfig, compute_position, estimate_a_share_fee
 from src.portfolio_sync import (
+    apply_cloud_deliberation_changes,
     apply_cloud_portfolio_snapshot,
     clear_local_personal_portfolio,
+    collect_memory_delete_tombstone,
+    collect_prediction_delete_tombstones,
+    collect_symbol_deliberation_tombstones,
+    export_local_deliberation_upserts,
     export_local_portfolio_snapshot,
+    export_single_memory_upsert,
+    pull_cloud_deliberations_if_updated_sync,
     pull_cloud_portfolio_if_updated_async,
     pull_cloud_portfolio_if_updated_sync,
+    push_local_deliberations_to_cloud_async,
+    push_local_deliberations_to_cloud_sync,
     push_local_portfolio_to_cloud_sync,
     sync_portfolio_on_login_async,
 )
@@ -760,10 +769,6 @@ def create_app(
         preds = list_predictions(eff_db, symbol=sym_code, limit=30)
         sb = get_review_scoreboard(eff_db, symbol=sym_code)
         runs = [] if _is_guest_ro() else list_debate_runs(eff_db, symbol=sym_code, limit=10)
-        if is_multi_user_web and eff_db is not public_db and not preds:
-            preds = list_predictions(public_db, symbol=sym_code, limit=30)
-            if preds:
-                sb = get_review_scoreboard(public_db, symbol=sym_code)
         return {
             "predictions": preds,
             "scoreboard": sb,
@@ -777,6 +782,12 @@ def create_app(
             norm = normalize_a_share_symbol(symbol)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not _is_guest_ro():
+            pull_cloud_deliberations_if_updated_sync(
+                _cur_db(),
+                min_interval_sec=2.5,
+                transport=getattr(app.state, "cloud_http_transport", None),
+            )
         return {"symbol": norm.code, **_build_local_stock_bundle(norm.code)}
 
     @app.get("/api/stocks/{symbol}/quote")
@@ -895,28 +906,6 @@ def create_app(
             trades_by_symbol.setdefault(row["symbol"], []).append(dict(row))
 
         pred_by_symbol = {row["symbol"]: dict(row) for row in latest_preds}
-        if is_multi_user_web and cur_db is not public_db and stocks:
-            missing_syms = [r["symbol"] for r in stocks if r["symbol"] not in pred_by_symbol]
-            if missing_syms:
-                ph = ",".join("?" for _ in missing_syms)
-                with public_db.connect() as pconn:
-                    pub_preds = pconn.execute(
-                        f"""
-                        SELECT p.id, p.symbol, p.week_label, p.version, p.lights_rating,
-                               p.expected_direction, p.expected_low_pct, p.expected_high_pct,
-                               p.confidence, p.created_at
-                        FROM predictions p
-                        INNER JOIN (
-                            SELECT symbol, MAX(id) AS max_id
-                            FROM predictions
-                            WHERE symbol IN ({ph})
-                            GROUP BY symbol
-                        ) latest ON p.id = latest.max_id
-                        """,
-                        missing_syms,
-                    ).fetchall()
-                for row in pub_preds:
-                    pred_by_symbol.setdefault(row["symbol"], dict(row))
 
         symbols = [row["symbol"] for row in stocks]
         quotes = (
@@ -1102,6 +1091,7 @@ def create_app(
         deleted_predictions = 0
         deleted_runs = 0
         deleted_memories = 0
+        delib_tombstones = collect_symbol_deliberation_tombstones(cur_db, norm.code) if delete_debates else []
         with cur_db.connect() as conn:
             cur = conn.execute("DELETE FROM watchlist WHERE symbol = ?", (norm.code,))
             if cur.rowcount == 0:
@@ -1114,6 +1104,13 @@ def create_app(
                 deleted_runs = conn.execute("DELETE FROM debate_runs WHERE symbol = ?", (norm.code,)).rowcount
                 deleted_memories = conn.execute("DELETE FROM stock_memories WHERE symbol = ?", (norm.code,)).rowcount
         push_local_portfolio_to_cloud_sync(cur_db, transport=getattr(app.state, "cloud_http_transport", None))
+        if delib_tombstones:
+            push_local_deliberations_to_cloud_sync(
+                cur_db,
+                upserts_override=[],
+                deletes=delib_tombstones,
+                transport=getattr(app.state, "cloud_http_transport", None),
+            )
         return {
             "status": "ok",
             "deleted": norm.code,
@@ -1323,6 +1320,11 @@ def create_app(
                     status="COMPLETED",
                     prediction_id=int(record["id"]) if isinstance(record, dict) and record.get("id") else None,
                 )
+                await push_local_deliberations_to_cloud_async(
+                    cur_db,
+                    symbol=payload.symbol,
+                    transport=getattr(app.state, "cloud_http_transport", None),
+                )
             except asyncio.CancelledError:
                 finish_debate_run(
                     cur_db,
@@ -1447,10 +1449,14 @@ def create_app(
     @app.get("/api/predictions")
     def api_list_predictions(symbol: str | None = None, limit: int = 30) -> dict[str, Any]:
         cur_db = _cur_db()
+        if not _is_guest_ro():
+            pull_cloud_deliberations_if_updated_sync(
+                cur_db,
+                min_interval_sec=2.5,
+                transport=getattr(app.state, "cloud_http_transport", None),
+            )
         try:
             items = list_predictions(cur_db, symbol=symbol, limit=limit)
-            if is_multi_user_web and cur_db is not public_db and symbol and not items:
-                items = list_predictions(public_db, symbol=symbol, limit=limit)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"items": items}
@@ -1458,14 +1464,15 @@ def create_app(
     @app.get("/api/predictions/{prediction_id}")
     def api_get_prediction(prediction_id: int) -> dict[str, Any]:
         cur_db = _cur_db()
+        if not _is_guest_ro():
+            pull_cloud_deliberations_if_updated_sync(
+                cur_db,
+                min_interval_sec=2.5,
+                transport=getattr(app.state, "cloud_http_transport", None),
+            )
         try:
             return {"prediction": get_prediction_detail(cur_db, prediction_id)}
         except KeyError as exc:
-            if is_multi_user_web and cur_db is not public_db:
-                try:
-                    return {"prediction": get_prediction_detail(public_db, prediction_id)}
-                except KeyError:
-                    pass
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.get("/api/predictions/{prediction_id}/export.md")
@@ -1474,13 +1481,7 @@ def create_app(
         try:
             pred = get_prediction_detail(cur_db, prediction_id)
         except KeyError as exc:
-            if is_multi_user_web and cur_db is not public_db:
-                try:
-                    pred = get_prediction_detail(public_db, prediction_id)
-                except KeyError:
-                    raise HTTPException(status_code=404, detail=str(exc)) from exc
-            else:
-                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
         filename, md_text = render_prediction_markdown(pred)
         encoded = quote(filename)
         return PlainTextResponse(
@@ -1494,16 +1495,18 @@ def create_app(
 
     @app.delete("/api/predictions/{prediction_id}")
     def api_delete_prediction(prediction_id: int) -> dict[str, Any]:
-        _require_writable_db()
+        cur_db = _require_writable_db()
         from src.debate.engine import extract_iso_week_key
 
-        with db.connect() as conn:
+        tombstones = collect_prediction_delete_tombstones(cur_db, prediction_id)
+        with cur_db.connect() as conn:
             row = conn.execute(
                 "SELECT id, symbol, parent_id, week_label FROM predictions WHERE id = ?",
                 (prediction_id,),
             ).fetchone()
             if not row:
                 raise HTTPException(status_code=404, detail="推演记录不存在")
+            target_sym = str(row["symbol"])
 
             root_id = int(row["parent_id"] or row["id"])
             iso_wk = extract_iso_week_key(row["week_label"] or "")
@@ -1565,6 +1568,18 @@ def create_app(
                     )
 
             conn.execute("DELETE FROM predictions WHERE id = ?", (prediction_id,))
+
+        surviving_upserts = export_local_deliberation_upserts(
+            cur_db,
+            symbol=target_sym,
+            include_global_memories=False,
+        )
+        push_local_deliberations_to_cloud_sync(
+            cur_db,
+            upserts_override=surviving_upserts,
+            deletes=tombstones,
+            transport=getattr(app.state, "cloud_http_transport", None),
+        )
         return {"status": "ok", "deleted_id": prediction_id}
 
     # ---------- Mid-Week Tracking & Weekend Review (Stage 4) ----------
@@ -1574,6 +1589,11 @@ def create_app(
         cur_db = _require_writable_db()
         try:
             res = await run_midweek_light_check(db=cur_db, prediction_id=prediction_id, user_note=payload.user_note)
+            await push_local_deliberations_to_cloud_async(
+                cur_db,
+                prediction_id=prediction_id,
+                transport=getattr(app.state, "cloud_http_transport", None),
+            )
             return {"status": "ok", "check": res}
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -1589,6 +1609,11 @@ def create_app(
                 prediction_id=prediction_id,
                 user_note=payload.user_note,
                 check_id=payload.check_id,
+            )
+            await push_local_deliberations_to_cloud_async(
+                cur_db,
+                prediction_id=prediction_id,
+                transport=getattr(app.state, "cloud_http_transport", None),
             )
             return {"status": "ok", "prediction": revised}
         except KeyError as exc:
@@ -1614,6 +1639,11 @@ def create_app(
                 prediction_id=prediction_id,
                 actual_override=actual_override,
             )
+            await push_local_deliberations_to_cloud_async(
+                cur_db,
+                prediction_id=prediction_id,
+                transport=getattr(app.state, "cloud_http_transport", None),
+            )
             return {"status": "ok", "review": review}
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -1629,24 +1659,28 @@ def create_app(
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
         cur_db = _cur_db()
-        sb = get_review_scoreboard(cur_db, symbol=norm_code)
-        if is_multi_user_web and cur_db is not public_db and norm_code and not sb.get("reviewed_count"):
-            sb = get_review_scoreboard(public_db, symbol=norm_code)
-        return sb
+        if not _is_guest_ro():
+            pull_cloud_deliberations_if_updated_sync(
+                cur_db,
+                min_interval_sec=2.5,
+                transport=getattr(app.state, "cloud_http_transport", None),
+            )
+        return get_review_scoreboard(cur_db, symbol=norm_code)
 
     @app.patch("/api/memories/{memory_id}")
     def api_toggle_memory(memory_id: int, payload: MemoryToggleRequest) -> dict[str, Any]:
-        _require_writable_db()
+        cur_db = _require_writable_db()
         from datetime import datetime, timedelta
         from src.tracking.review import EMPIRICAL_MISS_TTL_DAYS, MAX_EMPIRICAL_MISS_CARDS_PER_STOCK
 
-        with db.connect() as conn:
+        with cur_db.connect() as conn:
             row = conn.execute(
                 "SELECT id, symbol, memory_kind FROM stock_memories WHERE id = ?",
                 (memory_id,),
             ).fetchone()
             if not row:
                 raise HTTPException(status_code=404, detail="复盘记忆不存在")
+            mem_sym = str(row["symbol"] or "")
             is_emp = str(row["memory_kind"] or "") == "EMPIRICAL_MISS"
             if payload.active:
                 ttl_days = EMPIRICAL_MISS_TTL_DAYS if is_emp else 60
@@ -1677,15 +1711,34 @@ def create_app(
                     "UPDATE stock_memories SET active = 0, status_note = '手动停用' WHERE id = ?",
                     (memory_id,),
                 )
+
+        mem_upserts = (
+            export_local_deliberation_upserts(cur_db, symbol=mem_sym, include_global_memories=False)
+            if mem_sym
+            else export_single_memory_upsert(cur_db, memory_id)
+        )
+        push_local_deliberations_to_cloud_sync(
+            cur_db,
+            upserts_override=mem_upserts,
+            transport=getattr(app.state, "cloud_http_transport", None),
+        )
         return {"status": "ok", "id": memory_id, "active": payload.active}
 
     @app.delete("/api/memories/{memory_id}")
     def api_delete_memory(memory_id: int) -> dict[str, Any]:
         cur_db = _require_writable_db()
+        tomb = collect_memory_delete_tombstone(cur_db, memory_id)
         with cur_db.connect() as conn:
             cur = conn.execute("DELETE FROM stock_memories WHERE id = ?", (memory_id,))
             if cur.rowcount == 0:
                 raise HTTPException(status_code=404, detail="复盘记忆不存在")
+        if tomb:
+            push_local_deliberations_to_cloud_sync(
+                cur_db,
+                upserts_override=[],
+                deletes=tomb,
+                transport=getattr(app.state, "cloud_http_transport", None),
+            )
         return {"status": "ok", "deleted_id": memory_id}
 
     # ---------- Settings & Connectivity Test ----------
@@ -2039,6 +2092,9 @@ def create_app(
                 ):
                     g_snap = export_local_portfolio_snapshot(cur_before)
                     apply_cloud_portfolio_snapshot(target_db, g_snap["watchlist"], g_snap["trades"], 0)
+                    g_delibs = export_local_deliberation_upserts(cur_before)
+                    if g_delibs:
+                        apply_cloud_deliberation_changes(target_db, g_delibs, 0)
                     target_db.update_settings({"local_portfolio_dirty": "1"})
             t_settings = target_db.get_all_settings()
             t_snap_now = export_local_portfolio_snapshot(target_db)
@@ -2178,10 +2234,15 @@ def create_app(
 
             if keep_local and not _is_guest_ro():
                 snap = export_local_portfolio_snapshot(cur_db)
+                delib_snap = export_local_deliberation_upserts(cur_db)
                 prev_uid = (cur_db.get_all_settings().get("cloud_user_id") or "").strip()
                 guest_sid = secrets.token_hex(16)
                 g_db = _get_guest_db(guest_sid)
                 apply_cloud_portfolio_snapshot(g_db, snap["watchlist"], snap["trades"], 0)
+                if delib_snap:
+                    apply_cloud_deliberation_changes(g_db, delib_snap, 0)
+                    with g_db.connect() as gconn:
+                        gconn.execute("UPDATE cloud_sync_map SET synced_rev = 0")
                 g_updated = g_db.update_settings(
                     {
                         "compute_mode": "byok",
@@ -2190,7 +2251,8 @@ def create_app(
                         "cloud_user_id": "",
                         "cloud_balance_credits": "0",
                         "cloud_portfolio_revision": "0",
-                        "local_portfolio_dirty": "1" if (snap["watchlist"] or snap["trades"]) else "",
+                        "cloud_deliberation_revision": "0",
+                        "local_portfolio_dirty": "1" if (snap["watchlist"] or snap["trades"] or delib_snap) else "",
                         "last_bound_user_id": prev_uid,
                     }
                 )
@@ -2234,6 +2296,7 @@ def create_app(
                 "cloud_user_id": "",
                 "cloud_balance_credits": "0",
                 "cloud_portfolio_revision": "0",
+                "cloud_deliberation_revision": "0",
             }
         )
         client_settings = sanitize_settings_for_client(updated)

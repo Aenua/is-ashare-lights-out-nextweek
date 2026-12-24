@@ -254,6 +254,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "cloud_user_id": "",
     "cloud_balance_credits": "0",
     "cloud_portfolio_revision": "0",
+    "cloud_deliberation_revision": "0",
     "local_portfolio_dirty": "",
     "last_bound_user_id": "",
     "reasoning_provider": os.getenv("REASONING_PROVIDER", "gemini"),

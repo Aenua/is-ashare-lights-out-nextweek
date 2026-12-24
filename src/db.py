@@ -199,6 +199,15 @@ CREATE TABLE IF NOT EXISTS xr_spatial_widgets (
 );
 
 CREATE INDEX IF NOT EXISTS idx_xr_widgets_source ON xr_spatial_widgets(source_key);
+
+CREATE TABLE IF NOT EXISTS cloud_sync_map (
+    entity_type TEXT NOT NULL,
+    local_id INTEGER NOT NULL,
+    cloud_uid TEXT NOT NULL,
+    synced_rev INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (entity_type, local_id),
+    UNIQUE (entity_type, cloud_uid)
+);
 """
 
 

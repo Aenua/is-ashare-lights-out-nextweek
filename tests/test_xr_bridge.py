@@ -342,32 +342,79 @@ def test_xr_cloud_account_portfolio_sync_and_logout_choices(tmp_path: Path) -> N
                 }
             ],
         }
+        cloud_state["deliberations"][1] = {
+            "revision": 1,
+            "items": {
+                ("prediction", "pred_600519_cloud_v1"): {
+                    "entity_type": "prediction",
+                    "cloud_uid": "pred_600519_cloud_v1",
+                    "symbol": "600519",
+                    "deleted": False,
+                    "updated_rev": 1,
+                    "payload": {
+                        "symbol": "600519",
+                        "week_label": "2026-W52 (12/21~12/25)",
+                        "version": 1,
+                        "parent_uid": "",
+                        "status": "COMPLETED",
+                        "architecture_ver": "stresstest_v3",
+                        "arbiter_json": json.dumps(
+                            {
+                                "verdict_summary": "云端推演看多",
+                                "payoff_ledger": {"expected_return_pct": 2.1, "omega_ratio": 2.35},
+                            },
+                            ensure_ascii=False,
+                        ),
+                        "lights_rating": "小吃一口",
+                        "expected_direction": "UP",
+                        "expected_low_pct": -1.0,
+                        "expected_high_pct": 4.8,
+                        "confidence": 79,
+                        "support_price": 1485.0,
+                        "resistance_price": 1575.0,
+                        "invalidation_triggers_json": '["跌破1480"]',
+                        "created_at": "2026-12-21T20:00:00",
+                    },
+                }
+            },
+        }
 
-        # 1. XR boots with 9 pre-seeded default showcase stocks
+        # 1. XR boots with 9 pre-seeded default showcase stocks + pre-seeded showcase predictions
         _rpc("init_runtime", {"app_data_dir": str(tmp_path), "seed_defaults": True, "enable_live_quotes": False})
         assert len(_rpc("list_watchlist", {"refresh_quotes": False})["items"]) == 9
 
-        # 2. Logging into `xruser@example.com` overwrites pre-seeded stocks with the user's 2 personal stocks + holding!
+        # 2. Logging into `xruser@example.com` overwrites pre-seeded stocks AND syncs the cloud 600519 prediction (without polluting cloud with 601975 showcase!)
         login_res = _rpc("cloud_login", {"email": "xruser@example.com", "password": "password123"})
         assert login_res["portfolio_sync"]["sync_action"] == "pulled_from_cloud"
+        assert login_res["portfolio_sync"]["prediction_count"] == 1
+        assert len(cloud_state["deliberations"][1]["items"]) == 1  # Zero showcase predictions leaked to cloud!
+
         wl = _rpc("list_watchlist", {"refresh_quotes": False})
         assert [x["symbol"] for x in wl["items"]] == ["600519", "300750"]
         assert wl["items"][0]["position"]["shares"] == 300.0
+        assert wl["items"][0]["latest_prediction"]["lights_rating"] == "小吃一口"
+
+        stage_600519 = _rpc("get_near_stage_cards", {"symbol": "600519"})
+        assert stage_600519["has_prediction"] is True
+        assert stage_600519["lights_rating"] == "小吃一口"
 
         # 3. Adding a stock on XR immediately pushes to cloud (revision -> 2)
         _rpc("add_watchlist", {"symbol": "002594", "name": "比亚迪"})
         assert cloud_state["portfolios"][1]["revision"] == 2
         assert [w["symbol"] for w in cloud_state["portfolios"][1]["watchlist"]] == ["600519", "300750", "002594"]
 
-        # 4. Logout choice A (`keep_local_data=True`): keeps the 3 stocks locally on headset
+        # 4. Logout choice A (`keep_local_data=True`): keeps the 3 stocks AND synced 600519 prediction locally on headset
         _rpc("cloud_logout", {"keep_local_data": True})
         assert [x["symbol"] for x in _rpc("list_watchlist", {"refresh_quotes": False})["items"]] == ["600519", "300750", "002594"]
+        assert _rpc("get_near_stage_cards", {"symbol": "600519"})["has_prediction"] is True
 
-        # 5. Re-login then Logout choice B (`keep_local_data=False`): clears personal trades & restores default showcase watchlist
+        # 5. Re-login then Logout choice B (`keep_local_data=False`): clears personal data & restores default showcase watchlist + showcase predictions!
         _rpc("cloud_login", {"email": "xruser@example.com", "password": "password123"})
         _rpc("cloud_logout", {"keep_local_data": False})
         after_clear = _rpc("list_watchlist", {"refresh_quotes": False})
         assert len(after_clear["items"]) == 9
         assert after_clear["summary"]["holding_count"] == 0
+        assert _rpc("get_near_stage_cards", {"symbol": "600519"})["has_prediction"] is False
+        assert _rpc("get_near_stage_cards", {"symbol": "601975"})["has_prediction"] is True
     finally:
         _RUNTIME.cloud_http_transport = None

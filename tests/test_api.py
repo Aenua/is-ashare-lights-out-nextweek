@@ -1511,6 +1511,7 @@ def _build_fake_cloud_transport():
         "users_by_email": {},
         "users_by_token": {},
         "portfolios": {},
+        "deliberations": {},
     }
 
     def _handler(request: httpx.Request) -> httpx.Response:
@@ -1533,6 +1534,7 @@ def _build_fake_cloud_transport():
             state["users_by_email"][email] = user
             state["users_by_token"][token] = user
             state["portfolios"][uid] = {"initialized": False, "revision": 0, "watchlist": [], "trades": []}
+            state["deliberations"][uid] = {"revision": 0, "items": {}}
             return httpx.Response(200, json={"token": token, "user": user})
 
         if method == "POST" and path == "/v1/auth/login":
@@ -1542,6 +1544,7 @@ def _build_fake_cloud_transport():
                 return httpx.Response(401, json={"detail": "邮箱或密码错误"})
             token = f"tok-user-{user['id']}"
             state["users_by_token"][token] = user
+            state["deliberations"].setdefault(user["id"], {"revision": 0, "items": {}})
             return httpx.Response(200, json={"token": token, "user": user})
 
         user = state["users_by_token"].get(tok)
@@ -1549,6 +1552,7 @@ def _build_fake_cloud_transport():
             return httpx.Response(401, json={"detail": "未登录"})
         uid = user["id"]
         port = state["portfolios"][uid]
+        delib = state["deliberations"].setdefault(uid, {"revision": 0, "items": {}})
 
         if method == "GET" and path == "/v1/auth/me":
             return httpx.Response(
@@ -1572,10 +1576,18 @@ def _build_fake_cloud_transport():
         if method == "GET" and path == "/v1/portfolio":
             known = request.url.params.get("known_revision")
             if not port["initialized"]:
-                return httpx.Response(200, json=port)
+                return httpx.Response(200, json={**port, "deliberation_revision": delib["revision"]})
             if known is not None and int(known) == port["revision"]:
-                return httpx.Response(200, json={"not_modified": True, "initialized": True, "revision": port["revision"]})
-            return httpx.Response(200, json=port)
+                return httpx.Response(
+                    200,
+                    json={
+                        "not_modified": True,
+                        "initialized": True,
+                        "revision": port["revision"],
+                        "deliberation_revision": delib["revision"],
+                    },
+                )
+            return httpx.Response(200, json={**port, "deliberation_revision": delib["revision"]})
 
         if method == "PUT" and path == "/v1/portfolio":
             port["initialized"] = True
@@ -1583,6 +1595,47 @@ def _build_fake_cloud_transport():
             port["watchlist"] = list(body.get("watchlist") or [])
             port["trades"] = list(body.get("trades") or [])
             return httpx.Response(200, json=port)
+
+        if method == "POST" and path == "/v1/deliberations/push":
+            ups = list(body.get("upserts") or [])
+            dels = list(body.get("deletes") or [])
+            if not ups and not dels:
+                return httpx.Response(200, json={"revision": delib["revision"], "applied_upserts": 0, "applied_deletes": 0})
+            delib["revision"] += 1
+            rev = delib["revision"]
+            for u in ups:
+                key = (u["entity_type"], u["cloud_uid"])
+                delib["items"][key] = {
+                    "entity_type": u["entity_type"],
+                    "cloud_uid": u["cloud_uid"],
+                    "symbol": u.get("symbol") or "",
+                    "deleted": False,
+                    "updated_rev": rev,
+                    "payload": u.get("payload") or {},
+                }
+            for d in dels:
+                key = (d["entity_type"], d["cloud_uid"])
+                delib["items"][key] = {
+                    "entity_type": d["entity_type"],
+                    "cloud_uid": d["cloud_uid"],
+                    "symbol": d.get("symbol") or "",
+                    "deleted": True,
+                    "updated_rev": rev,
+                    "payload": {},
+                }
+            return httpx.Response(200, json={"revision": rev, "applied_upserts": len(ups), "applied_deletes": len(dels)})
+
+        if method == "GET" and path == "/v1/deliberations/changes":
+            since = int(request.url.params.get("since_revision") or 0)
+            if since >= delib["revision"]:
+                return httpx.Response(200, json={"not_modified": True, "revision": delib["revision"], "items": []})
+            out_items = [
+                v
+                for v in delib["items"].values()
+                if (since == 0 and not v["deleted"]) or (since > 0 and v["updated_rev"] > since)
+            ]
+            out_items.sort(key=lambda x: x["updated_rev"])
+            return httpx.Response(200, json={"not_modified": False, "revision": delib["revision"], "items": out_items})
 
         return httpx.Response(404, json={"detail": f"Unhandled {method} {path}"})
 
@@ -1684,4 +1737,122 @@ def test_cloud_account_portfolio_sync_desktop_and_multi_user_web(tmp_path: Path)
     web_out_clear = browser_a.post("/api/cloud/logout", json={"keep_local_data": False})
     assert web_out_clear.status_code == 200
     assert [it["symbol"] for it in browser_a.get("/api/watchlist?refresh_quotes=false").json()["items"]] == ["601975"]
+
+
+def test_cloud_account_deliberations_lifecycle_sync_across_devices(tmp_path: Path) -> None:
+    import json
+    from src.portfolio_sync import pull_cloud_portfolio_if_updated_sync
+
+    transport, cloud_state = _build_fake_cloud_transport()
+
+    # 1. Desktop 1 has a full deliberation chain (`v1` + `v2` revision + midweek check + weekend review + empirical memory + run log)
+    d1_app = create_app(db_path=tmp_path / "d1_delib.db", enable_live_quotes=False, multi_user_web=False)
+    d1_app.state.cloud_http_transport = transport
+    d1 = TestClient(d1_app)
+
+    assert d1.post("/api/watchlist", json={"symbol": "600519", "name": "贵州茅台"}).status_code == 201
+    with d1_app.state.db.connect() as conn:
+        c1 = conn.execute(
+            """
+            INSERT INTO predictions (
+                symbol, week_label, version, parent_id, status, architecture_ver,
+                thesis_json, stress_test_json, arbiter_json, position_advice_json,
+                lights_rating, expected_direction, expected_low_pct, expected_high_pct,
+                confidence, support_price, resistance_price, invalidation_triggers_json, created_at
+            ) VALUES (?, ?, 1, NULL, 'REVISED', 'stresstest_v3', ?, ?, ?, ?, '小吃一口', 'UP', -1.2, 4.5, 76, 1480.0, 1565.0, '["跌破1470"]', '2026-12-20T20:00:00')
+            """,
+            (
+                "600519",
+                "2026-W52 (12/21~12/25)",
+                json.dumps({"executive_summary": "春节备货主线"}, ensure_ascii=False),
+                json.dumps({"overall_fragility_verdict": "中等韧性"}, ensure_ascii=False),
+                json.dumps({"verdict_summary": "赔率占优", "payoff_ledger": {"expected_return_pct": 1.65, "omega_ratio": 1.92}}, ensure_ascii=False),
+                json.dumps({"core_strategy": "分批低吸"}, ensure_ascii=False),
+            ),
+        )
+        v1_id = int(c1.lastrowid)
+        c2 = conn.execute(
+            """
+            INSERT INTO predictions (
+                symbol, week_label, version, parent_id, status, architecture_ver,
+                arbiter_json, lights_rating, expected_direction, expected_low_pct, expected_high_pct,
+                confidence, support_price, resistance_price, invalidation_triggers_json, created_at
+            ) VALUES (?, ?, 2, ?, 'COMPLETED', 'stresstest_v3', ?, '震荡磨人', 'NEUTRAL', -2.0, 2.0, 68, 1465.0, 1535.0, '["放量破位"]', '2026-12-23T15:10:00')
+            """,
+            (
+                "600519",
+                "2026-W52 (12/21~12/25)",
+                v1_id,
+                json.dumps({"verdict_summary": "周中转入震荡防守", "payoff_ledger": {"expected_return_pct": 0.12, "omega_ratio": 1.05}}, ensure_ascii=False),
+            ),
+        )
+        v2_id = int(c2.lastrowid)
+        conn.execute(
+            """
+            INSERT INTO debate_runs (symbol, stock_name, custom_focus, status, current_step, progress_pct, prediction_id, logs_json, started_at, finished_at)
+            VALUES ('600519', '贵州茅台', '批价', 'COMPLETED', 'done', 100, ?, '[{"step":"done","msg":"ok"}]', '2026-12-20T19:58:00', '2026-12-20T20:00:00')
+            """,
+            (v1_id,),
+        )
+        conn.execute(
+            """
+            INSERT INTO midweek_checks (prediction_id, symbol, check_time, current_price, pct_since_pred, trigger_hit, severity, active_regime, summary, revised_prediction_id)
+            VALUES (?, '600519', '2026-12-23T15:05:00', 1475.0, -1.8, 1, 'WARNING', 'BASE', '触及支撑下沿已触发修正', ?)
+            """,
+            (v1_id, v2_id),
+        )
+        cr = conn.execute(
+            """
+            INSERT INTO weekly_reviews (prediction_id, symbol, week_label, actual_open, actual_close, actual_high, actual_low, actual_pct, direction_hit, range_hit, v1_direction_hit, v1_range_hit, judge_score, review_markdown, created_at)
+            VALUES (?, '600519', '2026-W52 (12/21~12/25)', 1500.0, 1495.0, 1520.0, 1472.0, -0.33, 0, 1, 0, 1, 78.0, '区间命中但方向偏平', '2026-12-25T16:00:00')
+            """,
+            (v1_id,),
+        )
+        rev_id = int(cr.lastrowid)
+        conn.execute(
+            """
+            INSERT INTO stock_memories (symbol, source_review_id, lesson, category, confidence_tier, origin_week, memory_kind, active, created_at)
+            VALUES ('600519', ?, '节前批价传导存在一周滞后', 'FLOW', 'STRUCTURAL', '2026-W52', 'EMPIRICAL_MISS', 1, '2026-12-25T16:00:00')
+            """,
+            (rev_id,),
+        )
+
+    # Registering on Desktop 1 binds both watchlist AND all 5 deliberation records to the server!
+    reg = d1.post("/api/cloud/register", json={"email": "delib@example.com", "password": "password123"})
+    assert reg.status_code == 200
+    assert reg.json()["portfolio_sync"]["prediction_count"] == 2
+    assert cloud_state["deliberations"][1]["revision"] == 1
+    assert len(cloud_state["deliberations"][1]["items"]) == 5
+
+    # 2. Web Server Browser logs into `delib@example.com` -> receives full `v1 -> v2` chain, check, review, memory & scoreboard!
+    web_app = create_app(db_path=tmp_path / "web_srv" / "public.db", enable_live_quotes=False, multi_user_web=True)
+    web_app.state.cloud_http_transport = transport
+    web_browser = TestClient(web_app)
+    assert web_browser.post("/api/cloud/login", json={"email": "delib@example.com", "password": "password123"}).status_code == 200
+
+    web_preds = web_browser.get("/api/predictions?symbol=600519").json()["items"]
+    assert len(web_preds) == 2
+    by_ver = {p["version"]: p for p in web_preds}
+    assert by_ver[2]["parent_id"] == by_ver[1]["id"]
+    assert by_ver[1]["lights_rating"] == "小吃一口"
+    assert by_ver[2]["lights_rating"] == "震荡磨人"
+
+    detail_v1 = web_browser.get(f"/api/predictions/{by_ver[1]['id']}").json()["prediction"]
+    assert len(detail_v1["versions"]) == 2
+    assert len(detail_v1["midweek_checks"]) == 1
+    assert detail_v1["midweek_checks"][0]["revised_prediction_id"] == by_ver[2]["id"]
+    assert detail_v1["weekly_review"]["judge_score"] == 78.0
+    assert len(detail_v1["run_logs"]) == 1
+
+    sb = web_browser.get("/api/reviews/scoreboard?symbol=600519").json()
+    assert sb["stats"]["total_reviews"] == 1
+    assert len(sb["memories"]) == 1
+    assert "批价传导" in sb["memories"][0]["lesson"]
+
+    # 3. Deleting `v2` on Web Browser propagates tombstone to Desktop 1 on next refresh!
+    assert web_browser.delete(f"/api/predictions/{by_ver[2]['id']}").status_code == 200
+    assert pull_cloud_portfolio_if_updated_sync(d1_app.state.db, force=True, transport=transport) is True
+    d1_preds_after = d1.get("/api/predictions?symbol=600519").json()["items"]
+    assert [p["version"] for p in d1_preds_after] == [1]
+
 
