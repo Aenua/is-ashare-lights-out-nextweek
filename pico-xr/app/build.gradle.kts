@@ -31,8 +31,8 @@ android {
         applicationId = "com.aenua.lightsout.xr"
         minSdk = 35
         targetSdk = 35
-        versionCode = 2
-        versionName = "V1.0.1"
+        versionCode = 3
+        versionName = "V1.0.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {

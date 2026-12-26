@@ -2,7 +2,7 @@
 
 > **“靠水晶球谋生的人，早晚得学会吞碎玻璃。所有预测模型都是错的，但有些是有用的，能帮你做好准备。”**
 >
-> **应用包名**：`com.aenua.lightsout.xr` · **版本**：`V1.0.1` · **技术栈**：PICO OS 6 Native Spatial SDK (`6.3.4`, Kotlin + SpatialUI Compose + Embedded Chaquopy Python `3.12`) · **同源桌面 / Web 主仓库**：[Aenua/is-ashare-lights-out-nextweek](https://github.com/Aenua/is-ashare-lights-out-nextweek)
+> **应用包名**：`com.aenua.lightsout.xr` · **版本**：`V1.0.2` · **技术栈**：PICO OS 6 Native Spatial SDK (`6.3.4`, Kotlin + SpatialUI Compose + Embedded Chaquopy Python `3.12`) · **同源桌面 / Web 主仓库**：[Aenua/is-ashare-lights-out-nextweek](https://github.com/Aenua/is-ashare-lights-out-nextweek)
 
 [设计理念（低 Harness Debt）](#一设计理念消除脚手架技术债harness-debt与贝叶斯证伪推演) | [推演白盒拆解与精算白皮书](docs/deliberation-walkthrough-and-math.md#中文) | [双模态空间工作流](#二双模态空间工作流shared-space--full-space) | [系统架构](#三系统架构) | [PICO OS 6 真机渲染与交互工程](#四pico-os-6-原生空间渲染与交互工程) | [开源 Skill 手册（9 篇）](#五开源贡献9-篇-pico-os-6-空间工程-skill-手册) | [本地构建](#七本地构建与运行) | [版本变更](CHANGELOG.md)
 

@@ -1,4 +1,4 @@
-# LightsOutXR (`大A下周关灯吗` — PICO OS 6 Spatial App, `V1.0.1`)
+# LightsOutXR (`大A下周关灯吗` — PICO OS 6 Spatial App, `V1.0.2`)
 
 ## 1. What This Project Does
 

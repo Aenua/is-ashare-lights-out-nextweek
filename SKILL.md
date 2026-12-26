@@ -73,7 +73,7 @@ Any AI agent modifying or porting this system **MUST preserve** the following 9 
 | `src/app/server.py` | FastAPI application, SSE streaming (`/api/debate/stream`), CRUD routes for watchlist, trades, predictions, midweek checks, reviews, memories, settings, usage summary, and prompts. |
 | `src/app/static/` | Vanilla HTML/CSS/JS single-page workbench (`index.html`, `styles.css`, `app.js`) — frameless desktop topbar, HTML5 Canvas K-line/intraday chart, poker-fan weekly card stack, editorial magazine report view, and mobile 3-pane touch navigation. |
 | `src/xr_bridge.py` | Persistent `asyncio` event-loop RPC facade shared with Kotlin (`PythonBridge.kt`) inside the PICO OS 6 Spatial APK (`pico-xr/`), exposing the exact 45-source fetcher, multi-market quotes/K-lines, `T+1` ledger, `StressTest-Bayesian-V3.2` engine, ~8s proxy preflight probe, and cloud account/deliberation sync with zero business-logic forking. |
-| `pico-xr/` & `pico-xr/skills/` | Native **PICO OS 6 Spatial Computing Client** (`com.aenua.lightsout.xr`, `V1.0.1`, Spatial SDK `6.3.4`, Chaquopy Python 3.12 with zero-host-Python vendored deps) + **9 hardware-verified PICO OS 6 SpatialUI choreography, input-routing, Chaquopy networking & 90Hz GPU optimization skills** (indexed in `pico-xr/SKILL.md`). |
+| `pico-xr/` & `pico-xr/skills/` | Native **PICO OS 6 Spatial Computing Client** (`com.aenua.lightsout.xr`, `V1.0.2`, Spatial SDK `6.3.4`, Chaquopy Python 3.12 with zero-host-Python vendored deps) + **9 hardware-verified PICO OS 6 SpatialUI choreography, input-routing, Chaquopy networking & 90Hz GPU optimization skills** (indexed in `pico-xr/SKILL.md`). |
 
 ---
 
