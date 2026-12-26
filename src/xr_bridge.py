@@ -270,70 +270,7 @@ class _XRRuntime:
                 )
                 if seed_defaults:
                     ts = now_iso()
-                    # Synced 1:1 with server website https://stop-dreaming.com/lights/api/watchlist
-                    starters = [
-                        ("601975", "招商南油", "sh", "航运港口", 1),
-                        ("002414", "高德红外", "sz", "军工电子", 2),
-                        ("688522", "纳睿雷达", "sh", "相控阵雷达", 3),
-                        ("601890", "亚星锚链", "sh", "船舶海工", 4),
-                        ("600372", "中航机载", "sh", "航空装备", 5),
-                        ("000519", "中兵红箭", "sz", "兵器装备", 6),
-                        ("600764", "中国海防", "sh", "水声防务", 7),
-                        ("002389", "航天彩虹", "sz", "军用无人机", 8),
-                        ("600506", "统一股份", "sh", "特种润滑油", 9),
-                    ]
-                    already_v4 = conn.execute(
-                        "SELECT value FROM app_settings WHERE key = 'xr_default_watchlist_v4'"
-                    ).fetchone() is not None
-                    w_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM watchlist").fetchone()["c"])
-                    p_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM predictions").fetchone()["c"])
-                    if w_cnt == 0 and p_cnt == 0:
-                        for sym, nm, mkt, ind, order in starters:
-                            conn.execute(
-                                """
-                                INSERT OR IGNORE INTO watchlist
-                                (symbol, name, market, industry, note, sort_order, created_at, updated_at)
-                                VALUES (?, ?, ?, ?, '', ?, ?, ?)
-                                """,
-                                (sym, nm, mkt, ind, order, ts, ts),
-                            )
-                        conn.execute(
-                            "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES ('xr_default_watchlist_v4', '1', ?)",
-                            (ts,),
-                        )
-                    elif not already_v4:
-                        # One-time migration to the 9-stock server website watchlist while preserving user-added trades/predictions
-                        legacy_seeds = (
-                            "600519", "300750", "688981",
-                            "002241", "688781", "688301", "874660", "603029", "00752",
-                        )
-                        for legacy_sym in legacy_seeds:
-                            has_t = conn.execute("SELECT 1 FROM trades WHERE symbol = ? LIMIT 1", (legacy_sym,)).fetchone()
-                            has_p = conn.execute("SELECT 1 FROM predictions WHERE symbol = ? LIMIT 1", (legacy_sym,)).fetchone()
-                            if not has_t and not has_p:
-                                conn.execute("DELETE FROM watchlist WHERE symbol = ?", (legacy_sym,))
-                        conn.execute("UPDATE watchlist SET sort_order = sort_order + 20")
-                        for sym, nm, mkt, ind, order in starters:
-                            exists = conn.execute("SELECT 1 FROM watchlist WHERE symbol = ?", (sym,)).fetchone()
-                            if exists:
-                                conn.execute(
-                                    "UPDATE watchlist SET name = ?, market = ?, industry = ?, sort_order = ?, updated_at = ? WHERE symbol = ?",
-                                    (nm, mkt, ind, order, ts, sym),
-                                )
-                            else:
-                                conn.execute(
-                                    """
-                                    INSERT INTO watchlist
-                                    (symbol, name, market, industry, note, sort_order, created_at, updated_at)
-                                    VALUES (?, ?, ?, ?, '', ?, ?, ?)
-                                    """,
-                                    (sym, nm, mkt, ind, order, ts, ts),
-                                )
-                        conn.execute(
-                            "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES ('xr_default_watchlist_v4', '1', ?)",
-                            (ts,),
-                        )
-                    _seed_bundled_server_predictions_in_conn(conn, ts)
+                    _apply_web_default_seed_v5_in_conn(conn, ts)
             return self.db
 
     def require_db(self) -> Database:
@@ -344,6 +281,65 @@ class _XRRuntime:
 
 _RUNTIME = _XRRuntime()
 _REMOTE_LIGHTS_BASE_URL = "https://stop-dreaming.com"
+
+_PROBE_CONNECT_TIMEOUT_S = 8.0
+_PROBE_CACHE: dict[tuple[str, str], tuple[float, str]] = {}
+
+
+async def _probe_llm_endpoint(cli: Any) -> str:
+    """Fast reachability probe (~8s) before the full LLM ping.
+
+    Any HTTP response (even 401/404) means the host is reachable. Returns "" when reachable,
+    otherwise a user-facing Chinese message explaining whether the proxy or the target failed.
+    """
+    base = str(getattr(cli, "base_url", "") or getattr(cli, "API_BASE", "") or "").strip()
+    if not base.startswith(("http://", "https://")):
+        return ""
+    proxy = str(getattr(cli, "proxy", "") or "").strip()
+    if proxy and "://" not in proxy:
+        proxy = f"http://{proxy}"
+    key = (base, proxy)
+    cached = _PROBE_CACHE.get(key)
+    if cached and time.monotonic() - cached[0] < 5.0:
+        return cached[1]
+    host = base.split("://", 1)[1].split("/", 1)[0]
+    kwargs: dict[str, Any] = {
+        "timeout": httpx.Timeout(12.0, connect=_PROBE_CONNECT_TIMEOUT_S),
+        "trust_env": not proxy,
+        "follow_redirects": False,
+    }
+    if proxy:
+        kwargs["proxy"] = proxy
+    err = ""
+    try:
+        async with httpx.AsyncClient(**kwargs) as probe:
+            await probe.get(base)
+    except httpx.ProxyError as exc:
+        err = (
+            f"已连上代理 {proxy}，但代理无法访问 {host}：请检查代理节点是否可用。"
+            f"（{type(exc).__name__}）"
+        )
+    except (httpx.ConnectTimeout, httpx.ConnectError) as exc:
+        if proxy:
+            err = (
+                f"无法连接代理 {proxy}：请确认电脑代理软件已开启「允许局域网连接」、"
+                f"端口正确，且头显与电脑在同一 Wi-Fi（电脑防火墙需放行该端口）。（{type(exc).__name__}）"
+            )
+        else:
+            err = (
+                f"无法连接 {host}（{int(_PROBE_CONNECT_TIMEOUT_S)} 秒内无响应）。国内网络访问 Gemini / ChatGPT / Claude "
+                f"需要代理：请在「高级网关设置 → HTTP 代理」填写电脑代理地址，如 http://192.168.1.10:7897。"
+                f"（{type(exc).__name__}）"
+            )
+    except httpx.TimeoutException as exc:
+        via = f"经代理 {proxy} " if proxy else ""
+        err = f"{via}连接 {host} 超时：网络或代理节点过慢，请稍后重试。（{type(exc).__name__}）"
+    except httpx.UnsupportedProtocol:
+        err = f"代理地址格式不正确：{proxy}，应形如 http://192.168.1.10:7897。"
+    except Exception:
+        err = ""  # Unknown probe failure: fall through to the full LLM ping for the real error
+    _PROBE_CACHE[key] = (time.monotonic(), err)
+    return err
 
 
 def _upsert_remote_prediction_bundle_in_conn(
@@ -547,41 +543,71 @@ def _load_default_seed_bundle() -> dict[str, Any]:
 def _load_default_seed_watchlist() -> list[dict[str, Any]]:
     bundle = _load_default_seed_bundle()
     wl = bundle.get("watchlist")
-    if isinstance(wl, list) and wl:
-        return [x for x in wl if isinstance(x, dict) and x.get("symbol")]
-    return [
-        {"symbol": code, "name": nm, "market": mkt, "industry": ind, "sort_order": idx}
-        for idx, (code, nm, mkt, ind) in enumerate(
-            [
-                ("601975", "招商南油", "sh", "航运港口"),
-                ("002414", "高德红外", "sz", "军工电子"),
-                ("688522", "纳睿雷达", "sh", "军工电子"),
-                ("601890", "亚星锚链", "sh", "航海装备"),
-                ("600372", "中航机载", "sh", "航空装备"),
-                ("000519", "中兵红箭", "sz", "地面兵装"),
-                ("600764", "中国海防", "sh", "航海装备"),
-                ("002389", "航天彩虹", "sz", "航空装备"),
-                ("600506", "统一股份", "sh", "炼化及贸易"),
-            ],
-            start=1,
-        )
-    ]
+    return [x for x in wl if isinstance(x, dict) and x.get("symbol")] if isinstance(wl, list) else []
 
 
-def _seed_bundled_server_predictions_in_conn(conn: Any, ts: str) -> None:
-    """One-time offline seed of authentic predictions, midweek checks, reviews, and trades from server_predictions_seed.json."""
+def _apply_web_default_seed_v5_in_conn(conn: Any, ts: str) -> None:
+    """One-time clean-slate reset & default seed from stop-dreaming.com/lights snapshot (`server_predictions_seed.json`).
+
+    - Clears legacy board/watchlist/trade/debate records (while keeping user API keys & preferences in `app_settings`);
+    - Populates the 39 web watchlist stocks and 13 authentic `2026-W52` predictions as the app's built-in defaults;
+    - Records `xr_web_default_seed_v5 = '1'` so if the user subsequently chooses「清空自选」, it stays empty across restarts.
+    """
     already = conn.execute(
-        "SELECT value FROM app_settings WHERE key = 'xr_server_predictions_seed_v1'"
+        "SELECT value FROM app_settings WHERE key = 'xr_web_default_seed_v5'"
     ).fetchone()
     if already is not None:
         return
+
     seed_path = Path(__file__).resolve().parent / "data" / "server_predictions_seed.json"
-    if not seed_path.is_file():
-        return
-    try:
-        bundle = json.loads(seed_path.read_text(encoding="utf-8"))
-    except Exception:
-        return
+    bundle: dict[str, Any] = {}
+    if seed_path.is_file():
+        try:
+            bundle = json.loads(seed_path.read_text(encoding="utf-8"))
+        except Exception:
+            bundle = {}
+
+    # Wipe legacy watchlist, personal trades/holdings, old predictions/reviews/checks, runs, memories, and stale quote cache
+    for tbl in (
+        "watchlist",
+        "trades",
+        "midweek_checks",
+        "weekly_reviews",
+        "predictions",
+        "debate_runs",
+        "stock_memories",
+        "usage_events",
+        "data_cache",
+    ):
+        conn.execute(f"DELETE FROM {tbl}")
+    conn.execute(
+        """
+        DELETE FROM sqlite_sequence
+        WHERE name IN (
+            'watchlist', 'trades', 'midweek_checks', 'weekly_reviews',
+            'predictions', 'debate_runs', 'stock_memories', 'usage_events'
+        )
+        """
+    )
+
+    wl_items = bundle.get("watchlist") or []
+    for idx, wl in enumerate(wl_items, start=1):
+        if not isinstance(wl, dict) or not wl.get("symbol"):
+            continue
+        sym = str(wl["symbol"]).strip()
+        nm = str(wl.get("name") or sym).strip()
+        mkt = str(wl.get("market") or ("sh" if sym.startswith("6") else "sz")).strip()
+        ind = str(wl.get("industry") or "").strip()
+        note = str(wl.get("note") or "").strip()
+        order = int(wl.get("sort_order") or idx)
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO watchlist
+            (symbol, name, market, industry, note, sort_order, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (sym, nm, mkt, ind, note, order, ts, ts),
+        )
 
     preds = bundle.get("predictions") or []
     all_checks = bundle.get("midweek_checks") or []
@@ -613,8 +639,7 @@ def _seed_bundled_server_predictions_in_conn(conn: Any, ts: str) -> None:
                 review=rv,
             )
 
-    existing_trades_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM trades").fetchone()["c"])
-    if existing_trades_cnt == 0 and all_trades:
+    if all_trades:
         for tr in all_trades:
             if not isinstance(tr, dict) or not tr.get("symbol"):
                 continue
@@ -640,7 +665,10 @@ def _seed_bundled_server_predictions_in_conn(conn: Any, ts: str) -> None:
 
     _bump_sqlite_sequences_in_conn(conn)
     conn.execute(
-        "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES ('xr_server_predictions_seed_v1', '1', ?)",
+        "DELETE FROM app_settings WHERE key IN ('xr_default_watchlist_v4', 'xr_server_predictions_seed_v1')"
+    )
+    conn.execute(
+        "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES ('xr_web_default_seed_v5', '1', ?)",
         (ts,),
     )
     conn.execute(
@@ -906,7 +934,7 @@ def _list_watchlist_sync(db: Database, refresh_quotes: bool = True) -> dict[str,
     symbols = [row["symbol"] for row in stocks]
     quotes: dict[str, dict[str, Any]] = {}
     if refresh_quotes and _RUNTIME.enable_live_quotes and symbols:
-        quotes = fetch_tencent_quotes(symbols, timeout=3.5)
+        quotes = fetch_tencent_quotes(symbols, timeout=6.5)
 
     items: list[dict[str, Any]] = []
     total_mv = 0.0
@@ -919,7 +947,11 @@ def _list_watchlist_sync(db: Database, refresh_quotes: bool = True) -> dict[str,
         sym = row["symbol"]
         quote = quotes.get(sym)
         if quote:
-            _xr_mem_set(f"quote:{sym}", quote, ttl_sec=15.0)
+            _xr_mem_set(f"quote:{sym}", quote, ttl_sec=30.0)
+        else:
+            cached_q = _xr_mem_get(f"quote:{sym}")
+            if isinstance(cached_q, dict):
+                quote = cached_q
         last_price = quote.get("price") if quote else None
         stock_name = row["name"] or (quote.get("name") if quote else "") or sym
         if stock_name != sym and not row["name"]:
@@ -1175,7 +1207,7 @@ async def _fetch_single_weekly_trend(symbol: str, fresh: bool = False) -> tuple[
         "pre_close": round(base_pre_close, 3) if base_pre_close else None,
     }
     if len(points) >= 3:
-        _xr_mem_set(ck, res_obj, ttl_sec=45.0)
+        _xr_mem_set(ck, res_obj, ttl_sec=120.0)
     return norm.code, res_obj
 
 
@@ -1185,7 +1217,7 @@ async def _fetch_watchlist_weekly_trends(db: Database, symbols: list[str], fresh
             symbols = [r["symbol"] for r in conn.execute("SELECT symbol FROM watchlist ORDER BY sort_order ASC, id ASC").fetchall()]
     clean: list[str] = []
     seen: set[str] = set()
-    for s in symbols[:16]:
+    for s in symbols[:99]:
         try:
             c = normalize_a_share_symbol(s).code
             if c not in seen:
@@ -1193,13 +1225,20 @@ async def _fetch_watchlist_weekly_trends(db: Database, symbols: list[str], fresh
                 clean.append(c)
         except Exception:
             continue
-    tasks = [_fetch_single_weekly_trend(c, fresh=fresh) for c in clean]
+    sem = asyncio.Semaphore(12)
+
+    async def _throttled(sym_code: str) -> tuple[str, dict[str, Any]]:
+        async with sem:
+            return await _fetch_single_weekly_trend(sym_code, fresh=fresh)
+
+    tasks = [_throttled(c) for c in clean]
     pairs = await asyncio.gather(*tasks, return_exceptions=True)
     trends: dict[str, Any] = {}
     for item in pairs:
         if isinstance(item, tuple) and len(item) == 2:
             code, obj = item
-            trends[code] = obj
+            if isinstance(obj, dict) and len(obj.get("points") or []) >= 2:
+                trends[code] = obj
     return {"trends": trends, "as_of": now_iso()}
 
 
@@ -2152,9 +2191,15 @@ def _normalize_widget_card(source_key: str, raw: dict[str, Any], symbol: str = "
     elif source_key == "em_fund_flow":
         s = raw.get("summary") or {}
         card["headline"] = f"5日主力 {_fmt_num(s.get('main_net_5d_wan'), '万', True)} · 10日 {_fmt_num(s.get('main_net_10d_wan'), '万', True)}"
-        for d in reversed((raw.get("recent_days") or [])[-5:]):
-            v = float(d.get("main_net_wan") or 0)
-            card["bars"].append({"label": str(d.get("date") or "")[5:], "value": v, "display": _fmt_num(v, "万", True), "tone": _tone_for_signed(v)})
+        period_bars = raw.get("period_bars") or []
+        if period_bars:
+            for b in period_bars:
+                v = float(b.get("value") or 0)
+                card["bars"].append({"label": str(b.get("label") or ""), "value": v, "display": _fmt_num(v, "万", True), "tone": _tone_for_signed(v)})
+        else:
+            for d in reversed((raw.get("recent_days") or [])[-5:]):
+                v = float(d.get("main_net_wan") or 0)
+                card["bars"].append({"label": str(d.get("date") or "")[5:], "value": v, "display": _fmt_num(v, "万", True), "tone": _tone_for_signed(v)})
     elif source_key == "em_margin":
         days = raw.get("recent_days") or []
         if days:
@@ -2703,6 +2748,9 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
         return _RUNTIME.run_async(_fetch_news_window_feed(db, syms, include_telegraph=include_cls))
 
     if action == "get_near_stage_cards":
+        if payload.get("purge_failed"):
+            with db.connect() as conn:
+                conn.execute("DELETE FROM debate_runs WHERE status = 'FAILED'")
         if _RUNTIME.enable_live_quotes or getattr(_RUNTIME, "cloud_http_transport", None) is not None:
             pull_cloud_deliberations_if_updated_sync(
                 db,
@@ -2838,6 +2886,17 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
         with db.connect() as conn:
             conn.execute("DELETE FROM debate_runs WHERE id = ? AND status != 'RUNNING'", (rid,))
         return {"deleted_id": rid}
+
+    if action == "clear_failed_debate_runs":
+        raw_sym = str(payload.get("symbol") or "").strip()
+        with db.connect() as conn:
+            if raw_sym:
+                norm_sym = normalize_a_share_symbol(raw_sym).code
+                cur = conn.execute("DELETE FROM debate_runs WHERE symbol = ? AND status = 'FAILED'", (norm_sym,))
+            else:
+                cur = conn.execute("DELETE FROM debate_runs WHERE status = 'FAILED'")
+            deleted = int(cur.rowcount or 0)
+        return {"deleted_count": deleted}
 
     if action == "delete_prediction":
         from src.debate.engine import extract_iso_week_key
@@ -3026,6 +3085,9 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
                 lbl = f"{role_label} ({p_lbl})" if p_lbl and p_lbl not in role_label else role_label
                 if not getattr(cli, "api_key", ""):
                     return {"ok": False, "label": lbl, "message": f"未配置 {p_lbl} API Key"}
+                probe_err = await _probe_llm_endpoint(cli)
+                if probe_err:
+                    return {"ok": False, "label": lbl, "model": getattr(cli, "model", ""), "message": probe_err}
                 t0 = time.perf_counter()
                 try:
                     if hasattr(cli, "generate"):
@@ -3055,6 +3117,14 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
                     m_name = getattr(cli, "model", "")
                     if "(429)" in msg or "RESOURCE_EXHAUSTED" in msg or "insufficient_quota" in msg.lower():
                         msg = f"当前模型（{m_name}）配额不足或无免费额度 (429)，请切换其他模型或在服务商后台检查计费额度。原始信息：{msg}"
+                    elif "(401)" in msg or "(403)" in msg or "API_KEY_INVALID" in msg:
+                        msg = f"API Key 无效或无权限，请检查 Key 是否完整正确（建议用「粘贴」而非手动输入）。原始信息：{msg[:200]}"
+                    elif "(402)" in msg or "Insufficient Balance" in msg:
+                        msg = f"账户余额不足 (402)，请到服务商后台充值。原始信息：{msg[:200]}"
+                    elif "(404)" in msg:
+                        msg = f"模型（{m_name}）不存在或当前 Key 无权使用，请换一个模型。原始信息：{msg[:200]}"
+                    elif "网络/超时" in msg or "Timeout" in msg or "timed out" in msg.lower():
+                        msg = f"请求超时：网络不稳定或代理节点较慢，请稍后重试。原始信息：{msg[:200]}"
                     return {"ok": False, "label": lbl, "model": m_name, "message": msg}
 
             async def _chk_r() -> dict[str, Any]:
@@ -3080,6 +3150,9 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
                         return {"ok": False, "label": "原生联网检索", "model": s_cli.model, "message": f"未配置 {s_lbl} API Key"}
                     if not getattr(s_cli.client, "enable_search", True):
                         return {"ok": True, "label": "原生联网检索", "skipped": True, "model": s_cli.model, "message": "已关闭联网检索（已跳过）"}
+                    probe_err = await _probe_llm_endpoint(s_cli.client)
+                    if probe_err:
+                        return {"ok": False, "label": "原生联网检索", "model": s_cli.model, "message": probe_err}
                     t0 = time.perf_counter()
                     res = await s_cli.ping(timeout=45.0)
                     res["label"] = "原生联网检索"
@@ -3350,7 +3423,7 @@ def _dispatch(action: str, payload: dict[str, Any], progress_cb: Callable[[str],
         raw_syms = payload.get("symbols")
         syms = [str(s) for s in raw_syms] if isinstance(raw_syms, list) else []
         fresh = bool(payload.get("fresh", False))
-        return _RUNTIME.run_async(_fetch_watchlist_weekly_trends(db, symbols=syms, fresh=fresh), timeout=25.0)
+        return _RUNTIME.run_async(_fetch_watchlist_weekly_trends(db, symbols=syms, fresh=fresh), timeout=50.0)
 
     if action == "sync_server_predictions":
         return _RUNTIME.run_async(_sync_server_predictions_async(db), timeout=25.0)

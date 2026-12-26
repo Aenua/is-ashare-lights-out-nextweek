@@ -5,8 +5,10 @@ import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -14,6 +16,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -22,6 +27,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -47,6 +53,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -113,8 +120,6 @@ import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.foundation.content.AttachmentPanelStyle
 import com.pico.spatial.ui.foundation.content.SpatialView
 import com.pico.spatial.ui.foundation.content.panelSize
-import com.pico.spatial.ui.foundation.gesture.TargetEntity
-import com.pico.spatial.ui.foundation.gesture.detectSpatialDragGesture
 import com.pico.spatial.ui.geometry.Offset3D
 import com.pico.spatial.ui.platform.LengthUnit
 import com.pico.spatial.ui.platform.LocalAudioEffectPlayer
@@ -129,6 +134,7 @@ import kotlin.math.abs
 import kotlin.math.atan
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -141,15 +147,59 @@ private const val MAX_WATCHLIST_SLOTS = 99
 private const val FRONT_ZONE_MAX_CARDS = 20
 private const val MAX_NEAR_CARD_SLOTS = 14
 
-private val STOCK_WIDGET_WIDTH = 272.dp
-private val STOCK_WIDGET_HEIGHT = 156.dp
+private val STOCK_PANEL_ENVELOPE_WIDTH = 280.dp
+private val STOCK_PANEL_ENVELOPE_HEIGHT = 180.dp
 private val REPORT_PANEL_WIDTH = 1080.dp
 private val REPORT_PANEL_HEIGHT = 660.dp
 private val STAGE_EASE_OUT = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
 
+/**
+ * 4 套自选股空间卡片布局的基础逻辑宽高 (dp)：
+ * - 0 (`L1 经典全景`): 268 × 148 dp（顶部双列金融抬头 + 下方通透平滑周曲线）
+ * - 1 (`L2 极简横条`): 264 × 96 dp（左名码 · 中悬浮微曲线 · 右现价与涨跌胶囊，纤薄轻盈）
+ * - 2 (`L3 海报方卡`): 216 × 168 dp（visionOS 小组件风大字报现价 + 底部满出血弧波曲线）
+ * - 3 (`L4 投研精巧`): 260 × 136 dp（细分割线专业表头 + 走廊区间底纹与高低微刻度）
+ */
+private fun watchlistCardBaseDimensionsDp(layout: Int): Pair<Float, Float> = when (layout) {
+    1 -> 264f to 96f
+    2 -> 216f to 168f
+    3 -> 260f to 136f
+    else -> 268f to 148f
+}
+
+private data class FullRingCapacityStats(
+    val colsPerRow: Int,
+    val fullThreeRowCards: Int,
+    val radiusMeters: Float,
+    val stepDeg: Float,
+)
+
+private fun computeFullRingStats(
+    layoutCfg: DebateStageLayoutConfig,
+    dpM: Float,
+    anchorDistMeters: Float,
+): FullRingCapacityStats {
+    val (baseW, _) = watchlistCardBaseDimensionsDp(layoutCfg.watchlistCardLayout)
+    val cardScale = layoutCfg.watchlistCardScale.coerceIn(0.55f, 1.60f)
+    val colPitchMeters = (baseW * cardScale + layoutCfg.watchlistColGapDp) * dpM
+    val baseRadiusMeters = (anchorDistMeters - layoutCfg.watchlistOffsetZCm * 0.01f).coerceIn(0.95f, 3.60f)
+    val stepDeg = Math.toDegrees(
+        2.0 * atan((colPitchMeters / (2f * baseRadiusMeters)).toDouble())
+    ).toFloat().coerceAtLeast(2.5f)
+    val colsPerRow = floor(360.0 / stepDeg.toDouble()).toInt().coerceAtLeast(3)
+    val totalCards = (colsPerRow * 3).coerceIn(9, MAX_WATCHLIST_SLOTS)
+    return FullRingCapacityStats(
+        colsPerRow = colsPerRow,
+        fullThreeRowCards = totalCards,
+        radiusMeters = baseRadiusMeters,
+        stepDeg = stepDeg,
+    )
+}
+
 @Immutable
 private data class WatchlistLayoutCacheKey(
     val totalStocks: Int,
+    val cardLayout: Int,
     val frontMaxCols: Int,
     val cardScaleMilli: Int,
     val colGapHalfDp: Int,
@@ -205,6 +255,7 @@ private data class WeeklyCardChartData(
     val points: List<Float>,
     val dayBreaks: List<Int>,
     val preClose: Float?,
+    val isTrueWeeklySeries: Boolean = true,
 )
 
 private class FullSpaceDebateSceneHolder {
@@ -248,6 +299,19 @@ private class FullSpaceDebateSceneHolder {
     val watchlistSlotPosInit = BooleanArray(MAX_WATCHLIST_SLOTS)
     val watchlistSlotScale = FloatArray(MAX_WATCHLIST_SLOTS) { 1f }
     val watchlistSlotDragOffset = Array(MAX_WATCHLIST_SLOTS) { Vector3.ZERO }
+
+    // 性能：记录每张卡片最近一次实际写入引擎的变换，卡片静止到位后不再每帧重复写入
+    val watchlistSlotAppliedX = FloatArray(MAX_WATCHLIST_SLOTS)
+    val watchlistSlotAppliedY = FloatArray(MAX_WATCHLIST_SLOTS)
+    val watchlistSlotAppliedZ = FloatArray(MAX_WATCHLIST_SLOTS)
+    val watchlistSlotAppliedAngle = FloatArray(MAX_WATCHLIST_SLOTS)
+    val watchlistSlotAppliedPitch = FloatArray(MAX_WATCHLIST_SLOTS)
+    val watchlistSlotAppliedScale = FloatArray(MAX_WATCHLIST_SLOTS)
+    val watchlistSlotNeedsApply = BooleanArray(MAX_WATCHLIST_SLOTS) { true }
+
+    // 低耗动效：入场波浪（从正前方向两侧依次浮现）与点选轻弹，均为一次性，到位后零开销
+    val watchlistSlotRevealAtSec = FloatArray(MAX_WATCHLIST_SLOTS)
+    var lastPopSlotKey: String? = null
     var allocatedWatchlistSlotsCount: Int = 9
     var cachedWatchlistLayoutKey: WatchlistLayoutCacheKey? = null
     var cachedWatchlistPoses: Array<WatchlistSlotTargetPose> = emptyArray()
@@ -354,6 +418,10 @@ private class FullSpaceDebateSceneHolder {
     val tapDownTravelMmState = mutableIntStateOf(0)
     val tapTriggerCountState = mutableIntStateOf(0)
     val tapLastTriggerTravelMmState = mutableIntStateOf(0)
+
+    // 低频量化同步的实机世界尺度，供卡片精调台实时计算「当前尺寸满一圈张数」
+    val liveDpMicroMState = mutableIntStateOf(1430)
+    val liveAnchorDistMmState = mutableIntStateOf(1750)
 
     var stockDragDispatcher: ((Entity?, Offset3D) -> Unit)? = null
     var updateSub: Cancellable? = null
@@ -462,8 +530,10 @@ private class FullSpaceDebateSceneHolder {
             watchlistSlotPanelAttached[i] = false
             watchlistSlotInScene[i] = false
             watchlistSlotPosInit[i] = false
+            watchlistSlotNeedsApply[i] = true
             watchlistSlotDragOffset[i] = Vector3.ZERO
         }
+        lastPopSlotKey = null
         topHudEntity = null
         topHudAttached = false
         utilityHudEntity = null
@@ -536,14 +606,22 @@ fun FullSpaceDebateStageScreen() {
     var customFocusTag by remember(selectedStockSymbol) { mutableStateOf("") }
     var demoPreviewEnabled by remember { mutableStateOf(false) }
 
-    // 静默生效已固化的 82% 深暗 VST 环境压暗，并同步设置弹窗显隐标记
+    // 静默生效已固化的 82% 深暗 VST 环境压暗，并同步设置弹窗显隐与推演卡片样式选择
     holder.targetVstDimOpacity = 0.82f
     holder.showSettingsModalFlag = state.showSettingsModal
+    LaunchedEffect(state.debateCardLayout) {
+        DebateStageLayoutTuning.setWatchlistCardLayout(state.debateCardLayout)
+    }
 
-    // 确保自选股近一周走势数据在进入推演页时已完整并发拉取
-    LaunchedEffect(state.watchlist.size) {
-        if (state.watchlist.isNotEmpty() && state.watchlistWeeklyTrends.size < state.watchlist.size) {
-            WorkbenchStore.refreshWatchlistWeeklyTrends(forceFresh = false)
+    // 确保自选股实时盘口与近一周走势数据在进入推演页时 100% 补齐（覆盖最多 99 只全部卡片）
+    LaunchedEffect(state.watchlist.size, state.watchlistWeeklyTrends.size) {
+        if (state.watchlist.isNotEmpty()) {
+            if (state.watchlist.any { it.quote?.price == null || it.quote.changePct == null }) {
+                WorkbenchStore.refreshWatchlist(initialBoot = false, silent = true)
+            }
+            if (!state.hasAllWeeklyTrends()) {
+                WorkbenchStore.refreshWatchlistWeeklyTrends(forceFresh = false)
+            }
         }
     }
 
@@ -611,7 +689,7 @@ fun FullSpaceDebateStageScreen() {
     LaunchedEffect(displayWatchlistSlots.size) {
         val targetSlots = displayWatchlistSlots.size.coerceIn(1, MAX_WATCHLIST_SLOTS)
         while (allocatedWatchlistSlots < targetSlots) {
-            allocatedWatchlistSlots = min(targetSlots, allocatedWatchlistSlots + 12)
+            allocatedWatchlistSlots = min(targetSlots, allocatedWatchlistSlots + 6)
             if (allocatedWatchlistSlots < targetSlots) {
                 delay(16L)
             }
@@ -777,6 +855,11 @@ fun FullSpaceDebateStageScreen() {
     }
 
     DisposableEffect(activity) {
+        // 关键防遮挡：SpatialStubActivity 默认自带一块 2560×1440 的空白 2D 宿主 Window（位于 Z≈-1.50m），
+        // 若不设为 FLAG_NOT_TOUCHABLE，会悬在后方顶部导航栏 stage_top_hud（Z≈-1.76m）正前方拦截视线捏合射线！
+        // 严格仅设置 FLAG_NOT_TOUCHABLE（不触碰 FLAG_NOT_FOCUSABLE），各独立 AttachmentPanel 子表面触控 100% 正常。
+        activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+
         // 注意：绝不在 Full Space SpatialStubActivity 内调用 requestPermissions，
         // 避免新设备弹出 Shared Space 系统权限框时把 Stage 挂起到 background 且不触发 onDispose！
         startTrackingProviders()
@@ -789,6 +872,7 @@ fun FullSpaceDebateStageScreen() {
         val lifecycleObserver = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
+                    activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
                     startTrackingProviders()
                     WorkbenchStore.onHeadsetResumed()
                 }
@@ -809,6 +893,7 @@ fun FullSpaceDebateStageScreen() {
         activity?.lifecycle?.addObserver(lifecycleObserver)
 
         onDispose {
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
             activity?.lifecycle?.removeObserver(lifecycleObserver)
             runCatching { controllerProvider?.removeControllerActionListener(ctrlListener) }
             runCatching { hmdProvider?.stop() }
@@ -886,9 +971,30 @@ fun FullSpaceDebateStageScreen() {
         }
     }
 
+    fun closeNearDebateCards() {
+        val prevSym = selectedStockSymbol
+        holder.boxOutlineVisibleUntilMs = 0L
+        holder.downPressEngine.resetAll()
+        WorkbenchStore.setExpandedNearCardExplicit(null)
+        WorkbenchStore.clearFailedDebateRuns(prevSym)
+        selectedStockSymbol = null
+        selectedWatchlistSlotKey = null
+        holder.selectedSymbol = null
+        holder.selectedSlotKey = null
+        runCatching { audioPlayer.playSystem(SpatialSoundEffect.OpClose) }
+    }
+
     fun selectStockInFullSpace(realSymbol: String, slotKey: String = realSymbol) {
-        val wasOpen = selectedStockSymbol != null
-        val sameStock = selectedStockSymbol == realSymbol
+        if (selectedWatchlistSlotKey == slotKey && selectedStockSymbol == realSymbol) {
+            closeNearDebateCards()
+            return
+        }
+        val prevSym = selectedStockSymbol
+        val wasOpen = prevSym != null
+        val sameStock = prevSym == realSymbol
+        if (prevSym != null && !sameStock) {
+            WorkbenchStore.clearFailedDebateRuns(prevSym)
+        }
         WorkbenchStore.setExpandedNearCardExplicit(null)
         selectedStockSymbol = realSymbol
         selectedWatchlistSlotKey = slotKey
@@ -899,6 +1005,9 @@ fun FullSpaceDebateStageScreen() {
             WorkbenchStore.selectDebateFocusStock(realSymbol)
         }
         runCatching { audioPlayer.playSystem(SpatialSoundEffect.StateSelected) }
+    }
+    val latestSelectStock = rememberUpdatedState<(String, String) -> Unit> { sym, key ->
+        selectStockInFullSpace(realSymbol = sym, slotKey = key)
     }
 
     val pendingDeepLink by WorkbenchStore.pendingDeepLink.collectAsState()
@@ -918,17 +1027,6 @@ fun FullSpaceDebateStageScreen() {
                 WorkbenchStore.clearPendingDeepLink(req.nonce)
             }
         }
-    }
-
-    fun closeNearDebateCards() {
-        holder.boxOutlineVisibleUntilMs = 0L
-        holder.downPressEngine.resetAll()
-        WorkbenchStore.setExpandedNearCardExplicit(null)
-        selectedStockSymbol = null
-        selectedWatchlistSlotKey = null
-        holder.selectedSymbol = null
-        holder.selectedSlotKey = null
-        runCatching { audioPlayer.playSystem(SpatialSoundEffect.OpClose) }
     }
 
     var pendingAutoOpenReportForTuning by remember { mutableStateOf(false) }
@@ -962,7 +1060,7 @@ fun FullSpaceDebateStageScreen() {
     val stockPanelStyle = remember {
         AttachmentPanelStyle(
             backgroundMaterial = Material.None,
-            cornerRadius = 20.dp,
+            cornerRadius = 0.dp,
         )
     }
     val topTabBarPanelStyle = remember {
@@ -977,6 +1075,13 @@ fun FullSpaceDebateStageScreen() {
             cornerRadius = 16.dp,
         )
     }
+    // 近景推演卡面板裁切圆角与卡片本身圆角 (14dp) 严格一致，避免 16dp 裁切削掉卡片四角描边
+    val nearCardPanelStyle = remember {
+        AttachmentPanelStyle(
+            backgroundMaterial = Material.None,
+            cornerRadius = DESKTOP_CARD_RADIUS,
+        )
+    }
     val reportPanelStyle = remember {
         AttachmentPanelStyle(
             backgroundMaterial = Material.Thick,
@@ -985,31 +1090,30 @@ fun FullSpaceDebateStageScreen() {
         )
     }
 
-    val stockPanelSize = panelSize(STOCK_WIDGET_WIDTH, STOCK_WIDGET_HEIGHT)
+    val stockPanelSize = panelSize(STOCK_PANEL_ENVELOPE_WIDTH, STOCK_PANEL_ENVELOPE_HEIGHT)
     val nearCardPanelSize = panelSize(DESKTOP_CARD_WIDTH, DESKTOP_CARD_HEIGHT)
     val reportPanelSize = panelSize(REPORT_PANEL_WIDTH, REPORT_PANEL_HEIGHT)
 
-    val focusedSlotIdx = holder.focusedSlotIndexState.intValue
-    val handInHotzone = holder.handInHotzoneState.value
-    val tapFingerInBox = holder.tapFingerInBoxState.value
-    val tapTriggerFlash = holder.tapTriggerFlashState.value
-    val tapDownTravelMm = holder.tapDownTravelMmState.intValue
-    val tapTriggerCount = holder.tapTriggerCountState.intValue
-    val tapLastTriggerTravelMm = holder.tapLastTriggerTravelMmState.intValue
+    // 性能：翻页焦点 / 食指下压行程等高频状态不在此处读取，仅在近景卡片与标题栏面板内部读取，
+    // 避免每 2mm 行程变化都连带 39+ 张自选股卡片整体重组。
+
+    fun exitFullSpaceToWatchlist() {
+        holder.boxOutlineVisibleUntilMs = 0L
+        holder.downPressEngine.resetAll()
+        selectedStockSymbol = null
+        selectedWatchlistSlotKey = null
+        holder.selectedSymbol = null
+        holder.selectedSlotKey = null
+        runCatching { audioPlayer.playSystem(SpatialSoundEffect.OpClick) }
+        WorkbenchStore.switchToWatchlistTab(navigator)
+    }
 
     SpatialView(
-        modifier = Modifier
-            .fillMaxSize()
-            .pointerInput(context, holder, "stock-spatial-drag") {
-                detectSpatialDragGesture(
-                    context,
-                    targetedToEntity = TargetEntity.any { holder.findWatchlistSlotOwning(it) != null },
-                ) { event ->
-                    holder.stockDragDispatcher?.invoke(event.targetEntity, event.dragAmount)
-                }
-            },
+        modifier = Modifier.fillMaxSize(),
         attachments = {
             // 1A. 原位置保留的顶部 [ 自选 | 推演 ] 导航面板（与外部 CenterMarketScreen 1:1 同款同位置）
+            //     开启 triggerOnPressDown = true：即使先前点选过卡片使焦点停在卡片子窗口，首次捏合按下瞬间即可靠退出，
+            //     绝不受 WindowManager 跨子表面焦点转移（SPR-Page: rebuild page）影响；点「自选」或再点「推演」均可退出。
             AttachmentPanel(
                 id = "stage_top_hud",
                 style = topTabBarPanelStyle,
@@ -1018,10 +1122,11 @@ fun FullSpaceDebateStageScreen() {
                 SpatialDarkTopTabBar(
                     activeTab = SpatialTopTab.DEBATE,
                     isDebateRunning = state.activeDebateRun?.status == "RUNNING",
+                    triggerOnPressDown = true,
                     onSelectTab = { tab ->
                         when (tab) {
-                            SpatialTopTab.WATCHLIST -> WorkbenchStore.switchToWatchlistTab(navigator)
-                            SpatialTopTab.DEBATE -> Unit
+                            SpatialTopTab.WATCHLIST -> exitFullSpaceToWatchlist()
+                            SpatialTopTab.DEBATE -> exitFullSpaceToWatchlist()
                         }
                     },
                 )
@@ -1070,20 +1175,19 @@ fun FullSpaceDebateStageScreen() {
                         val isSelected = selectedWatchlistSlotKey == slotData.slotKey
                         val dimmedByOther = selectedWatchlistSlotKey != null && !isSelected
                         val itemRun = state.activeDebateRun?.takeIf { it.symbol == item.symbol }
+                        // 稳定的点击回调：同一槽位始终是同一个实例，数据未变的卡片可直接跳过重组
+                        val onCardClick = remember(slotData.slotKey, slotData.targetRealSymbol) {
+                            { latestSelectStock.value(slotData.targetRealSymbol, slotData.slotKey) }
+                        }
                         FloatingWatchlistStockSpatialCard(
                             item = item,
                             weeklyChart = slotData.chart,
-                            cardBgStyle = layoutTuningCfg.watchlistCardBgStyle,
+                            layoutCfg = layoutTuningCfg,
                             isSelected = isSelected,
                             isBackgrounded = dimmedByOther,
                             isBehindReport = anyReportOpen,
                             activeRun = itemRun,
-                            onClick = {
-                                selectStockInFullSpace(
-                                    realSymbol = slotData.targetRealSymbol,
-                                    slotKey = slotData.slotKey,
-                                )
-                            },
+                            onClick = onCardClick,
                         )
                     } else {
                         Spacer(modifier = Modifier.size(1.dp))
@@ -1098,20 +1202,21 @@ fun FullSpaceDebateStageScreen() {
                 alignment = AttachmentPanelComponent.Alignment.CENTER,
             ) {
                 if (selectedStockSymbol != null && nearCardItems.isNotEmpty()) {
+                    val focusedSlotIdx = holder.focusedSlotIndexState.intValue
                     NearFieldFloatingDeckHeader(
                         stockName = activeWatchlistItem?.name ?: selectedStockSymbol.orEmpty(),
                         symbol = selectedStockSymbol.orEmpty(),
                         isRunning = activeRunForSelected?.status == "RUNNING",
                         currentIndex = focusedSlotIdx.coerceIn(0, (nearCardItems.size - 1).coerceAtLeast(0)),
                         totalCount = nearCardItems.size,
-                        handInHotzone = handInHotzone,
+                        handInHotzone = holder.handInHotzoneState.value,
                         tapBoxVisible = AirFlickLiveTuning.config.tapBoxPersistentVisible,
-                        tapFingerInBox = tapFingerInBox,
-                        tapTriggerFlash = tapTriggerFlash,
-                        tapDownTravelMm = tapDownTravelMm,
+                        tapFingerInBox = holder.tapFingerInBoxState.value,
+                        tapTriggerFlash = holder.tapTriggerFlashState.value,
+                        tapDownTravelMm = holder.tapDownTravelMmState.intValue,
                         tapRequiredTravelMm = (AirFlickLiveTuning.config.tapDownTravelMeters * 1000f).roundToInt(),
-                        tapTriggerCount = tapTriggerCount,
-                        tapLastTriggerTravelMm = tapLastTriggerTravelMm,
+                        tapTriggerCount = holder.tapTriggerCountState.intValue,
+                        tapLastTriggerTravelMm = holder.tapLastTriggerTravelMmState.intValue,
                         onCloseDeck = { closeNearDebateCards() },
                     )
                 } else {
@@ -1123,13 +1228,13 @@ fun FullSpaceDebateStageScreen() {
             for (slotIdx in 0 until MAX_NEAR_CARD_SLOTS) {
                 val alphaState = holder.cardSlotAlphaStates[slotIdx]
                 val cardItem = nearCardItems.getOrNull(slotIdx)
-                val isCenterCard = slotIdx == focusedSlotIdx
                 AttachmentPanel(
                     id = "near_card_slot_$slotIdx",
-                    style = framelessStyle,
+                    style = nearCardPanelStyle,
                     size = nearCardPanelSize,
                     alignment = AttachmentPanelComponent.Alignment.CENTER,
                 ) {
+                    val isCenterCard = slotIdx == holder.focusedSlotIndexState.intValue
                     if (cardItem != null) {
                         Box(
                             modifier = Modifier
@@ -1546,9 +1651,18 @@ fun FullSpaceDebateStageScreen() {
                     setQuaternion(EulerAngles(0f, topYawDeg, 0f).toQuat())
                     scaleVector = Vector3(boardMatchedScale, boardMatchedScale, boardMatchedScale)
                 }
-                // 顶部导航栏右侧设置按钮（⚙）静置在同高度右侧，使用同一动态比例尺
+                // 顶部导航栏右侧设置按钮（⚙）沿同一偏航角切线方向静置在同高度右侧，与自选看板页 1:1 零跳动对齐
+                val topYawRad = Math.toRadians(topYawDeg.toDouble())
+                val utilRightX = cos(topYawRad).toFloat()
+                val utilRightZ = (-sin(topYawRad)).toFloat()
                 holder.utilityHudEntity?.components?.get(TransformComponent::class.java)?.apply {
-                    setPosition(Vector3((topXDp + 156f) * dpM, topYUpDp * dpM, topZDp * dpM))
+                    setPosition(
+                        Vector3(
+                            (topXDp + utilRightX * 156f) * dpM,
+                            topYUpDp * dpM,
+                            (topZDp + utilRightZ * 156f) * dpM,
+                        )
+                    )
                     setQuaternion(EulerAngles(0f, topYawDeg, 0f).toQuat())
                     scaleVector = Vector3(boardMatchedScale, boardMatchedScale, boardMatchedScale)
                 }
@@ -1585,6 +1699,14 @@ fun FullSpaceDebateStageScreen() {
 
                 // C2. 以用户水平锚点为中心、严格重力水平的 360° 空间卡片环绕基准系（θ=0° 处恰好与前方 galleryOriginPos 重合，>20 张时等距环绕用户四周）
                 val anchorDistMeters = holder.userDistanceToGalleryMeters.coerceIn(1.15f, 2.85f)
+                val qDpMicro = (dpM * 1_000_000f).roundToInt()
+                if (abs(holder.liveDpMicroMState.intValue - qDpMicro) >= 12) {
+                    holder.liveDpMicroMState.intValue = qDpMicro
+                }
+                val qDistMm = (anchorDistMeters * 1000f).roundToInt()
+                if (abs(holder.liveAnchorDistMmState.intValue - qDistMm) >= 15) {
+                    holder.liveAnchorDistMmState.intValue = qDistMm
+                }
                 val galleryYawRad = Math.toRadians(holder.galleryYawDeg.toDouble())
                 val ringCenterPos = Vector3(
                     holder.galleryOriginPos.x + sin(galleryYawRad).toFloat() * anchorDistMeters,
@@ -1596,13 +1718,14 @@ fun FullSpaceDebateStageScreen() {
                     setQuaternion(EulerAngles(0f, holder.galleryYawDeg, 0f).toQuat())
                 }
 
-                // 自选股 1..99 张交错空间排布：
+                // 自选股 1..126 张交错空间排布：
                 // - <= 20 张：严格锁定在正前方扇区内错缝交错排布（不向两侧/背后溢出）；
-                // - > 20 张（21..99 张）：自动以用户所在位置为圆心向左右及背后平滑扩展，形成等距错缝交错的环绕画廊。
+                // - > 20 张：自动以用户所在位置为圆心向左右及背后平滑扩展，形成等距错缝交错的环绕画廊。
                 val cardUserScale = layoutCfg.watchlistCardScale.coerceIn(0.55f, 1.60f)
-                val frontMaxCols = layoutCfg.watchlistMaxCols.coerceIn(3, 6)
+                val frontMaxCols = layoutCfg.watchlistMaxCols.coerceIn(3, 7)
                 val layoutCacheKey = WatchlistLayoutCacheKey(
                     totalStocks = totalStocks,
+                    cardLayout = layoutCfg.watchlistCardLayout,
                     frontMaxCols = frontMaxCols,
                     cardScaleMilli = (cardUserScale * 1000f).roundToInt(),
                     colGapHalfDp = (layoutCfg.watchlistColGapDp * 2f).roundToInt(),
@@ -1644,6 +1767,7 @@ fun FullSpaceDebateStageScreen() {
                     if (!holder.watchlistSlotInScene[slotIdx]) {
                         cardsRingRoot.addChild(wrapEnt)
                         holder.watchlistSlotInScene[slotIdx] = true
+                        holder.watchlistSlotNeedsApply[slotIdx] = true
                     }
 
                     val pose = poses[slotIdx]
@@ -1658,9 +1782,8 @@ fun FullSpaceDebateStageScreen() {
                         else -> 0f
                     }
                     val slotRadius = (pose.baseRadiusMeters - radialPullCloserDp * dpM).coerceAtLeast(0.75f)
-                    val breatheY = sin((holder.elapsedSec * 1.20f + slotIdx * 0.77f).toDouble()).toFloat() * 0.0016f
                     val dragOff = holder.watchlistSlotDragOffset[slotIdx]
-                    val targetY = pose.localY + breatheY
+                    val targetY = pose.localY
                     val targetScale = holder.stockBaseScale * cardUserScale * when {
                         holder.hasReportOpen && inFrontReportCone -> 0.94f
                         isFocusedStock -> 1.04f
@@ -1671,12 +1794,21 @@ fun FullSpaceDebateStageScreen() {
                     // 沿柱面极坐标 (angle, radius, y) 插值滑行，切换 20->99 环绕时卡片沿圆周丝滑环绕展开，绝不穿脸横切
                     val lerpT = (dt * 11f).coerceAtMost(1f)
                     if (!holder.watchlistSlotPosInit[slotIdx]) {
+                        // 入场波浪：从稍远处、极小尺寸起始，按偏离正前方的角度依次浮现
                         holder.watchlistSlotCurAngleDeg[slotIdx] = pose.angleDeg
-                        holder.watchlistSlotCurRadius[slotIdx] = slotRadius
-                        holder.watchlistSlotCurY[slotIdx] = targetY
-                        holder.watchlistSlotScale[slotIdx] = targetScale
+                        holder.watchlistSlotCurRadius[slotIdx] = slotRadius + 0.10f
+                        holder.watchlistSlotCurY[slotIdx] = targetY - 0.02f
+                        holder.watchlistSlotScale[slotIdx] = targetScale * 0.001f
+                        holder.watchlistSlotRevealAtSec[slotIdx] = holder.elapsedSec +
+                            (min(abs(pose.angleDeg), 180f) / 180f) * 0.45f + (slotIdx % 3) * 0.03f
                         holder.watchlistSlotPosInit[slotIdx] = true
-                    } else {
+                        holder.watchlistSlotNeedsApply[slotIdx] = true
+                    } else if (holder.elapsedSec >= holder.watchlistSlotRevealAtSec[slotIdx]) {
+                        // 点选轻弹：选中瞬间放大到 1.08 倍后自然回落到选中尺寸
+                        if (isFocusedStock && holder.lastPopSlotKey != slotKey) {
+                            holder.lastPopSlotKey = slotKey
+                            holder.watchlistSlotScale[slotIdx] = targetScale * 1.08f
+                        }
                         val curAng = holder.watchlistSlotCurAngleDeg[slotIdx]
                         holder.watchlistSlotCurAngleDeg[slotIdx] = wrapSignedDeg180(
                             curAng + shortestAngleDeltaDeg(curAng, pose.angleDeg) * lerpT
@@ -1690,26 +1822,44 @@ fun FullSpaceDebateStageScreen() {
                     val curAngRad = Math.toRadians(curAngDeg.toDouble())
                     val curRad = holder.watchlistSlotCurRadius[slotIdx]
                     val curY = holder.watchlistSlotCurY[slotIdx]
-                    val finalPos = Vector3(
-                        curRad * sin(curAngRad).toFloat() + dragOff.x,
-                        curY + dragOff.y,
-                        -curRad * cos(curAngRad).toFloat() + dragOff.z,
-                    )
+                    val fx = curRad * sin(curAngRad).toFloat() + dragOff.x
+                    val fy = curY + dragOff.y
+                    val fz = -curRad * cos(curAngRad).toFloat() + dragOff.z
 
                     val dyFromEye = curY - eyeYInRing
                     val localPitchDeg = (
                         Math.toDegrees(atan2(dyFromEye.toDouble(), curRad.toDouble())).toFloat() * 0.34f
                     ).coerceIn(-13f, 9f)
-                    val yawQuat = EulerAngles(0f, -curAngDeg, 0f).toQuat()
-                    val pitchQuat = EulerAngles(localPitchDeg, 0f, 0f).toQuat()
-                    val finalQuat = mulQuat(yawQuat, pitchQuat)
-
                     val finalScale = holder.watchlistSlotScale[slotIdx]
-                    wrapEnt.components[TransformComponent::class.java]?.apply {
-                        setPosition(finalPos)
-                        setQuaternion(finalQuat)
-                        scaleVector = Vector3(finalScale, finalScale, finalScale)
+
+                    // 卡片已静止到位（位移 < 0.4mm、角度 < 0.05°、俯仰 < 0.25°、缩放 < 0.08%）时跳过写入
+                    val needApply = holder.watchlistSlotNeedsApply[slotIdx] ||
+                        abs(fx - holder.watchlistSlotAppliedX[slotIdx]) > 0.0004f ||
+                        abs(fy - holder.watchlistSlotAppliedY[slotIdx]) > 0.0004f ||
+                        abs(fz - holder.watchlistSlotAppliedZ[slotIdx]) > 0.0004f ||
+                        abs(curAngDeg - holder.watchlistSlotAppliedAngle[slotIdx]) > 0.05f ||
+                        abs(localPitchDeg - holder.watchlistSlotAppliedPitch[slotIdx]) > 0.25f ||
+                        abs(finalScale - holder.watchlistSlotAppliedScale[slotIdx]) > 0.0008f
+                    if (needApply) {
+                        val yawQuat = EulerAngles(0f, -curAngDeg, 0f).toQuat()
+                        val pitchQuat = EulerAngles(localPitchDeg, 0f, 0f).toQuat()
+                        val finalQuat = mulQuat(yawQuat, pitchQuat)
+                        wrapEnt.components[TransformComponent::class.java]?.apply {
+                            setPosition(Vector3(fx, fy, fz))
+                            setQuaternion(finalQuat)
+                            scaleVector = Vector3(finalScale, finalScale, finalScale)
+                        }
+                        holder.watchlistSlotAppliedX[slotIdx] = fx
+                        holder.watchlistSlotAppliedY[slotIdx] = fy
+                        holder.watchlistSlotAppliedZ[slotIdx] = fz
+                        holder.watchlistSlotAppliedAngle[slotIdx] = curAngDeg
+                        holder.watchlistSlotAppliedPitch[slotIdx] = localPitchDeg
+                        holder.watchlistSlotAppliedScale[slotIdx] = finalScale
+                        holder.watchlistSlotNeedsApply[slotIdx] = false
                     }
+                }
+                if (holder.selectedSlotKey == null) {
+                    holder.lastPopSlotKey = null
                 }
 
                 // D. 推进「开掌悬空轻拂」翻页引擎 + 「食指入盒下压触发」状态机 + 点击包围盒渲染
@@ -1797,19 +1947,20 @@ fun FullSpaceDebateStageScreen() {
                     val gazePitchDeg = Math.toDegrees(atan2(cfg.deckBelowEyeMeters.toDouble(), centerDist.toDouble())).toFloat()
                     val deckPitchDeg = (gazePitchDeg * 0.70f).coerceIn(-28f, -8f)
                     val pitchUpRad = Math.toRadians((-deckPitchDeg).toDouble())
-                    val hdrPlaneOffset = 0.094
+                    val hdrPlaneOffset = 0.106
                     val hdrY = (hdrPlaneOffset * cos(pitchUpRad)).toFloat()
                     val hdrZ = cfg.focusForwardPopMeters - (hdrPlaneOffset * sin(pitchUpRad)).toFloat()
+                    val hdrPitchDeg = (deckPitchDeg * 0.50f).coerceIn(-14f, -4f)
 
                     holder.nearHeaderEntity?.let { hdrEnt ->
                         if (!holder.nearHeaderAttached) {
                             nearDeckRoot.addChild(hdrEnt)
                             holder.nearHeaderAttached = true
                         }
-                        val hdrScale = (holder.nearCardBaseScale * 0.56f * (0.90f + 0.10f * reveal)).coerceAtLeast(0.01f)
+                        val hdrScale = (holder.nearCardBaseScale * 0.74f * (0.90f + 0.10f * reveal)).coerceAtLeast(0.01f)
                         hdrEnt.components[TransformComponent::class.java]?.apply {
                             setPosition(Vector3(0f, hdrY, hdrZ))
-                            setQuaternion(EulerAngles(deckPitchDeg, 0f, 0f).toQuat())
+                            setQuaternion(EulerAngles(hdrPitchDeg, 0f, 0f).toQuat())
                             scaleVector = Vector3(hdrScale, hdrScale, hdrScale)
                         }
                     }
@@ -2648,16 +2799,14 @@ private fun HudActionCapsule(
 }
 
 /**
- * 与顶部 [ 自选 | 推演 ] 导航栏同底色（`Color(0xF81C1C1E)` + `AppColors.borderStrong`）的自选股票空间卡片（272 × 156 dp）：
- * - 背底：1:1 对齐顶部 SpatialDarkTopTabBar 的 `#1C1C1E` 苹果暗色炭灰底色与 `borderStrong` 细描边，彻底统一舞台视觉语言；
- * - 头部：左侧上下紧凑展示「股票名称 + 等宽股票代码」，右侧展示「等宽现价 + 半透红/绿微光 周 ±X.XX% 胶囊」；
- * - 曲线：保形单调三次贝塞尔平滑周走势曲线 + 柔和垂直渐隐底光 + 两根极清淡低饱和支撑/压力细虚线。
+ * 支持 3 套可选精致空间布局 (`L1 经典全景` / `L2 极简横条` / `L3 海报方卡`) 的自选股票空间卡片：
+ * 固定挂载于 `280 × 180 dp` 无框透明宿主画布中心，切换布局时触发 `0` 次底层 Swapchain Resize。
  */
 @Composable
 private fun FloatingWatchlistStockSpatialCard(
     item: WatchlistItem,
     weeklyChart: WeeklyCardChartData?,
-    cardBgStyle: Int = 0,
+    layoutCfg: DebateStageLayoutConfig,
     isSelected: Boolean,
     isBackgrounded: Boolean,
     isBehindReport: Boolean = false,
@@ -2680,12 +2829,28 @@ private fun FloatingWatchlistStockSpatialCard(
     val pressScale by animateFloatAsState(
         targetValue = when {
             isPressed -> 0.975f
-            isHovered -> 1.022f
+            isHovered -> 1.024f
             else -> 1.0f
         },
         animationSpec = tween(140, easing = STAGE_EASE_OUT),
         label = "stockCardScale",
     )
+
+    // 低耗动效：行情刷新且价格变动时，卡片底色轻闪一下（涨红 / 跌绿，1.1 秒淡出）。
+    // 闪光只在绘制阶段读取，不触发重组；价格不变的卡片零开销。
+    val priceNow = item.quote?.price
+    val lastPriceRef = remember { doubleArrayOf(Double.NaN) }
+    val flashUpRef = remember { booleanArrayOf(true) }
+    val priceFlash = remember { Animatable(0f) }
+    LaunchedEffect(priceNow) {
+        val prev = lastPriceRef[0]
+        if (priceNow != null) lastPriceRef[0] = priceNow
+        if (priceNow != null && !prev.isNaN() && abs(priceNow - prev) > 1e-6) {
+            flashUpRef[0] = priceNow > prev
+            priceFlash.snapTo(1f)
+            priceFlash.animateTo(0f, tween(1100, easing = STAGE_EASE_OUT))
+        }
+    }
 
     val morandiAccent = marketScreenAccentColor(0)
     val weekPred: CorridorOverlay? = item.currentWeekPrediction
@@ -2694,12 +2859,17 @@ private fun FloatingWatchlistStockSpatialCard(
     val hasWeekSrOverlay = weekPred != null && (resPrice != null || supPrice != null)
 
     val pts = weeklyChart?.points.orEmpty()
+    val hasTrueWeekly = weeklyChart?.isTrueWeeklySeries == true
     val weekBasePrice = weeklyChart?.preClose?.takeIf { it > 0f } ?: pts.firstOrNull()?.takeIf { it > 0f }
     val weekLatestPrice = item.quote?.price?.takeIf { it > 0.0 }?.toFloat() ?: pts.lastOrNull()?.takeIf { it > 0f }
-    val weeklyChangePct: Double? = if (weekBasePrice != null && weekLatestPrice != null && weekBasePrice > 0f) {
+    val weeklyChangePct: Double? = if (hasTrueWeekly && weekBasePrice != null && weekLatestPrice != null && weekBasePrice > 0f) {
+        ((weekLatestPrice - weekBasePrice) / weekBasePrice * 100.0f).toDouble()
+    } else if (item.quote?.changePct != null) {
+        item.quote.changePct
+    } else if (weekBasePrice != null && weekLatestPrice != null && weekBasePrice > 0f) {
         ((weekLatestPrice - weekBasePrice) / weekBasePrice * 100.0f).toDouble()
     } else {
-        item.quote?.changePct
+        null
     }
 
     val pctVal = weeklyChangePct ?: 0.0
@@ -2709,229 +2879,659 @@ private fun FloatingWatchlistStockSpatialCard(
         else -> Color(0xFFB4B6C2)
     }
 
-    val cardBgColor = when (cardBgStyle) {
+    val baseRgb = when (layoutCfg.watchlistCardBgStyle) {
         1 -> {
-            // 微透顶栏同色玻璃（亮度补偿后与 #1C1C1E 顶栏视觉同色且微透空间层次）
+            // T2 炭灰磨砂 (#1C1C1E 经典顶栏同色)
             when {
-                isSelected -> Color(0xEB2A2D36)
-                isHovered -> Color(0xE6252529)
-                else -> Color(0xDE202023)
+                isSelected -> Color(0xFF282B34)
+                isHovered -> Color(0xFF242429)
+                else -> Color(0xFF1C1C1E)
             }
         }
         2 -> {
-            // 稍亮一档的深灰炭面 (#28282B)
+            // T3 冷钢深蓝 (#171B24 空间微冷金属玻璃)
             when {
-                isSelected -> Color(0xFA323540)
-                isHovered -> Color(0xF82E2E33)
-                else -> Color(0xF628282B)
+                isSelected -> Color(0xFF232938)
+                isHovered -> Color(0xFF1E2330)
+                else -> Color(0xFF171B24)
+            }
+        }
+        3 -> {
+            // T4 暖调石墨 (#232327 柔和暖灰)
+            when {
+                isSelected -> Color(0xFF30313A)
+                isHovered -> Color(0xFF2A2A30)
+                else -> Color(0xFF232327)
             }
         }
         else -> {
-            // 默认：与顶部 [ 自选 | 推演 ] 同色系 (#1C1C1E) 的通透空间磨砂暗底（降低不透明度让空间环境自然透出，同时保持文字曲线高对比）
+            // T1 曜石纯黑 (#131316 visionOS 高对比通透深黑玻璃)
             when {
-                isSelected -> Color(0xCC272A33)
-                isHovered -> Color(0xBE232327)
-                else -> Color(0xA81C1C1E)
+                isSelected -> Color(0xFF20232C)
+                isHovered -> Color(0xFF1B1C22)
+                else -> Color(0xFF131316)
             }
         }
     }
+    val userOpacity = layoutCfg.watchlistCardOpacity.coerceIn(0.15f, 1.00f)
+    val effectiveBgAlpha = when {
+        isSelected -> (userOpacity + 0.08f).coerceAtMost(1.0f)
+        isHovered -> (userOpacity + 0.04f).coerceAtMost(1.0f)
+        else -> userOpacity
+    }
+    val cardBgColor = baseRgb.copy(alpha = effectiveBgAlpha)
 
-    val shape = RoundedCornerShape(20.dp)
-    val borderColor = when {
-        isSelected -> morandiAccent.copy(alpha = 0.85f)
-        isHovered -> Color(0x52FFFFFF)
-        else -> AppColors.borderStrong // 与顶部 SpatialDarkTopTabBar 完全一致的 1.dp AppColors.borderStrong
+    val cornerDp = layoutCfg.watchlistCardCornerDp.coerceIn(10f, 28f).dp
+    val shape = RoundedCornerShape(cornerDp)
+    val borderStyle = layoutCfg.watchlistCardBorderStyle
+    val borderBrush: Brush? = when {
+        isSelected -> Brush.verticalGradient(
+            colors = listOf(morandiAccent.copy(alpha = 0.95f), morandiAccent.copy(alpha = 0.55f))
+        )
+        isHovered -> Brush.verticalGradient(
+            colors = listOf(Color(0x66FFFFFF), Color(0x28FFFFFF))
+        )
+        borderStyle == 0 -> Brush.verticalGradient(
+            // B1 顶部玻璃微高光边：上缘清亮细高光，向下自然渐隐，赋予卡片立体玻璃厚度感
+            colors = listOf(Color(0x45FFFFFF), Color(0x18FFFFFF), Color(0x0DFFFFFF))
+        )
+        borderStyle == 1 -> Brush.verticalGradient(
+            colors = listOf(AppColors.borderStrong, AppColors.borderStrong)
+        )
+        else -> null
+    }
+    val borderWidth = when {
+        isSelected -> 1.5.dp
+        borderStyle == 0 -> 1.dp
+        borderStyle == 1 -> 0.85.dp
+        else -> 0.dp
     }
 
     val livePriceText = (item.quote?.price ?: weekLatestPrice?.toDouble())?.let { p ->
         String.format(Locale.US, "%.2f", p)
     } ?: "--"
+    val isRunning = activeRun != null && activeRun.status == "RUNNING"
+    val (layoutWVal, layoutHVal) = watchlistCardBaseDimensionsDp(layoutCfg.watchlistCardLayout)
 
     Box(
-        modifier = Modifier
-            .size(width = STOCK_WIDGET_WIDTH, height = STOCK_WIDGET_HEIGHT)
-            .graphicsLayer {
-                alpha = contentAlpha
-                scaleX = pressScale
-                scaleY = pressScale
-            }
-            .clip(shape)
-            .background(cardBgColor)
-            .border(if (isSelected) 1.5.dp else 1.dp, borderColor, shape)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick,
-            )
-            .semantics { contentDescription = "自选空间组件 ${item.name} ${item.symbol}" },
+        modifier = Modifier.size(width = STOCK_PANEL_ENVELOPE_WIDTH, height = STOCK_PANEL_ENVELOPE_HEIGHT),
+        contentAlignment = Alignment.Center,
     ) {
-        // 顶部金融信息栏：左侧「股票名称 + 股票代码」，右侧「现价 + 周 ±X.XX% 胶囊」
-        Row(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.TopCenter)
-                .padding(start = 16.dp, end = 14.dp, top = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .size(width = layoutWVal.dp, height = layoutHVal.dp)
+                .graphicsLayer {
+                    alpha = contentAlpha
+                    scaleX = pressScale
+                    scaleY = pressScale
+                }
+                .clip(shape)
+                .background(cardBgColor)
+                .drawBehind {
+                    val flashA = priceFlash.value
+                    if (flashA > 0.01f) {
+                        drawRect(
+                            color = (if (flashUpRef[0]) Color(0xFFFF5E68) else Color(0xFF32DF8D))
+                                .copy(alpha = 0.20f * flashA),
+                        )
+                    }
+                    // 极克制的顶部微弧柱面高光晕染（提升暗场玻璃精致感，绝不干扰曲线读数）
+                    if (borderStyle == 0) {
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(Color(0x12FFFFFF), Color.Transparent),
+                                startY = 0f,
+                                endY = size.height * 0.36f,
+                            )
+                        )
+                    }
+                }
+                .then(
+                    if (borderBrush != null && borderWidth > 0.dp) {
+                        Modifier.border(borderWidth, borderBrush, shape)
+                    } else {
+                        Modifier
+                    }
+                )
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = onClick,
+                )
+                .semantics { contentDescription = "自选空间组件 ${item.name} ${item.symbol}" },
         ) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(1.5.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Text(
-                        text = item.name,
-                        style = PicoTheme.typography.titleSmall.copy(
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                        color = AppColors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (activeRun != null && activeRun.status == "RUNNING") {
+            when (layoutCfg.watchlistCardLayout) {
+                // =========================================================================
+                // L2 · 极简横条 (264 × 96 dp)：左名码 · 中悬浮微曲线 · 右现价叠胶囊（纤薄轻盈）
+                // =========================================================================
+                1 -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 15.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(0.37f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Text(
+                                    text = item.name,
+                                    style = PicoTheme.typography.titleSmall.copy(
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = AppColors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (isRunning) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(5.5.dp)
+                                            .clip(CircleShape)
+                                            .background(AppColors.accentBlue)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = item.symbol,
+                                style = PicoTheme.typography.bodyTiny.copy(
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontFamily = FontFamily.Monospace,
+                                ),
+                                color = AppColors.textMuted,
+                                maxLines = 1,
+                            )
+                        }
+
                         Box(
                             modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(AppColors.accentBlue)
-                        )
-                    }
-                }
-                Text(
-                    text = item.symbol,
-                    style = PicoTheme.typography.bodyTiny.copy(
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        fontFamily = FontFamily.Monospace,
-                    ),
-                    color = AppColors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+                                .weight(0.31f)
+                                .height(42.dp)
+                                .padding(horizontal = 6.dp),
+                        ) {
+                            RefinedWeeklyCurveCanvas(
+                                pts = pts,
+                                preClose = weekBasePrice,
+                                trendColor = trendColor,
+                                hasWeekSrOverlay = hasWeekSrOverlay,
+                                resPrice = resPrice,
+                                supPrice = supPrice,
+                                showEndpointDot = false,
+                                compactStroke = true,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                Text(
-                    text = livePriceText,
-                    style = PicoTheme.typography.labelLarge.copy(
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace,
-                    ),
-                    color = AppColors.textPrimary,
-                    maxLines = 1,
-                )
-                WeeklyChangePill(pctValue = weeklyChangePct)
-            }
-        }
-
-        // 平滑周走势曲线 + 两根极清淡支撑/压力细虚线
-        if (pts.size >= 2) {
-            Canvas(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(start = 16.dp, end = 16.dp, top = 50.dp, bottom = 13.dp),
-            ) {
-                val smoothPts = smoothWeeklySeriesForCard(pts)
-                var rawMin = smoothPts.minOrNull() ?: 0f
-                var rawMax = smoothPts.maxOrNull() ?: 1f
-                if (hasWeekSrOverlay) {
-                    if (supPrice != null) rawMin = min(rawMin, supPrice)
-                    if (resPrice != null) rawMax = max(rawMax, resPrice)
-                }
-                val baseSpan = (rawMax - rawMin).takeIf { it > 1e-4f } ?: (max(abs(rawMax) * 0.02f, 0.1f))
-                val pad = baseSpan * 0.18f
-                val yMin = rawMin - pad
-                val yMax = rawMax + pad
-                val ySpan = (yMax - yMin).coerceAtLeast(1e-4f)
-
-                fun mapY(priceVal: Float): Float {
-                    val norm = ((priceVal - yMin) / ySpan).coerceIn(0f, 1f)
-                    return size.height * (1f - norm)
-                }
-
-                // 1. 两根克制极淡的细虚线（压力线 / 支撑线）
-                if (hasWeekSrOverlay) {
-                    val softDash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
-                    resPrice?.let { rp ->
-                        val yRes = mapY(rp)
-                        drawLine(
-                            color = Color(0xFFFF9EA3).copy(alpha = 0.22f),
-                            start = Offset(0f, yRes),
-                            end = Offset(size.width, yRes),
-                            strokeWidth = 0.95.dp.toPx(),
-                            pathEffect = softDash,
-                        )
-                    }
-                    supPrice?.let { sp ->
-                        val ySup = mapY(sp)
-                        drawLine(
-                            color = Color(0xFF8AE6B8).copy(alpha = 0.22f),
-                            start = Offset(0f, ySup),
-                            end = Offset(size.width, ySup),
-                            strokeWidth = 0.95.dp.toPx(),
-                            pathEffect = softDash,
-                        )
+                        Column(
+                            modifier = Modifier.weight(0.32f),
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = livePriceText,
+                                style = PicoTheme.typography.labelLarge.copy(
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                ),
+                                color = AppColors.textPrimary,
+                                maxLines = 1,
+                            )
+                            WeeklyChangePill(pctValue = weeklyChangePct, showWeekPrefix = false)
+                        }
                     }
                 }
 
-                // 2. 保形单调三次平滑曲线 + 柔和渐隐面积填充
-                val nPts = smoothPts.size
-                val stepX = size.width / (nPts - 1).toFloat()
-                val xs = FloatArray(nPts) { i -> i * stepX }
-                val ys = FloatArray(nPts) { i -> mapY(smoothPts[i]) }
+                // =========================================================================
+                // L3 · 海报方卡 (216 × 168 dp)：visionOS 小组件大字现价 + 底部满出血柔和波浪曲线
+                // =========================================================================
+                2 -> {
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 15.dp, end = 14.dp, top = 13.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f).padding(end = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(
+                                            text = item.name,
+                                            style = PicoTheme.typography.titleSmall.copy(
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            ),
+                                            color = AppColors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (isRunning) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(5.5.dp)
+                                                    .clip(CircleShape)
+                                                    .background(AppColors.accentBlue)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = item.symbol,
+                                        style = PicoTheme.typography.bodyTiny.copy(
+                                            fontSize = 10.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                        ),
+                                        color = AppColors.textMuted,
+                                        maxLines = 1,
+                                    )
+                                }
+                                WeeklyChangePill(pctValue = weeklyChangePct, showWeekPrefix = false)
+                            }
 
-                val (strokePath, fillPath) = buildMonotoneCubicPaths(xs, ys, size.height)
-                val lastX = xs[nPts - 1]
-                val lastY = ys[nPts - 1]
-                val peakY = ys.minOrNull() ?: 0f
+                            Text(
+                                text = livePriceText,
+                                style = PicoTheme.typography.headlineSmall.copy(
+                                    fontSize = 22.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                ),
+                                color = AppColors.textPrimary,
+                                maxLines = 1,
+                            )
+                        }
 
-                drawPath(
-                    path = fillPath,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            trendColor.copy(alpha = 0.21f),
-                            trendColor.copy(alpha = 0.04f),
-                            Color.Transparent,
-                        ),
-                        startY = peakY,
-                        endY = size.height,
-                    ),
-                )
-                drawPath(
-                    path = strokePath,
-                    color = trendColor.copy(alpha = 0.15f),
-                    style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
-                )
-                drawPath(
-                    path = strokePath,
-                    color = trendColor,
-                    style = Stroke(width = 1.85.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
-                )
+                        RefinedWeeklyCurveCanvas(
+                            pts = pts,
+                            preClose = weekBasePrice,
+                            trendColor = trendColor,
+                            hasWeekSrOverlay = hasWeekSrOverlay,
+                            resPrice = resPrice,
+                            supPrice = supPrice,
+                            showEndpointDot = false,
+                            edgeToEdgeBleed = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(68.dp),
+                        )
+                    }
+                }
 
-                // 单点微光尾珠
-                drawCircle(
-                    color = trendColor.copy(alpha = 0.22f),
-                    radius = 4.2.dp.toPx(),
-                    center = Offset(lastX, lastY),
-                )
-                drawCircle(
-                    color = trendColor,
-                    radius = 2.15.dp.toPx(),
-                    center = Offset(lastX, lastY),
-                )
+                // =========================================================================
+                // L4 · 投研精巧 (260 × 136 dp)：细分割线专业表头 + 推演走廊底纹与右缘高低微刻度
+                // =========================================================================
+                3 -> {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f).padding(end = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = item.name,
+                                    style = PicoTheme.typography.titleSmall.copy(
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = AppColors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(Color(0x16FFFFFF))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                ) {
+                                    Text(
+                                        text = item.symbol,
+                                        style = PicoTheme.typography.bodyTiny.copy(
+                                            fontSize = 9.8.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                        ),
+                                        color = AppColors.textSecondary,
+                                    )
+                                }
+                            }
+
+                            val pctTxt = if (weeklyChangePct == null) "--" else String.format(Locale.US, "%+.2f%%", weeklyChangePct)
+                            Row(
+                                verticalAlignment = Alignment.Bottom,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = livePriceText,
+                                    style = PicoTheme.typography.labelLarge.copy(
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                    ),
+                                    color = AppColors.textPrimary,
+                                )
+                                Text(
+                                    text = pctTxt,
+                                    style = PicoTheme.typography.bodyTiny.copy(
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                    ),
+                                    color = trendColor,
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(0.6.dp)
+                                .background(Color(0x1AFFFFFF))
+                        )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(start = 14.dp, end = 12.dp, top = 8.dp, bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RefinedWeeklyCurveCanvas(
+                                pts = pts,
+                                preClose = weekBasePrice,
+                                trendColor = trendColor,
+                                hasWeekSrOverlay = hasWeekSrOverlay,
+                                resPrice = resPrice,
+                                supPrice = supPrice,
+                                drawCorridorBand = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight(),
+                            )
+                            if (pts.size >= 2) {
+                                val hiVal = resPrice ?: pts.maxOrNull()
+                                val loVal = supPrice ?: pts.minOrNull()
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .padding(start = 8.dp),
+                                    verticalArrangement = Arrangement.SpaceBetween,
+                                    horizontalAlignment = Alignment.End,
+                                ) {
+                                    Text(
+                                        text = hiVal?.let { String.format(Locale.US, "%.2f", it) } ?: "--",
+                                        style = PicoTheme.typography.bodyTiny.copy(
+                                            fontSize = 9.5.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                        ),
+                                        color = if (resPrice != null) Color(0xB3FF9EA3) else AppColors.textMuted,
+                                    )
+                                    Text(
+                                        text = loVal?.let { String.format(Locale.US, "%.2f", it) } ?: "--",
+                                        style = PicoTheme.typography.bodyTiny.copy(
+                                            fontSize = 9.5.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                        ),
+                                        color = if (supPrice != null) Color(0xB38AE6B8) else AppColors.textMuted,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // =========================================================================
+                // L1 · 经典全景 (268 × 148 dp)：精致升级版全景卡（微基准点线 + 顶部玻璃高光 + 柔光尾珠）
+                // =========================================================================
+                else -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopCenter)
+                            .padding(start = 16.dp, end = 14.dp, top = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(1.5.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Text(
+                                    text = item.name,
+                                    style = PicoTheme.typography.titleSmall.copy(
+                                        fontSize = 14.8.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = AppColors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (isRunning) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(AppColors.accentBlue)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = item.symbol,
+                                style = PicoTheme.typography.bodyTiny.copy(
+                                    fontSize = 10.2.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontFamily = FontFamily.Monospace,
+                                ),
+                                color = AppColors.textMuted,
+                                maxLines = 1,
+                            )
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            Text(
+                                text = livePriceText,
+                                style = PicoTheme.typography.labelLarge.copy(
+                                    fontSize = 15.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                ),
+                                color = AppColors.textPrimary,
+                                maxLines = 1,
+                            )
+                            WeeklyChangePill(pctValue = weeklyChangePct, showWeekPrefix = hasTrueWeekly)
+                        }
+                    }
+
+                    RefinedWeeklyCurveCanvas(
+                        pts = pts,
+                        preClose = weekBasePrice,
+                        trendColor = trendColor,
+                        hasWeekSrOverlay = hasWeekSrOverlay,
+                        resPrice = resPrice,
+                        supPrice = supPrice,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(start = 16.dp, end = 16.dp, top = 50.dp, bottom = 12.dp),
+                    )
+                }
             }
         }
     }
+}
+
+@Composable
+private fun RefinedWeeklyCurveCanvas(
+    pts: List<Float>,
+    preClose: Float?,
+    trendColor: Color,
+    hasWeekSrOverlay: Boolean,
+    resPrice: Float?,
+    supPrice: Float?,
+    modifier: Modifier = Modifier,
+    showEndpointDot: Boolean = true,
+    compactStroke: Boolean = false,
+    edgeToEdgeBleed: Boolean = false,
+    drawCorridorBand: Boolean = false,
+) {
+    if (pts.size < 2) return
+    // 性能：平滑序列只在数据变化时计算一次；路径/画笔在 drawWithCache 中按尺寸缓存，
+    // 悬停、透明度动画或无关重组触发的重绘直接复用，不再重复抽样与贝塞尔建模。
+    val smoothPts = remember(pts) { smoothWeeklySeriesForCard(pts) }
+    val cachedModifier = remember(
+        modifier, smoothPts, preClose, trendColor, hasWeekSrOverlay, resPrice, supPrice,
+        showEndpointDot, compactStroke, edgeToEdgeBleed, drawCorridorBand,
+    ) {
+        modifier.drawWithCache {
+            var rawMin = smoothPts.minOrNull() ?: 0f
+            var rawMax = smoothPts.maxOrNull() ?: 1f
+            if (preClose != null && preClose > 0f) {
+                rawMin = min(rawMin, preClose)
+                rawMax = max(rawMax, preClose)
+            }
+            if (hasWeekSrOverlay) {
+                if (supPrice != null) rawMin = min(rawMin, supPrice)
+                if (resPrice != null) rawMax = max(rawMax, resPrice)
+            }
+            val baseSpan = (rawMax - rawMin).takeIf { it > 1e-4f } ?: (max(abs(rawMax) * 0.02f, 0.1f))
+            val pad = baseSpan * if (edgeToEdgeBleed) 0.22f else 0.16f
+            val yMin = rawMin - pad
+            val yMax = rawMax + pad
+            val ySpan = (yMax - yMin).coerceAtLeast(1e-4f)
+            val h = size.height
+            val w = size.width
+
+            fun mapY(priceVal: Float): Float {
+                val norm = ((priceVal - yMin) / ySpan).coerceIn(0f, 1f)
+                return h * (1f - norm)
+            }
+
+            // 0. L4 投研走廊微淡区间底纹 + 基准昨收细微点线
+            val corridorTop: Float?
+            val corridorBot: Float?
+            if (drawCorridorBand && hasWeekSrOverlay && resPrice != null && supPrice != null && resPrice > supPrice) {
+                corridorTop = mapY(resPrice)
+                corridorBot = mapY(supPrice)
+            } else {
+                corridorTop = null
+                corridorBot = null
+            }
+            val yZero = if (preClose != null && preClose > 0f && !edgeToEdgeBleed) mapY(preClose) else null
+            val zeroStroke = 0.75.dp.toPx()
+            val zeroDash = PathEffect.dashPathEffect(floatArrayOf(3f, 5f), 0f)
+
+            // 1. 两根克制极淡的细虚线（压力线 / 支撑线）
+            val yRes = if (hasWeekSrOverlay) resPrice?.let { mapY(it) } else null
+            val ySup = if (hasWeekSrOverlay) supPrice?.let { mapY(it) } else null
+            val srStroke = 0.9.dp.toPx()
+            val softDash = PathEffect.dashPathEffect(floatArrayOf(5f, 5f), 0f)
+            val resColor = Color(0xFFFF9EA3).copy(alpha = 0.24f)
+            val supColor = Color(0xFF8AE6B8).copy(alpha = 0.24f)
+
+            // 2. 保形单调三次平滑曲线 + 柔和渐隐面积填充
+            val nPts = smoothPts.size
+            val stepX = w / (nPts - 1).toFloat()
+            val xs = FloatArray(nPts) { i -> i * stepX }
+            val ys = FloatArray(nPts) { i -> mapY(smoothPts[i]) }
+            val (strokePath, fillPath) = buildMonotoneCubicPaths(xs, ys, h)
+            val lastX = xs[nPts - 1]
+            val lastY = ys[nPts - 1]
+            val peakY = ys.minOrNull() ?: 0f
+            val fillBrush = Brush.verticalGradient(
+                colors = listOf(
+                    trendColor.copy(alpha = if (edgeToEdgeBleed) 0.25f else 0.19f),
+                    trendColor.copy(alpha = 0.04f),
+                    Color.Transparent,
+                ),
+                startY = peakY,
+                endY = h,
+            )
+            val mainStroke = if (compactStroke) 1.55.dp.toPx() else 1.75.dp.toPx()
+            val glowStyle = Stroke(width = mainStroke * 1.9f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val lineStyle = Stroke(width = mainStroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val glowColor = trendColor.copy(alpha = 0.14f)
+            val dotHaloColor = trendColor.copy(alpha = 0.24f)
+            val dotHaloR = 3.8.dp.toPx()
+            val dotR = 1.95.dp.toPx()
+
+            onDrawBehind {
+                if (corridorTop != null && corridorBot != null) {
+                    drawRect(
+                        color = Color(0x0DFFFFFF),
+                        topLeft = Offset(0f, corridorTop),
+                        size = Size(w, (corridorBot - corridorTop).coerceAtLeast(1f)),
+                    )
+                }
+                if (yZero != null) {
+                    drawLine(
+                        color = Color(0x22FFFFFF),
+                        start = Offset(0f, yZero),
+                        end = Offset(w, yZero),
+                        strokeWidth = zeroStroke,
+                        pathEffect = zeroDash,
+                    )
+                }
+                if (yRes != null) {
+                    drawLine(
+                        color = resColor,
+                        start = Offset(0f, yRes),
+                        end = Offset(w, yRes),
+                        strokeWidth = srStroke,
+                        pathEffect = softDash,
+                    )
+                }
+                if (ySup != null) {
+                    drawLine(
+                        color = supColor,
+                        start = Offset(0f, ySup),
+                        end = Offset(w, ySup),
+                        strokeWidth = srStroke,
+                        pathEffect = softDash,
+                    )
+                }
+                drawPath(path = fillPath, brush = fillBrush)
+                drawPath(path = strokePath, color = glowColor, style = glowStyle)
+                drawPath(path = strokePath, color = trendColor, style = lineStyle)
+                if (showEndpointDot) {
+                    drawCircle(color = dotHaloColor, radius = dotHaloR, center = Offset(lastX, lastY))
+                    drawCircle(color = trendColor, radius = dotR, center = Offset(lastX, lastY))
+                }
+            }
+        }
+    }
+    Spacer(modifier = cachedModifier)
 }
 
 /**
@@ -2939,7 +3539,10 @@ private fun FloatingWatchlistStockSpatialCard(
  * 在纯黑底上以半透红/绿柔光托起高亮等宽数字，通透干净、不压迫曲线视觉重心。
  */
 @Composable
-private fun WeeklyChangePill(pctValue: Double?) {
+private fun WeeklyChangePill(
+    pctValue: Double?,
+    showWeekPrefix: Boolean = true,
+) {
     val numText = if (pctValue == null) "--" else String.format(Locale.US, "%+.2f%%", pctValue)
     val pillShape = RoundedCornerShape(6.dp)
     val v = pctValue ?: 0.0
@@ -2964,23 +3567,25 @@ private fun WeeklyChangePill(pctValue: Double?) {
             .clip(pillShape)
             .background(bgCol)
             .border(0.75.dp, borderCol, pillShape)
-            .padding(horizontal = 7.dp, vertical = 2.8.dp),
+            .padding(horizontal = if (showWeekPrefix) 7.dp else 6.5.dp, vertical = 2.6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Text(
-            text = "周",
-            style = PicoTheme.typography.bodyTiny.copy(
-                fontSize = 9.8.sp,
-                fontWeight = FontWeight.SemiBold,
-            ),
-            color = textCol.copy(alpha = 0.86f),
-            maxLines = 1,
-        )
+        if (showWeekPrefix) {
+            Text(
+                text = "周",
+                style = PicoTheme.typography.bodyTiny.copy(
+                    fontSize = 9.8.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = textCol.copy(alpha = 0.86f),
+                maxLines = 1,
+            )
+        }
         Text(
             text = numText,
             style = PicoTheme.typography.labelMedium.copy(
-                fontSize = 11.6.sp,
+                fontSize = 11.4.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace,
             ),
@@ -3180,9 +3785,10 @@ private fun computeWatchlistSpatialLayout(
         leftRem--
     }
 
+    val (baseCardWDp, baseCardHDp) = watchlistCardBaseDimensionsDp(layoutCfg.watchlistCardLayout)
     val cardUserScale = layoutCfg.watchlistCardScale.coerceIn(0.55f, 1.60f)
-    val scaledCardWDp = STOCK_WIDGET_WIDTH.value * cardUserScale
-    val scaledCardHDp = STOCK_WIDGET_HEIGHT.value * cardUserScale
+    val scaledCardWDp = baseCardWDp * cardUserScale
+    val scaledCardHDp = baseCardHDp * cardUserScale
     val colPitchMeters = (scaledCardWDp + layoutCfg.watchlistColGapDp) * dpM
     val rowPitchDp = scaledCardHDp + layoutCfg.watchlistRowGapDp
     val row0CenterDp = topYUpDp - 29f - 54f - (scaledCardHDp * 0.5f) + layoutCfg.watchlistOffsetYDp
@@ -3194,7 +3800,8 @@ private fun computeWatchlistSpatialLayout(
         2.0 * atan((colPitchMeters / (2f * baseRadiusMeters)).toDouble())
     ).toFloat().coerceAtLeast(2.5f)
 
-    val isClosed360 = isSurroundMode && (maxColsInAnyRow * naturalStepDeg >= 348f)
+    val colsPerFullRing = floor(360.0 / naturalStepDeg.toDouble()).toInt().coerceAtLeast(3)
+    val isClosed360 = isSurroundMode && (maxColsInAnyRow >= colsPerFullRing || maxColsInAnyRow * naturalStepDeg >= 348f)
     val effectiveRadiusMeters: Float
     val commonStepDeg: Float
     if (isClosed360) {
@@ -3429,13 +4036,14 @@ private fun NearFieldFloatingDeckHeader(
     onCloseDeck: () -> Unit,
 ) {
     val morandiAccent = marketScreenAccentColor(0)
+    val latestOnCloseDeck by rememberUpdatedState(onCloseDeck)
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(
             modifier = Modifier
-                .height(28.dp)
+                .height(36.dp)
                 .clip(RoundedCornerShape(999.dp))
                 .background(AppColors.bgRail)
                 .border(
@@ -3447,9 +4055,9 @@ private fun NearFieldFloatingDeckHeader(
                     },
                     RoundedCornerShape(999.dp),
                 )
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Box(
                 modifier = Modifier
@@ -3526,7 +4134,44 @@ private fun NearFieldFloatingDeckHeader(
             }
         }
 
-        FloatingCloseDeckButton(onClick = onCloseDeck)
+        Row(
+            modifier = Modifier
+                .height(42.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(Color(0xF62B2C33))
+                .border(1.dp, Color(0x4DFFFFFF), RoundedCornerShape(999.dp))
+                .subtleSpatialHover(scaleOnHover = 1.07f)
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
+                        latestOnCloseDeck()
+                        waitForUpOrCancellation()?.consume()
+                    }
+                }
+                .padding(horizontal = 16.dp)
+                .semantics { contentDescription = "关闭推演卡片" },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = "✕",
+                style = PicoTheme.typography.labelMedium.copy(
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = Color.White,
+            )
+            Text(
+                text = "关闭",
+                style = PicoTheme.typography.labelMedium.copy(
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = Color(0xFFF2F2F7),
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -3589,6 +4234,7 @@ private fun resolveWeeklyCardChartData(
         points = fallback,
         dayBreaks = emptyList(),
         preClose = item.quote?.preClose?.toFloat() ?: fallback.firstOrNull(),
+        isTrueWeeklySeries = false,
     )
 }
 

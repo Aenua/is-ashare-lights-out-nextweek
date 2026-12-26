@@ -102,3 +102,23 @@ flowchart LR
 - **多股纵向扩容（离屏替身乒乓切换与异高双翼形变）**：见 `../pico-stunt-double-vertical-resize/SKILL.md`
 - **Compose 槽位字节码稳定性与 90Hz Vulkan `Offscreen` 纹理缓存**：见 `../pico-compose-90fps-gpu-caching/SKILL.md`
 - **真机合成器日志审计与 VST 截图取证排查手册**：见 `../pico-compositor-forensics-playbook/SKILL.md`
+
+---
+## 附录：适用范围、代码锚点与验证清单
+
+### 适用场景
+- 新建或改造任何 PICO OS 6 Shared Space 多窗口（`Augment` / `SpatialWindow`）界面前，建立渲染流水线心智模型。
+- 排查窗口缩放拉伸、VST 闪屏、点击后面板闪一下、系统底部控制条错位、多窗口掉帧。
+
+### 不适用场景
+- Full Space 中数十张 `AttachmentPanel` 卡片的卡顿 → 见 `../pico-fullspace-many-panels-performance/SKILL.md`。
+- 眼手交互点不中、单次捏合触发两次等输入问题 → 见 `../pico-spatial-input-routing/SKILL.md`。
+
+### 代码锚点（由 `scripts/check_skill_anchors.py` 自动核对）
+- `app/src/main/java/com/aenua/lightsout/xr/ui/windows/CenterMarketScreen.kt` → `GlidingSpatialAugmentPanel`, `StaticOpaqueGraphicsLayerBlock`, `StaticHiddenGraphicsLayerBlock`, `FLAG_NOT_TOUCHABLE`, `DORMANT_PARKED_Z_DP`
+
+### 验证清单
+- [ ] 可见窗口（`windowAlpha > 0f`）的外框宽高在动画期间不变。
+- [ ] 重叠窗口外层透明度只取 `1f` 或休眠 `0f`，跨窗淡入淡出全部在同一块不透明画布内完成。
+- [ ] 只有含输入框的面板 `focusable = true`；`SideEffect` 中只切换 `FLAG_NOT_TOUCHABLE`。
+- [ ] 真机 `logcat` 中动画期间无 `PXR-HWUI: Resize` 与 `SPR-Page: rebuild page`。

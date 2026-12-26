@@ -85,3 +85,23 @@ $$\Delta x_{\text{dock}} = \pm \frac{W_{\text{wide}} - W_{\text{multi}}}{2} = \p
 2. **外切边缘铰接内弧（`R_eye ≈ 1820 dp / ~1.32 m`）**：
    - 相邻面板从前一面板的外边缘跨过间隙 `gap` 沿坐姿观察球切线铰接（$\Delta\theta = 2\arctan\frac{w + g}{2R}$），接缝处 Z 轴台阶恒为 **`0.0 dp`**。
    - 遵循 `SPR` 右手系 `+Y = Up`：**左侧面板（`x < 0`）赋正偏航角 `+yawDeg > 0`，右侧面板（`x > 0`）赋负偏航角 `-yawDeg < 0`**（2 看板 `±12.3°`、3 看板 `0° / ±24.7°`、5 看板 `0° / ±24.7° / ±49.3°`、侧边栏 `±66.8°`），保证 `1..5` 块看板每一块的表面法线都自然指向佩戴者双眼。
+
+---
+## 附录：适用范围、代码锚点与验证清单
+
+### 适用场景
+- 实现 `1 ↔ 2 ↔ 5` 块空间看板的新增、关闭与跨宽度分合；多个面板沿用户视线内弧环绕排布；顶栏独立成窗。
+
+### 不适用场景
+- 单块看板内增删股票导致的**纵向**高度变化 → 见 `../pico-stunt-double-vertical-resize/SKILL.md`。
+- 新增看板时的捏合误触、眼手交互点不中 → 见 `../pico-spatial-input-routing/SKILL.md`。
+
+### 代码锚点（由 `scripts/check_skill_anchors.py` 自动核对）
+- `app/src/main/java/com/aenua/lightsout/xr/ui/windows/CenterMarketScreen.kt` → `CockpitGlideController`, `RESIDENT_WIDE_INSTANCE_KEY`, `RESIDENT_MULTI_POOL_KEYS`, `STATIC_DORMANT_PARKED_POSE`, `edgeAlignedDockPose`, `computeTangentCockpitLayout`, `IsolatedFloatingTopTabHost`, `SPLIT_WING_FROM_WIDE`, `MERGE_WING_TO_WIDE`, `HOLD_WIDE_BACKING_OUT`, `PREPARE_WIDE_BACKING_IN`
+- `app/src/main/java/com/aenua/lightsout/xr/state/WorkbenchStore.kt` → `addMarketBoard`, `closeMarketBoard`, `setActiveMarketScreen`
+
+### 验证清单
+- [ ] `1 → 2`、`2 → 1`、`2 → 5 → 2` 全程无 `PXR-HWUI: Resize`，无现实背景闪现。
+- [ ] 休眠槽位停在 `STATIC_DORMANT_PARKED_POSE`，且 `FLAG_NOT_TOUCHABLE`。
+- [ ] 左侧面板偏航角为正、右侧为负，每块看板表面法线指向用户。
+- [ ] 眼手交互与手势射线都能点中每块看板的 `＋` / `✕`（见 Skill 6）。

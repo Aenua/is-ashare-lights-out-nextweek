@@ -56,7 +56,7 @@ data class QuoteSnap(
                 open = obj.optNullableDouble("open"),
                 high = obj.optNullableDouble("high"),
                 low = obj.optNullableDouble("low"),
-                preClose = obj.optNullableDouble("pre_close"),
+                preClose = obj.optNullableDouble("pre_close") ?: obj.optNullableDouble("prev_close"),
                 turnoverPct = obj.optNullableDouble("turnover_pct"),
                 amountWan = obj.optNullableDouble("amount_wan"),
                 peTtm = obj.optNullableDouble("pe_ttm"),
@@ -257,6 +257,15 @@ data class KlineBar(
         )
     }
 }
+
+fun isIntradayPeriod(period: String): Boolean =
+    period == "intraday" || period == "intraday_1d" || period == "intraday_5d"
+
+fun backendPeriodOf(period: String): String =
+    if (isIntradayPeriod(period)) "intraday" else period
+
+fun intradayDefaultDaysOf(period: String): Int =
+    if (period == "intraday_5d") 5 else 1
 
 @Immutable
 data class IntradayPoint(

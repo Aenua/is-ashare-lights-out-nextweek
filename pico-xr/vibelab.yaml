@@ -1,0 +1,46 @@
+app:
+  id: "7720593082961657883"
+  name: 大A下周关灯吗
+  slogan: 靠水晶球谋生的人，早晚得学会吞碎玻璃。
+  description: |-
+    【PICO Space Program 参赛作品】
+    PICO OS 6 原生空间交易工作台。融合共享空间多联屏看盘与全空间趋势复盘，集成 45 路金融数据与贝叶斯证伪模型，基于低 Harness Debt 的多模型高自主推演，评估下一周多空期望。
+  tags:
+    - vibelab_server_vibe_app_tag_productivity
+  category: application
+  icon: uri:tos-cn-i-1f2op84boi/6ec7051e-62b5-4d66-aa9a-212348721ec5.jpg
+  landscape: uri:tos-cn-i-1f2op84boi/61fa987a-1367-47e0-816f-401f43634675.jpg
+  detail_images:
+    - uri:tos-cn-i-1f2op84boi/1661b1c1-9f37-4e03-a0e9-eeb275dbe1d1.jpg
+    - uri:tos-cn-i-1f2op84boi/5498ed45-7421-4afe-8ac9-c8f456bace20.jpg
+    - uri:tos-cn-i-1f2op84boi/f5bbd3ce-db26-47e9-a56c-99ffbbc7a480.jpg
+    - uri:tos-cn-i-1f2op84boi/7eba4e8d-e3ad-489e-957d-8542433acf4e.jpg
+    - uri:tos-cn-i-1f2op84boi/0e77a826-84f1-4448-91fd-ea2f922e2946.jpg
+    - uri:tos-cn-i-1f2op84boi/784a4ae1-2390-48d1-9b32-5a2e0a6e2cbd.jpg
+  videos:
+    - file: uri:tos-cn-i-1f2op84boi/a9166aab-1084-47be-98a1-41badbbeaa13.mp4
+      cover: uri:tos-cn-i-1f2op84boi/2160214b-908c-4987-ac03-00a5fdf2a808.png
+version:
+  name: V1.0.1
+  notes: |-
+    1. 推演研报升级为桌面级无框极简杂志排版（采集先验锚、全景立论、压力测试、三态终裁、核心结论全阶段统一）；
+    2. 全空间（Full Space）自选股 3D 曲面卡片升级 L1/L2/L3 多样式切换，支持最高 99 只自选股并发实时周趋势；
+    3. 内置 39 只代表性 A 股自选与 13 份完整五阶段推演卷宗开箱即用，新增左侧自选栏一键清空功能；
+    4. 优化空间顶栏导航、图表分时 1/5 日周期切换与近场手势关闭按钮交互体验；
+    5. 模型设置新增 HTTP 代理（国内网络可经局域网代理访问 Gemini / ChatGPT / Claude），连接失败约 8 秒给出中文原因提示，API Key 输入自动去除空格换行；
+    6. 推演页 39+ 张自选卡片性能优化（按需重组、曲线缓存、静止卡片零开销），新增入场波浪、点选轻弹与价格涨跌闪烁动效，修复推演卡片四角裁切；
+    7. 每个行情看板均可「＋」新增（插入到该看板右侧），修复眼手交互在多看板时点不中首个看板按钮、单次捏合重复新增与新看板被误关；
+    8. 支持云账号绑定与跨端同步：登录后自动增量同步自选股、T+1 持仓、推演卷宗、周中快检、周末复盘与历史记忆，退出登录可选保留或清空本地数据。
+  contact_email: 625813894@qq.com
+  review_notes: ""
+build:
+  repo_url: https://github.com/Aenua/is-ashare-lights-out-nextweek-xr
+  repo_visibility: public
+  tech_stack: android_spatial
+  ai_tool: Antigravity
+  ai_model: Gemini
+  features:
+    - hand_tracking
+    - mixed_reality
+    - controller_support
+  teammates: []

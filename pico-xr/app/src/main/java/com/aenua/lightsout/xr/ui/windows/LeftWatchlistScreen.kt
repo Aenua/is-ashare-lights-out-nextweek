@@ -68,7 +68,6 @@ private data class LeftWatchlistUiSlice(
     val watchlist: List<WatchlistItem>,
     val portfolioSummary: com.aenua.lightsout.xr.model.PortfolioSummary,
     val searchCandidates: List<StockSearchCandidate>,
-    val canAddScreen: Boolean,
     val symbolColorSlots: Map<String, Int>,
 )
 
@@ -83,7 +82,6 @@ private fun buildLeftWatchlistSlice(st: com.aenua.lightsout.xr.state.WorkbenchUi
         watchlist = st.watchlist,
         portfolioSummary = st.portfolioSummary,
         searchCandidates = st.searchCandidates,
-        canAddScreen = st.canAddMarketScreen(),
         symbolColorSlots = slotMap,
     )
 }
@@ -120,6 +118,8 @@ fun LeftWatchlistScreen() {
     val focusManager = LocalFocusManager.current
     val densityVal = LocalDensity.current.density
     var searchQuery by remember { mutableStateOf("") }
+    var showMoreMenu by remember { mutableStateOf(false) }
+    var confirmClearArmed by remember { mutableStateOf(false) }
     val existingSymbols = remember(state.watchlist) { state.watchlist.map { it.symbol }.toSet() }
 
     // Shared long-press drag-to-reorder & drag-to-delete state hoisted to full window shell
@@ -271,14 +271,14 @@ fun LeftWatchlistScreen() {
                     .padding(vertical = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                // Header: "自选" on the left + gaze-friendly 44dp "+" button on the top-right to spawn centered boards (up to 5)
-                val canAddScreen = state.canAddScreen
+                // Header: "自选" title on the left + "⋯" menu button on the top-right (supports "清空自选")
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 19.dp, end = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .heightIn(min = 38.dp)
+                        .padding(start = 19.dp, end = 15.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = "自选",
@@ -289,53 +289,15 @@ fun LeftWatchlistScreen() {
                         color = AppColors.textPrimary,
                     )
 
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .graphicsLayer { alpha = if (canAddScreen) 1f else 0.36f }
-                            .clip(CircleShape)
-                            .subtleSpatialHover(enabled = canAddScreen, scaleOnHover = 1.07f)
-                            .clickable {
-                                if (canAddScreen) {
-                                    WorkbenchStore.addMarketBoard()
-                                } else {
-                                    WorkbenchStore.showBanner("最多同时开启 5 个行情看板")
-                                }
-                            }
-                            .semantics {
-                                contentDescription = if (canAddScreen) "新增居中行情看板" else "已达 5 个行情看板上限"
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(35.dp)
-                                .clip(CircleShape)
-                                .background(AppColors.bgStockCard)
-                                .border(1.dp, AppColors.borderSubtle, CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Canvas(modifier = Modifier.size(14.dp)) {
-                                val sw = 1.9.dp.toPx()
-                                val pad = size.minDimension * 0.12f
-                                val mid = size.minDimension * 0.5f
-                                drawLine(
-                                    color = AppColors.textPrimary,
-                                    start = Offset(pad, mid),
-                                    end = Offset(size.width - pad, mid),
-                                    strokeWidth = sw,
-                                    cap = StrokeCap.Round,
-                                )
-                                drawLine(
-                                    color = AppColors.textPrimary,
-                                    start = Offset(mid, pad),
-                                    end = Offset(mid, size.height - pad),
-                                    strokeWidth = sw,
-                                    cap = StrokeCap.Round,
-                                )
-                            }
-                        }
-                    }
+                    IconSquareBtn(
+                        glyph = "⋯",
+                        size = 32.dp,
+                        active = showMoreMenu,
+                        onClick = {
+                            showMoreMenu = !showMoreMenu
+                            confirmClearArmed = false
+                        },
+                    )
                 }
 
                 // Native PICO system IME search field with pure white search icon & pure white cursor
@@ -542,69 +504,94 @@ fun LeftWatchlistScreen() {
                             )
                         },
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .verticalScroll(scrollState)
-                            .padding(horizontal = 15.dp, vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        displayItems.forEach { item ->
-                            key(item.symbol) {
-                                val isDraggingThis = draggingSymbol == item.symbol
-                                val glideTracker = remember { RowGlideTracker() }
-                                var slideOffsetPx by remember { mutableFloatStateOf(0f) }
-                                val curExpectedTop = expectedTops[item.symbol] ?: padTopPx
-                                if (!glideTracker.prevExpectedTop.isNaN()) {
-                                    val jump = glideTracker.prevExpectedTop - curExpectedTop
-                                    if (abs(jump) > 0.5f) {
-                                        if (draggingSymbol != null && !isDraggingThis) {
-                                            slideOffsetPx += jump
-                                        } else {
+                    if (displayItems.isEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Text(
+                                text = "暂无自选股票",
+                                style = PicoTheme.typography.titleSmall.copy(
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = AppColors.textSecondary,
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "在上方搜索代码或名称即可添加",
+                                style = PicoTheme.typography.bodyTiny.copy(fontSize = 12.sp),
+                                color = AppColors.textMuted,
+                            )
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(scrollState)
+                                .padding(horizontal = 15.dp, vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            displayItems.forEach { item ->
+                                key(item.symbol) {
+                                    val isDraggingThis = draggingSymbol == item.symbol
+                                    val glideTracker = remember { RowGlideTracker() }
+                                    var slideOffsetPx by remember { mutableFloatStateOf(0f) }
+                                    val curExpectedTop = expectedTops[item.symbol] ?: padTopPx
+                                    if (!glideTracker.prevExpectedTop.isNaN()) {
+                                        val jump = glideTracker.prevExpectedTop - curExpectedTop
+                                        if (abs(jump) > 0.5f) {
+                                            if (draggingSymbol != null && !isDraggingThis) {
+                                                slideOffsetPx += jump
+                                            } else {
+                                                slideOffsetPx = 0f
+                                            }
+                                        }
+                                    }
+                                    glideTracker.prevExpectedTop = curExpectedTop
+
+                                    LaunchedEffect(curExpectedTop, draggingSymbol, isDraggingThis) {
+                                        if (draggingSymbol == null || isDraggingThis) {
+                                            slideOffsetPx = 0f
+                                        } else if (abs(slideOffsetPx) > 0.4f) {
+                                            var lastNs = 0L
+                                            while (abs(slideOffsetPx) > 0.4f) {
+                                                val ns = withFrameNanos { it }
+                                                if (lastNs != 0L) {
+                                                    val dt = ((ns - lastNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                                                    slideOffsetPx *= exp(-18f * dt)
+                                                }
+                                                lastNs = ns
+                                            }
                                             slideOffsetPx = 0f
                                         }
                                     }
-                                }
-                                glideTracker.prevExpectedTop = curExpectedTop
 
-                                LaunchedEffect(curExpectedTop, draggingSymbol, isDraggingThis) {
-                                    if (draggingSymbol == null || isDraggingThis) {
-                                        slideOffsetPx = 0f
-                                    } else if (abs(slideOffsetPx) > 0.4f) {
-                                        var lastNs = 0L
-                                        while (abs(slideOffsetPx) > 0.4f) {
-                                            val ns = withFrameNanos { it }
-                                            if (lastNs != 0L) {
-                                                val dt = ((ns - lastNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
-                                                slideOffsetPx *= exp(-18f * dt)
+                                    val itemColorSlot = state.symbolColorSlots[item.symbol]
+                                    WatchlistRowCard(
+                                        item = item,
+                                        selectedDotColor = itemColorSlot?.let { marketScreenAccentColor(it) },
+                                        isDragging = false,
+                                        onToggleSelect = {
+                                            if (draggingSymbol == null) {
+                                                WorkbenchStore.toggleMultiSelectStock(item.symbol)
                                             }
-                                            lastNs = ns
-                                        }
-                                        slideOffsetPx = 0f
-                                    }
-                                }
-
-                                val itemColorSlot = state.symbolColorSlots[item.symbol]
-                                WatchlistRowCard(
-                                    item = item,
-                                    selectedDotColor = itemColorSlot?.let { marketScreenAccentColor(it) },
-                                    isDragging = false,
-                                    onToggleSelect = {
-                                        if (draggingSymbol == null) {
-                                            WorkbenchStore.toggleMultiSelectStock(item.symbol)
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .onGloballyPositioned { coords ->
-                                            itemTops[item.symbol] = coords.positionInParent().y
-                                            itemHeights[item.symbol] = coords.size.height.toFloat()
-                                        }
-                                        .graphicsLayer {
-                                            // Placeholder slot stays open invisibly while true floating card renders in full-window overlay!
-                                            alpha = if (isDraggingThis) 0f else 1f
-                                            translationY = if (isDraggingThis) 0f else slideOffsetPx
                                         },
-                                )
+                                        modifier = Modifier
+                                            .onGloballyPositioned { coords ->
+                                                itemTops[item.symbol] = coords.positionInParent().y
+                                                itemHeights[item.symbol] = coords.size.height.toFloat()
+                                            }
+                                            .graphicsLayer {
+                                                // Placeholder slot stays open invisibly while true floating card renders in full-window overlay!
+                                                alpha = if (isDraggingThis) 0f else 1f
+                                                translationY = if (isDraggingThis) 0f else slideOffsetPx
+                                            },
+                                    )
+                                }
                             }
                         }
                     }
@@ -762,6 +749,138 @@ fun LeftWatchlistScreen() {
                             alpha = if (isOverDeleteZone) 0.90f else 0.98f
                         },
                 )
+            }
+
+            // Floating Top-Right `⋯` Popover Menu (`清空自选`)
+            if (showMoreMenu) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .zIndex(40f)
+                        .clickable {
+                            showMoreMenu = false
+                            confirmClearArmed = false
+                        },
+                )
+                val popShape = RoundedCornerShape(12.dp)
+                val hasStocks = state.watchlist.isNotEmpty()
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 56.dp, end = 15.dp)
+                        .width(if (confirmClearArmed) 196.dp else 148.dp)
+                        .zIndex(41f)
+                        .clip(popShape)
+                        .background(Color(0xFA222227))
+                        .border(1.dp, Color(0x2EFFFFFF), popShape)
+                        .clickable(enabled = false) {}
+                        .padding(vertical = 4.dp),
+                ) {
+                    if (!confirmClearArmed) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (hasStocks) {
+                                        Modifier
+                                            .subtleSpatialHover()
+                                            .clickable { confirmClearArmed = true }
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .padding(horizontal = 13.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = if (hasStocks) "清空自选" else "自选已空",
+                                style = PicoTheme.typography.bodySmall.copy(
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = if (hasStocks) Color(0xFFFF7A78) else AppColors.textMuted,
+                            )
+                            if (hasStocks) {
+                                Text(
+                                    text = "${state.watchlist.size}",
+                                    style = PicoTheme.typography.bodyTiny.copy(
+                                        fontSize = 11.5.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                    ),
+                                    color = AppColors.textMuted,
+                                )
+                            }
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(9.dp),
+                        ) {
+                            Text(
+                                text = "确定清空全部 ${state.watchlist.size} 只自选？",
+                                style = PicoTheme.typography.bodyTiny.copy(
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = AppColors.textPrimary,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(30.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color(0x14FFFFFF))
+                                        .border(1.dp, AppColors.borderSubtle, RoundedCornerShape(8.dp))
+                                        .subtleSpatialHover()
+                                        .clickable {
+                                            confirmClearArmed = false
+                                            showMoreMenu = false
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "取消",
+                                        style = PicoTheme.typography.bodyTiny.copy(
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        ),
+                                        color = AppColors.textSecondary,
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(30.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color(0xFFD64545))
+                                        .subtleSpatialHover()
+                                        .clickable {
+                                            confirmClearArmed = false
+                                            showMoreMenu = false
+                                            WorkbenchStore.clearWatchlist()
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "清空",
+                                        style = PicoTheme.typography.bodyTiny.copy(
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                        color = Color.White,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

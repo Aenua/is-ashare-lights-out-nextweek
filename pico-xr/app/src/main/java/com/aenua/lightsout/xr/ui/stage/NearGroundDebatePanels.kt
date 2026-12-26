@@ -14,6 +14,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -34,8 +37,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -1165,7 +1171,12 @@ internal fun DesktopCompletedPredictionCard(
                         )
                     }
                 }
-                val wkText = ver.weekLabel.take(10).ifBlank { ver.createdAt.take(10) }
+                val wkText = remember(ver.weekLabel, ver.createdAt) {
+                    Regex("""\d{4}-W\d{1,2}""", RegexOption.IGNORE_CASE).find(ver.weekLabel)?.value
+                        ?: ver.weekLabel.substringBefore(' ').substringBefore('(').substringBefore('（').trim()
+                            .ifBlank { ver.createdAt.take(10) }
+                            .ifBlank { "--" }
+                }
                 val confText = ver.confidence?.let { " · ${it}%" }.orEmpty()
                 val revText = if (ver.reviewed) " · 已复盘" else ""
                 Text(
@@ -1412,7 +1423,7 @@ fun NearGroundLiveDebateProgressPopup(
                         onClick = onRetryDebate,
                     )
                 }
-                IconSquareBtn(glyph = "✕", size = 28.dp, onClick = onClose)
+                StageReliableCloseButton(onClick = onClose)
             }
         }
 
@@ -1428,7 +1439,7 @@ fun NearGroundLiveDebateProgressPopup(
         ) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(
-                    text = run?.currentStep?.ifBlank { "多智能体双轮盲测对抗" } ?: "准备启动推演...",
+                    text = run?.currentStep?.ifBlank { "多智能体盲测压测推演" } ?: "准备启动推演...",
                     style = PicoTheme.typography.labelLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
                     color = AppColors.textPrimary,
                 )
@@ -1455,6 +1466,52 @@ fun NearGroundLiveDebateProgressPopup(
                             else Brush.horizontalGradient(listOf(Color(0xFF3B82F6), Color(0xFF93C5FD)))
                         )
                 )
+            }
+
+            // 5-stage `.live-milestones` matching Web `renderLiveDebateView` (`数据采集 · 先验锚定 · 全景立论 · 满血压测 · 贝叶斯终裁`)
+            val milestones = remember {
+                listOf(
+                    Triple("数据采集", 12, 33),
+                    Triple("先验锚定", 34, 42),
+                    Triple("全景立论", 43, 62),
+                    Triple("满血压测", 63, 82),
+                    Triple("贝叶斯终裁", 83, 100),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                milestones.forEach { (mName, minP, doneP) ->
+                    val msDone = pct >= doneP && (!isError || pct > doneP)
+                    val msActive = !msDone && pct >= minP
+                    val (glyph, fg, bg, bd) = when {
+                        msDone -> listOf("✓", Color(0xFF6EE7B7), Color(0x1A2EB86B), Color(0x452EB86B))
+                        msActive && isError -> listOf("✕", Color(0xFFFCA5A5), Color(0x22E25352), Color(0x55E25352))
+                        msActive -> listOf("●", Color(0xFFBFDBFE), Color(0x2260A5FA), Color(0x5593C5FD))
+                        else -> listOf("○", Color(0xFF7A7A86), Color(0x0AFFFFFF), Color(0x16FFFFFF))
+                    }
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(bg as Color)
+                            .border(0.8.dp, bd as Color, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${glyph as String} $mName",
+                            style = PicoTheme.typography.bodyTiny.copy(
+                                fontSize = 11.sp,
+                                fontWeight = if (msActive || msDone) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = fg as Color,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
             if (isError && !run?.errorMessage.isNullOrBlank()) {
                 Text(
@@ -1710,7 +1767,8 @@ private fun LegacyNearGroundExpandedDetailPanelUnused(
                         onClick = { onDeleteCurrentVersion(selPredId) },
                     )
                 }
-                IconSquareBtn(glyph = "✕", size = 28.dp, onClick = onClose)
+                Spacer(modifier = Modifier.width(4.dp))
+                StageReliableCloseButton(onClick = onClose)
             }
         }
 
@@ -2381,6 +2439,53 @@ private fun EditorialNumberedRows(
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun StageReliableCloseButton(
+    onClick: () -> Unit,
+    label: String = "关闭",
+) {
+    val latestOnClick by rememberUpdatedState(onClick)
+    val pillShape = RoundedCornerShape(999.dp)
+    Row(
+        modifier = Modifier
+            .height(36.dp)
+            .clip(pillShape)
+            .background(Color(0xF52A2B31))
+            .border(1.dp, Color(0x45FFFFFF), pillShape)
+            .subtleSpatialHover(scaleOnHover = 1.06f)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
+                    latestOnClick()
+                    waitForUpOrCancellation()?.consume()
+                }
+            }
+            .padding(horizontal = 15.dp)
+            .semantics { contentDescription = label },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = "✕",
+            style = PicoTheme.typography.labelMedium.copy(
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Bold,
+            ),
+            color = Color.White,
+        )
+        Text(
+            text = label,
+            style = PicoTheme.typography.labelMedium.copy(
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            color = Color(0xFFF2F2F7),
+            maxLines = 1,
+        )
     }
 }
 

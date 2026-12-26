@@ -249,7 +249,7 @@ Unlike a traditional smartphone—where `SurfaceFlinger` alpha-blends every 2D v
 
 #### 3. Open-Source PICO OS 6 SpatialUI Engineering Skills (`pico-xr/skills/`)
 
-To help future PICO OS 6 developers and AI coding agents avoid every low-level `SPR` / `PXR-HWUI` / Compose pitfall above, the complete hardware-verified engineering knowledge is distilled into **5 modular Skills** (indexed in [pico-xr/SKILL.md](pico-xr/SKILL.md)):
+To help future PICO OS 6 developers and AI coding agents avoid every low-level `SPR` / `PXR-HWUI` / Compose / input-routing / Chaquopy pitfall above, the complete hardware-verified engineering knowledge is distilled into **9 modular Skills** (indexed in [pico-xr/SKILL.md](pico-xr/SKILL.md)):
 
 | # | Skill Module | Focus & Reusable Scope |
 | :---: | :--- | :--- |
@@ -258,6 +258,10 @@ To help future PICO OS 6 developers and AI coding agents avoid every low-level `
 | **3** | [pico-stunt-double-vertical-resize](pico-xr/skills/pico-stunt-double-vertical-resize/SKILL.md) | `820.dp` 2-stock tier, `onSizeChanged` + 7-VSync off-screen stunt-double ping-pong resize, shared `BoardModeChoreographer`, idle `CaptionBar` trim, and Taller-Wing-In-Front Z law. |
 | **4** | [pico-compose-90fps-gpu-caching](pico-xr/skills/pico-compose-90fps-gpu-caching/SKILL.md) | Kotlin 2.0 `startMovableGroup` conditional-lambda bytecode hazard, Draw-phase `Outline.Rounded` card inset, fixed-bounds `CompositingStrategy.Offscreen` `VkImage` caching, and zero-redraw static glide blocks. |
 | **5** | [pico-compositor-forensics-playbook](pico-xr/skills/pico-compositor-forensics-playbook/SKILL.md) | Real-headset `adb logcat` signature dictionary (`PXR-HWUI`, `SPR-Page`, `WorldSpaceNative`, `SPR-ClientJankMetrics`, `PxrMetric`) and VST-composited `pico-cli capture screenshot` pixel auditing. |
+| **6** | [pico-spatial-input-routing](pico-xr/skills/pico-spatial-input-routing/SKILL.md) | Eye-hand gaze+pinch swallowed by host 2560×1440 blank `Window` (`FLAG_NOT_TOUCHABLE` fix), double-pinch delivery, newly spawned board stray-close guards, and parent focus recapture. |
+| **7** | [pico-fullspace-many-panels-performance](pico-xr/skills/pico-fullspace-many-panels-performance/SKILL.md) | 39–99 `AttachmentPanel` curved cards in Full Space: `Choreographer` frame profiling, scoped high-frequency gesture reads, `drawWithCache`, zero ECS writes when static, and event-driven motion. |
+| **8** | [pico-chaquopy-llm-networking](pico-xr/skills/pico-chaquopy-llm-networking/SKILL.md) | Embedded Chaquopy Python 3.12 outbound LLM calls: `certifi` CA bundle, per-provider HTTP proxy, ~8s fast-fail reachability preflight with Chinese diagnostics, and zero-host-Python vendoring. |
+| **9** | [pico-vibelab-release-pitfalls](pico-xr/skills/pico-vibelab-release-pitfalls/SKILL.md) | PICO Vibe Lab publishing & version update workflow: active Info-Update review lock handling, `uri:` reuse of uploaded TOS assets, media specs, and pre-submission checks. |
 
 ---
 
@@ -527,9 +531,9 @@ Google AI Studio 并未提供按单次请求实时查询扣费金额的 REST 接
 | **5. 4～5 股满高度（`3530 px`）新建看板掉帧** | 随高度收缩每帧改动包裹 K 线图的 `graphicsLayer` 边界，迫使 Vulkan 每帧销毁重分配 `22 MB` `VkImage` 贴图并重绘 5 张矢量 K 线；侧边栏闭包捕获 `rawT` 每帧无效重交 2D 帧挤占共享 `RenderThread`。 | **绘制期 `Outline.Rounded` 圆角裁剪 + 恒定边界 `CompositingStrategy.Offscreen` 贴图预烘焙 + 刚体滑移静态图层单例**：较矮副翼圆角收缩纯走 Draw 阶段（`DynamicCenteredCardShape`）；多股 K 线图层锁死恒定宽高并预烘焙为持久 GPU `VkImage`（每帧仅画两张贴图 `<0.3 ms`）；平移侧边栏复用 `StaticOpaqueGraphicsLayerBlock` 单例实现 **0 次 2D 重绘提交**，5 股满高度下实测稳定 **`89～90 / 90 FPS`**。 |
 | **6. 多看板内弧朝向与点击焦点闪屏** | `3400 dp` 半径令 3～5 看板摊平斜视；面板开 `focusable = true` 导致点击切换触发 `SPR-Page: rebuild page` 闪屏。 | **外切边缘铰接内弧（`R ≈ 1820 dp`）与焦点最小化**：按右手系左正右负沿 `1.32m` 观察球切线铰接（2 看板 `±12.3°`、3 看板 `0°/±24.7°`、5 看板 `0°/±24.7°/±49.3°`，接缝 `0.0 dp` 台阶），每块看板正对双眼；仅搜索/输入弹窗开启 `focusable = true`，悬浮顶栏独立成窗消除面板透明外边距。 |
 
-#### 3. 开源贡献：`pico-xr/skills/` 五大 PICO OS 6 空间窗口专项 Skill 手册
+#### 3. 开源贡献：`pico-xr/skills/` 九大 PICO OS 6 空间工程专项 Skill 手册
 
-为帮助后来的 PICO OS 6 开发者及其 AI 编程助手（Antigravity、Claude Code、Cursor、Codex 等）系统掌握空间合成器底层规律、免于重踩跨进程异步与 3D 深度缓冲之坑，我们将整套硬件取证与修复体系拆解沉淀为 `pico-xr/skills/` 下的 **5 个独立开源 Skill**（总纲入口见 [pico-xr/SKILL.md](pico-xr/SKILL.md)）：
+为帮助后来的 PICO OS 6 开发者及其 AI 编程助手（Antigravity、Claude Code、Cursor、Codex 等）系统掌握空间合成器、眼手输入路由与内嵌 Python 底层规律，我们将整套硬件取证与修复体系拆解沉淀为 `pico-xr/skills/` 下的 **9 个独立开源 Skill**（总纲入口见 [pico-xr/SKILL.md](pico-xr/SKILL.md)）：
 
 | 序号 | Skill 专项文档 | 核心收录内容与复用场景 |
 | :---: | :--- | :--- |
@@ -538,6 +542,10 @@ Google AI Studio 并未提供按单次请求实时查询扣费金额的 REST 接
 | **3** | **[pico-stunt-double-vertical-resize](pico-xr/skills/pico-stunt-double-vertical-resize/SKILL.md)** | `0..2` 股 `820.dp` 等高设计、`onSizeChanged` + 7 帧离屏替身乒乓扩容、跨壳共享 `BoardModeChoreographer`、空闲期归位 `CaptionBar` 及异高双翼“高翼在前”铁律。 |
 | **4** | **[pico-compose-90fps-gpu-caching](pico-xr/skills/pico-compose-90fps-gpu-caching/SKILL.md)** | Kotlin 2.0 `key(...)` 条件内联 Lambda 槽位崩溃字节码剖析、Draw 阶段 `Outline.Rounded` 动态圆角裁剪、恒定边界 `CompositingStrategy.Offscreen` `VkImage` 预烘焙与刚体平移零重绘优化。 |
 | **5** | **[pico-compositor-forensics-playbook](pico-xr/skills/pico-compositor-forensics-playbook/SKILL.md)** | 真机 `adb logcat` 合成器指标判读字典（`PXR-HWUI`、`SPR-Page`、`WorldSpaceNative`、`SPR-ClientJankMetrics`、`PxrMetric`）与 `pico-cli capture screenshot` VST 实景慢动作像素取证工作流。 |
+| **6** | **[pico-spatial-input-routing](pico-xr/skills/pico-spatial-input-routing/SKILL.md)** | 眼手交互被宿主 2560×1440 空窗拦截（`FLAG_NOT_TOUCHABLE` 根治）、单次捏合重复投递、新窗滑入误触与父容器焦点抢回的逐窗口取证与修复。 |
+| **7** | **[pico-fullspace-many-panels-performance](pico-xr/skills/pico-fullspace-many-panels-performance/SKILL.md)** | Full Space 39～99 张 `AttachmentPanel` 空间卡片的 `Choreographer` 主线程优化、高频状态就地读取、`drawWithCache`、静止零写入与事件驱动动效。 |
+| **8** | **[pico-chaquopy-llm-networking](pico-xr/skills/pico-chaquopy-llm-networking/SKILL.md)** | 应用内嵌 Python 调用大模型：`certifi` 证书、按服务商 HTTP 代理、约 8 秒连通性预检与中文故障诊断、Key 清洗与零宿主 Python 打包。 |
+| **9** | **[pico-vibelab-release-pitfalls](pico-xr/skills/pico-vibelab-release-pitfalls/SKILL.md)** | Vibe Lab 发布与更新避坑：资料更新审核锁应对、`uri:` 复用已上传素材、素材规格与提审前核对清单。 |
 
 ---
 

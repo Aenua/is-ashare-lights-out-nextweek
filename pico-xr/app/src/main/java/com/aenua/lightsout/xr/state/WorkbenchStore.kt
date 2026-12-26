@@ -9,6 +9,7 @@ import com.aenua.lightsout.xr.bridge.PythonBridge
 import com.aenua.lightsout.xr.model.*
 import com.aenua.lightsout.xr.theme.AppColors
 import com.aenua.lightsout.xr.ui.components.SpatialTopTab
+import com.aenua.lightsout.xr.ui.stage.DebateStageLayoutTuning
 import com.pico.spatial.ui.platform.ability.UpperLimbRenderMode
 import com.pico.spatial.ui.platform.containers.OpenStageResult
 import com.pico.spatial.ui.platform.containers.SpatialNavigator
@@ -106,6 +107,7 @@ data class WorkbenchUiState(
     val showSettingsModal: Boolean = false,
     val verifyingSettings: Boolean = false,
     val settingsVerifyError: String? = null,
+    val debateCardLayout: Int = 0, // 0=L1经典全景(默认), 1=L2极简横条, 2=L3海报方卡
     val showAddStockModal: Boolean = false,
     val searchCandidates: List<StockSearchCandidate> = emptyList(),
     val showTradeModalSymbol: String? = null,
@@ -126,6 +128,9 @@ data class WorkbenchUiState(
         marketBoards.forEach { b -> b.selectedSymbols.forEach { set.add(it) } }
         return set.toList()
     }
+
+    fun hasAllWeeklyTrends(): Boolean =
+        watchlist.isNotEmpty() && watchlist.all { wl -> (watchlistWeeklyTrends[wl.symbol]?.points?.size ?: 0) >= 2 }
 }
 
 /**
@@ -140,6 +145,9 @@ object WorkbenchStore {
     val state: StateFlow<WorkbenchUiState> = _state.asStateFlow()
 
     private var debatePollJob: Job? = null
+    private var lastBoardAddAtMs: Long = 0L
+    private const val BOARD_ADD_GUARD_MS = 1_500L
+    private const val BOARD_CLOSE_AFTER_ADD_GUARD_MS = 1_000L
     private var widgetRefreshJob: Job? = null
     private var quoteTickerJob: Job? = null
     private var weeklyTrendJob: Job? = null
@@ -149,6 +157,8 @@ object WorkbenchStore {
     private var resumeSyncJob: Job? = null
     private var initialSideWindowsDispatched: Boolean = false
     private var debateStageOpen: Boolean = false
+    @Volatile
+    private var lastStageExitAtMs: Long = 0L
     private var boardSeq: Int = 1
     private var sideWindowSeq: Int = 0
     private var currentLeftWatchlistTag: String = TAG_LEFT_WATCHLIST
@@ -215,12 +225,13 @@ object WorkbenchStore {
     private val panelCache = java.util.concurrent.ConcurrentHashMap<String, CachedPanelEntry>()
 
     private fun panelCacheKey(symbol: String, period: String, adjust: String): String {
-        val effAdj = if (period == "intraday") "qfq" else adjust
-        return "$period:$effAdj:$symbol"
+        val rawPeriod = backendPeriodOf(period)
+        val effAdj = if (rawPeriod == "intraday") "qfq" else adjust
+        return "$rawPeriod:$effAdj:$symbol"
     }
 
     private fun StockMarketPanel.hasChartPayload(period: String): Boolean =
-        if (period == "intraday") {
+        if (isIntradayPeriod(period)) {
             intradayPoints5m.isNotEmpty() || intradayPoints1m.isNotEmpty() || intradayPoints.isNotEmpty()
         } else {
             bars.isNotEmpty()
@@ -240,17 +251,22 @@ object WorkbenchStore {
     ): List<StockMarketPanel> {
         val slice = symbols.take(12)
         if (slice.isEmpty()) return emptyList()
+        val rawPeriod = backendPeriodOf(period)
         val wlBySym = cur.watchlist.associateBy { it.symbol }
         val existingBySym = existingPanels.associateBy { it.symbol }
         return slice.map { sym ->
             val wl = wlBySym[sym]
             val existing = existingBySym[sym]?.takeIf {
-                it.period == period && (period == "intraday" || it.adjust == adjust) && it.hasChartPayload(period)
+                backendPeriodOf(it.period) == rawPeriod &&
+                    (rawPeriod == "intraday" || it.adjust == adjust) &&
+                    it.hasChartPayload(period)
             }
             val cached = existing ?: panelCache[panelCacheKey(sym, period, adjust)]?.panel
             if (cached != null) {
-                if (wl?.quote != null && (cached.quote != wl.quote || cached.position != wl.position)) {
-                    cached.copy(quote = wl.quote, position = wl.position)
+                val nextQuote = wl?.quote ?: cached.quote
+                val nextPos = wl?.position ?: cached.position
+                if (cached.period != period || cached.quote != nextQuote || cached.position != nextPos) {
+                    cached.copy(period = period, quote = nextQuote, position = nextPos)
                 } else {
                     cached
                 }
@@ -287,15 +303,39 @@ object WorkbenchStore {
         return true
     }
 
+    private const val PREFS_NAME = "lightsout_xr_prefs"
+    private const val PREF_KEY_DEBATE_CARD_LAYOUT = "debate_card_layout"
+
     fun initialize(context: Context) {
         if (::appContext.isInitialized) return
         appContext = context.applicationContext
+        val savedLayout = runCatching {
+            appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getInt(PREF_KEY_DEBATE_CARD_LAYOUT, 0)
+        }.getOrDefault(0).coerceIn(0, 2)
+        _state.update { it.copy(debateCardLayout = savedLayout) }
+        DebateStageLayoutTuning.setWatchlistCardLayout(savedLayout)
         scope.launch {
             PythonBridge.call(appContext, "init_runtime")
+            PythonBridge.call(appContext, "clear_failed_debate_runs")
             loadSettings()
             refreshWatchlist(initialBoot = true)
             startBackgroundQuoteTicker()
             syncServerPredictionsQuietly()
+        }
+    }
+
+    fun setDebateCardLayout(layout: Int) {
+        val clamped = layout.coerceIn(0, 2)
+        _state.update { it.copy(debateCardLayout = clamped) }
+        DebateStageLayoutTuning.setWatchlistCardLayout(clamped)
+        if (::appContext.isInitialized) {
+            runCatching {
+                appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putInt(PREF_KEY_DEBATE_CARD_LAYOUT, clamped)
+                    .apply()
+            }
         }
     }
 
@@ -375,7 +415,7 @@ object WorkbenchStore {
         _state.update { it.copy(workbenchOpen = open) }
         if (open) {
             refreshNearStageCards()
-        if (_state.value.watchlistWeeklyTrends.size < _state.value.watchlist.size) {
+        if (!_state.value.hasAllWeeklyTrends()) {
             refreshWatchlistWeeklyTrends(forceFresh = false)
         }
         }
@@ -407,6 +447,8 @@ object WorkbenchStore {
     fun switchToWatchlistTab(navigator: SpatialNavigator? = null) {
         widgetRefreshJob?.cancel()
         debateStageOpen = false
+        lastStageExitAtMs = System.currentTimeMillis()
+        clearFailedDebateRuns()
         _state.update {
             it.copy(
                 activeTopTab = SpatialTopTab.WATCHLIST,
@@ -415,6 +457,7 @@ object WorkbenchStore {
                 widgetDrawerVisible = false,
                 expandedCardKey = null,
                 showWidgetCatalogWindow = false,
+                showSettingsModal = false,
                 lightsOutDimmingActive = false,
             )
         }
@@ -439,6 +482,9 @@ object WorkbenchStore {
         autoStartDebate: Boolean = false,
         toggleIfAlreadyOpen: Boolean = false,
     ) {
+        if (toggleIfAlreadyOpen && !autoStartDebate && (System.currentTimeMillis() - lastStageExitAtMs) in 0L..450L) {
+            return
+        }
         val cur = _state.value
         if (toggleIfAlreadyOpen && cur.activeTopTab == SpatialTopTab.DEBATE && !autoStartDebate) {
             switchToWatchlistTab(navigator)
@@ -454,6 +500,7 @@ object WorkbenchStore {
         }
 
         if (navigator == null) {
+            clearFailedDebateRuns()
             _state.update {
                 it.copy(
                     activeTopTab = SpatialTopTab.DEBATE,
@@ -466,8 +513,8 @@ object WorkbenchStore {
                     lightsOutDimmingActive = false,
                 )
             }
-            refreshNearStageCards()
-            if (_state.value.watchlistWeeklyTrends.size < _state.value.watchlist.size) {
+            refreshNearStageCards(purgeFailedRuns = true)
+            if (!_state.value.hasAllWeeklyTrends()) {
                 refreshWatchlistWeeklyTrends(forceFresh = false)
             }
             if (autoStartDebate) startWeeklyDebate()
@@ -487,6 +534,7 @@ object WorkbenchStore {
             }.getOrNull()
             if (res is OpenStageResult.Allowed) {
                 debateStageOpen = true
+                clearFailedDebateRuns()
                 _state.update {
                     it.copy(
                         activeTopTab = SpatialTopTab.DEBATE,
@@ -499,7 +547,7 @@ object WorkbenchStore {
                         lightsOutDimmingActive = false,
                     )
                 }
-                refreshNearStageCards()
+                refreshNearStageCards(purgeFailedRuns = true)
                 if (_state.value.watchlistWeeklyTrends.size < _state.value.watchlist.size) {
                     refreshWatchlistWeeklyTrends(forceFresh = false)
                 }
@@ -529,6 +577,7 @@ object WorkbenchStore {
         debateStageOpen = false
         if (_state.value.activeTopTab == backgroundedTab) {
             widgetRefreshJob?.cancel()
+            clearFailedDebateRuns()
             _state.update {
                 it.copy(
                     activeTopTab = SpatialTopTab.WATCHLIST,
@@ -555,6 +604,7 @@ object WorkbenchStore {
         debateStageOpen = false
         if (_state.value.activeTopTab == disposedTab) {
             widgetRefreshJob?.cancel()
+            clearFailedDebateRuns()
             _state.update {
                 it.copy(
                     activeTopTab = SpatialTopTab.WATCHLIST,
@@ -615,8 +665,14 @@ object WorkbenchStore {
         _state.update { it.copy(activeMarketScreenId = boardId) }
     }
 
-    fun addMarketBoard() {
+    /**
+     * 新增行情看板：`afterBoardId` 不为空时插入到该看板右侧（每个看板自己的「＋」），否则追加到最右侧。
+     */
+    fun addMarketBoard(afterBoardId: String? = null) {
         val cur = _state.value
+        val nowMs = android.os.SystemClock.uptimeMillis()
+        // 新看板滑入时可能恰好出现在捏合射线下：新增后短时间内忽略再次新增，避免一次捏合连加两个
+        if (nowMs - lastBoardAddAtMs < BOARD_ADD_GUARD_MS) return
         if (!cur.canAddMarketScreen()) return
         prewarmPanelsJob?.cancel()
         val usedSlots = cur.marketBoards.map { it.colorSlot }.toSet()
@@ -634,17 +690,26 @@ object WorkbenchStore {
             indicesExpanded = false,
         )
         _state.update {
+            val anchorIdx = afterBoardId?.let { aid -> it.marketBoards.indexOfFirst { b -> b.boardId == aid } } ?: -1
+            val nextBoards = if (anchorIdx >= 0) {
+                it.marketBoards.toMutableList().apply { add(anchorIdx + 1, newBoard) }
+            } else {
+                it.marketBoards + newBoard
+            }
             it.copy(
-                marketBoards = it.marketBoards + newBoard,
+                marketBoards = nextBoards,
                 activeMarketScreenId = newBoardId,
             )
         }
+        lastBoardAddAtMs = nowMs
         // Defer background prewarm to genuine idle window so adding boards stays 100% locked at 90fps with zero GIL/CPU contention
         scheduleWatchlistPanelsPrewarm(initialDelayMs = 4200L)
     }
 
     fun closeMarketBoard(boardId: String) {
         val cur = _state.value
+        // 同一次捏合在新看板滑入时可能落到新看板的「✕」上：新增后短时间内忽略关闭，避免刚加就被关掉
+        if (android.os.SystemClock.uptimeMillis() - lastBoardAddAtMs < BOARD_CLOSE_AFTER_ADD_GUARD_MS) return
         if (cur.marketBoards.size <= 1) return
         prewarmPanelsJob?.cancel()
         val closedIdx = cur.marketBoards.indexOfFirst { it.boardId == boardId }
@@ -730,7 +795,7 @@ object WorkbenchStore {
         }
         if (active) {
             refreshNearStageCards()
-        if (_state.value.watchlistWeeklyTrends.size < _state.value.watchlist.size) {
+        if (!_state.value.hasAllWeeklyTrends()) {
             refreshWatchlistWeeklyTrends(forceFresh = false)
         }
             loadSpatialWidgets(refreshData = true)
@@ -857,15 +922,25 @@ object WorkbenchStore {
                     listOf(first.copy(selectedSymbols = firstSelected)) +
                         cur.marketBoards.drop(1).map { it.copy(selectedSymbols = it.selectedSymbols.filter { s -> s in validCodes }) }
                 } else {
-                    cur.marketBoards.map { b ->
+                    val filtered = cur.marketBoards.map { b ->
                         b.copy(selectedSymbols = b.selectedSymbols.filter { it in validCodes })
+                    }
+                    if (filtered.isNotEmpty() && filtered.all { it.selectedSymbols.isEmpty() } && nextFocus.isNotEmpty()) {
+                        val first = filtered.first()
+                        listOf(first.copy(selectedSymbols = listOf(nextFocus))) + filtered.drop(1)
+                    } else {
+                        filtered
                     }
                 }
                 _state.update { st ->
+                    val preserveCachedSummary = summary.holdingCount > 0 &&
+                        mergedItems.any { m -> m.quote != null } &&
+                        summary.totalMarketValue == 0.0 &&
+                        cur.portfolioSummary.totalMarketValue > 0.0
                     val base = st.copy(
                         initialized = true,
                         watchlist = mergedItems,
-                        portfolioSummary = if (mergedItems.any { m -> m.quote != null } && summary.totalMarketValue == 0.0 && cur.portfolioSummary.totalMarketValue > 0.0) cur.portfolioSummary else summary,
+                        portfolioSummary = if (preserveCachedSummary) cur.portfolioSummary else summary,
                         focusSymbol = nextFocus,
                         marketBoards = nextBoards,
                     )
@@ -884,7 +959,7 @@ object WorkbenchStore {
                         refreshCenterMarketPanels(onlyMissingOrStale = true)
                     }
                     if (_state.value.activeTopTab == SpatialTopTab.DEBATE ||
-                        _state.value.watchlistWeeklyTrends.size < _state.value.watchlist.size
+                        !_state.value.hasAllWeeklyTrends()
                     ) {
                         refreshWatchlistWeeklyTrends(forceFresh = false)
                     }
@@ -897,30 +972,42 @@ object WorkbenchStore {
 
     fun refreshWatchlistWeeklyTrends(forceFresh: Boolean = false) {
         if (!isNetworkAvailable() && !forceFresh) return
-        val syms = _state.value.watchlist.map { it.symbol }.filter { it.isNotBlank() }
-        if (syms.isEmpty()) return
+        val cur = _state.value
+        val allSyms = cur.watchlist.map { it.symbol }.filter { it.isNotBlank() }
+        if (allSyms.isEmpty()) return
+        val targetSyms = if (forceFresh) {
+            allSyms
+        } else {
+            allSyms.filter { sym -> (cur.watchlistWeeklyTrends[sym]?.points?.size ?: 0) < 2 }
+                .ifEmpty { return }
+        }
         weeklyTrendJob?.cancel()
         weeklyTrendJob = scope.launch {
-            val payload = JSONObject().apply {
-                put("symbols", JSONArray(syms))
-                put("fresh", forceFresh)
-            }
-            PythonBridge.call(appContext, "get_watchlist_weekly_trends", payload).onSuccess { data ->
-                val parsedMap = withContext(Dispatchers.Default) {
-                    val trObj = data.optJSONObject("trends") ?: JSONObject()
-                    val out = HashMap<String, WeeklyTrendSnap>()
-                    val keys = trObj.keys()
-                    while (keys.hasNext()) {
-                        val k = keys.next()
-                        WeeklyTrendSnap.fromJson(trObj.optJSONObject(k))?.let { snap ->
-                            out[k] = snap
-                        }
-                    }
-                    out
+            for (batch in targetSyms.chunked(16)) {
+                if (!isActive) break
+                val payload = JSONObject().apply {
+                    put("symbols", JSONArray(batch))
+                    put("fresh", forceFresh)
                 }
-                if (parsedMap.isNotEmpty()) {
-                    _state.update { cur ->
-                        cur.copy(watchlistWeeklyTrends = cur.watchlistWeeklyTrends + parsedMap)
+                PythonBridge.call(appContext, "get_watchlist_weekly_trends", payload).onSuccess { data ->
+                    val parsedMap = withContext(Dispatchers.Default) {
+                        val trObj = data.optJSONObject("trends") ?: JSONObject()
+                        val out = HashMap<String, WeeklyTrendSnap>()
+                        val keys = trObj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            WeeklyTrendSnap.fromJson(trObj.optJSONObject(k))?.let { snap ->
+                                if (snap.points.size >= 2) {
+                                    out[k] = snap
+                                }
+                            }
+                        }
+                        out
+                    }
+                    if (parsedMap.isNotEmpty()) {
+                        _state.update { latest ->
+                            latest.copy(watchlistWeeklyTrends = latest.watchlistWeeklyTrends + parsedMap)
+                        }
                     }
                 }
             }
@@ -937,6 +1024,7 @@ object WorkbenchStore {
     fun selectDebateFocusStock(symbol: String) {
         if (symbol.isBlank()) return
         val changed = symbol != _state.value.focusSymbol
+        clearFailedDebateRuns()
         _state.update {
             it.copy(
                 focusSymbol = symbol,
@@ -944,8 +1032,8 @@ object WorkbenchStore {
                 lightsOutDimmingActive = false,
             )
         }
-        refreshNearStageCards()
-        if (_state.value.watchlistWeeklyTrends.size < _state.value.watchlist.size) {
+        refreshNearStageCards(purgeFailedRuns = true)
+        if (!_state.value.hasAllWeeklyTrends()) {
             refreshWatchlistWeeklyTrends(forceFresh = false)
         }
     }
@@ -969,7 +1057,7 @@ object WorkbenchStore {
         // Defer news refresh strictly past the 680ms spatial glide/merge so RightNewsScreen never contends on RenderThread!
         scheduleNewsFeedRefresh(delayMs = 760L)
         refreshNearStageCards()
-        if (_state.value.watchlistWeeklyTrends.size < _state.value.watchlist.size) {
+        if (!_state.value.hasAllWeeklyTrends()) {
             refreshWatchlistWeeklyTrends(forceFresh = false)
         }
         if (_state.value.mixedStageActive && _state.value.spatialWidgets.any { it.bindMode == "FOLLOW_FOCUS" }) {
@@ -1041,7 +1129,7 @@ object WorkbenchStore {
         if (nextFocus != cur.focusSymbol) {
             if (_state.value.activeTopTab == SpatialTopTab.DEBATE || _state.value.workbenchOpen) {
                 refreshNearStageCards()
-        if (_state.value.watchlistWeeklyTrends.size < _state.value.watchlist.size) {
+        if (!_state.value.hasAllWeeklyTrends()) {
             refreshWatchlistWeeklyTrends(forceFresh = false)
         }
             }
@@ -1166,8 +1254,9 @@ object WorkbenchStore {
         val groupMap = LinkedHashMap<Pair<String, String>, LinkedHashSet<String>>()
         cur.marketBoards.forEach { b ->
             if (b.selectedSymbols.isNotEmpty()) {
-                val effAdj = if (b.chartPeriod == "intraday") "qfq" else b.chartAdjust
-                groupMap.getOrPut(b.chartPeriod to effAdj) { LinkedHashSet() }.addAll(b.selectedSymbols.take(12))
+                val fetchPeriod = backendPeriodOf(b.chartPeriod)
+                val effAdj = if (fetchPeriod == "intraday") "qfq" else b.chartAdjust
+                groupMap.getOrPut(fetchPeriod to effAdj) { LinkedHashSet() }.addAll(b.selectedSymbols.take(12))
             }
         }
 
@@ -1313,8 +1402,8 @@ object WorkbenchStore {
             if (!snap.initialized || snap.busyActionLabel != null) return@launch
             val activeBoard = snap.marketBoards.firstOrNull { it.boardId == snap.activeMarketScreenId }
                 ?: snap.marketBoards.firstOrNull()
-            val period = activeBoard?.chartPeriod ?: snap.chartPeriod
-            val adjust = activeBoard?.chartAdjust ?: snap.chartAdjust
+            val period = backendPeriodOf(activeBoard?.chartPeriod ?: snap.chartPeriod)
+            val adjust = if (period == "intraday") "qfq" else (activeBoard?.chartAdjust ?: snap.chartAdjust)
             val nowMs = System.currentTimeMillis()
             val missing = snap.watchlist
                 .map { it.symbol }
@@ -1407,7 +1496,6 @@ object WorkbenchStore {
             cur.focusSymbol.isNotBlank() -> listOf(cur.focusSymbol)
             else -> emptyList()
         }
-        if (targetSyms.isEmpty()) return
         _state.update { it.copy(loadingNews = true) }
         val payload = JSONObject().apply {
             put("symbols", JSONArray(targetSyms))
@@ -1453,7 +1541,7 @@ object WorkbenchStore {
                 lightsOutDimmingActive = false,
             )
         }
-        refreshNearStageCards(predictionId = predictionId)
+        refreshNearStageCards(predictionId = predictionId, purgeFailedRuns = false)
     }
 
     fun openNearLiveRunPopup(runId: Int? = null) {
@@ -1479,6 +1567,46 @@ object WorkbenchStore {
         if (runId > 0) {
             scope.launch {
                 PythonBridge.call(appContext, "dismiss_debate_run", JSONObject().put("run_id", runId))
+            }
+        }
+    }
+
+    /**
+     * Automatically clears failed debate runs/prompts so any previous failed run does not reappear
+     * the next time the user opens a stock's debate deck or re-enters the `推演` page.
+     */
+    fun clearFailedDebateRuns(symbol: String? = null) {
+        _state.update { cur ->
+            val activeIsFailed = cur.activeDebateRun != null &&
+                cur.activeDebateRun.status != "RUNNING" &&
+                (symbol == null || cur.activeDebateRun.symbol == symbol)
+            val nextActive = if (activeIsFailed) null else cur.activeDebateRun
+            val nextStage = cur.nearStage?.let { ns ->
+                if (symbol == null || ns.symbol == symbol) {
+                    ns.copy(failedRuns = emptyList())
+                } else ns
+            }
+            val closeFailedPopup = cur.expandedCardKey != null &&
+                cur.nearPopupMode == "LIVE_LOG" &&
+                cur.activeDebateRun?.status != "RUNNING"
+            val clearFailedBanner = cur.statusBanner?.let { b ->
+                b.contains("推演中断") || b.contains("推演失败")
+            } == true
+            cur.copy(
+                activeDebateRun = nextActive,
+                nearStage = nextStage,
+                expandedCardKey = if (closeFailedPopup) null else cur.expandedCardKey,
+                inspectingRunId = if (closeFailedPopup) null else cur.inspectingRunId,
+                statusBanner = if (clearFailedBanner) null else cur.statusBanner,
+            )
+        }
+        if (::appContext.isInitialized) {
+            scope.launch {
+                val payload = JSONObject()
+                if (!symbol.isNullOrBlank()) {
+                    payload.put("symbol", symbol)
+                }
+                PythonBridge.call(appContext, "clear_failed_debate_runs", payload)
             }
         }
     }
@@ -1520,7 +1648,7 @@ object WorkbenchStore {
                 refreshWatchlist(silent = true)
                 refreshCenterMarketPanels(onlyMissingOrStale = true)
                 refreshNearStageCards()
-        if (_state.value.watchlistWeeklyTrends.size < _state.value.watchlist.size) {
+        if (!_state.value.hasAllWeeklyTrends()) {
             refreshWatchlistWeeklyTrends(forceFresh = false)
         }
                 showBanner("已删除该条推演记录")
@@ -1812,11 +1940,12 @@ object WorkbenchStore {
             }
             return
         }
-        refreshNearStageCards(predictionId = predictionId)
+        refreshNearStageCards(predictionId = predictionId, purgeFailedRuns = false)
     }
 
     fun refreshNearStageCards(
         predictionId: Int? = null,
+        purgeFailedRuns: Boolean = true,
         onLoaded: ((NearStageState) -> Unit)? = null,
     ) {
         if (ENABLE_DEBATE_MOCK_PREVIEW && predictionId != null && predictionId < 0) {
@@ -1831,6 +1960,7 @@ object WorkbenchStore {
             val payload = JSONObject().apply {
                 put("symbol", sym)
                 if (predictionId != null && predictionId > 0) put("prediction_id", predictionId)
+                if (purgeFailedRuns) put("purge_failed", true)
             }
             PythonBridge.call(appContext, "get_near_stage_cards", payload).onSuccess { data ->
                 val parsedStage = withContext(Dispatchers.Default) { NearStageState.fromJson(data) }
@@ -1932,7 +2062,7 @@ object WorkbenchStore {
                         loadSettings()
                         refreshWatchlist(silent = true)
                         refreshCenterMarketPanels()
-                        refreshNearStageCards(predictionId = run.predictionId) { stage ->
+                        refreshNearStageCards(predictionId = run.predictionId, purgeFailedRuns = true) { stage ->
                             val completedVer = stage.versions.firstOrNull { it.id == run.predictionId }
                                 ?: stage.versions.firstOrNull()
                             val completedRating = completedVer?.lightsRating?.takeIf { it.isNotBlank() }
@@ -1953,8 +2083,8 @@ object WorkbenchStore {
                             } else cur
                         }
                     } else {
-                        refreshNearStageCards()
-        if (_state.value.watchlistWeeklyTrends.size < _state.value.watchlist.size) {
+                        refreshNearStageCards(purgeFailedRuns = false)
+        if (!_state.value.hasAllWeeklyTrends()) {
             refreshWatchlistWeeklyTrends(forceFresh = false)
         }
                         showBanner("推演中断：${run.errorMessage}")
@@ -2142,12 +2272,50 @@ object WorkbenchStore {
                 refreshCenterMarketPanels(onlyMissingOrStale = true)
                 scheduleNewsFeedRefresh(delayMs = 150L)
                 refreshNearStageCards()
-        if (_state.value.watchlistWeeklyTrends.size < _state.value.watchlist.size) {
+        if (!_state.value.hasAllWeeklyTrends()) {
             refreshWatchlistWeeklyTrends(forceFresh = false)
         }
                 showBanner("已从自选移除 $targetName ($symbol)")
             }.onFailure { err ->
                 showBanner("删去自选失败：${err.message}")
+            }
+        }
+    }
+
+    fun clearWatchlist() {
+        prewarmPanelsJob?.cancel()
+        marketPanelJob?.cancel()
+        weeklyTrendJob?.cancel()
+        scope.launch {
+            PythonBridge.call(appContext, "clear_watchlist").onSuccess {
+                panelCache.clear()
+                savedWatchlistScrollPx = 0
+                _state.update { cur ->
+                    val clearedBoards = cur.marketBoards.map { b ->
+                        b.copy(
+                            selectedSymbols = emptyList(),
+                            marketPanels = emptyList(),
+                        )
+                    }
+                    syncPrimaryMirror(
+                        cur.copy(
+                            watchlist = emptyList(),
+                            watchlistWeeklyTrends = emptyMap(),
+                            portfolioSummary = PortfolioSummary(),
+                            focusSymbol = "",
+                            selectedSymbols = emptyList(),
+                            marketBoards = clearedBoards,
+                            nearStage = null,
+                            expandedCardKey = null,
+                            lightsOutDimmingActive = false,
+                            loadingMarket = false,
+                        )
+                    )
+                }
+                scheduleNewsFeedRefresh(delayMs = 80L)
+                showBanner("已清空全部自选股票")
+            }.onFailure { err ->
+                showBanner("清空自选失败：${err.message}")
             }
         }
     }
@@ -2169,7 +2337,7 @@ object WorkbenchStore {
                 _state.update { it.copy(showTradeModalSymbol = null) }
                 refreshWatchlist()
                 refreshNearStageCards()
-        if (_state.value.watchlistWeeklyTrends.size < _state.value.watchlist.size) {
+        if (!_state.value.hasAllWeeklyTrends()) {
             refreshWatchlistWeeklyTrends(forceFresh = false)
         }
                 showBanner("已记账：$symbol $tradeType ${shares.toInt()}股 @ $price")
@@ -2332,6 +2500,11 @@ object WorkbenchStore {
         _state.update { it.copy(settingsVerifyError = null) }
     }
 
+    private fun reloadWorkspaceAfterAccountSync() {
+        panelCache.clear()
+        refreshWatchlist(initialBoot = false, silent = false)
+    }
+
     fun exchangeXrPairCode(code4: String, baseUrl: String) {
         scope.launch {
             _state.update { it.copy(busyActionLabel = "正在验证 4 位头显配对码...") }
@@ -2342,8 +2515,19 @@ object WorkbenchStore {
             PythonBridge.call(appContext, "xr_pair_exchange", payload).onSuccess { data ->
                 _state.update { it.copy(busyActionLabel = null) }
                 loadSettings()
+                reloadWorkspaceAfterAccountSync()
                 val user = data.optJSONObject("user")
-                showBanner("已绑定云算力账号 ${user?.optString("email")}（余额 ${user?.optInt("balance_credits", 0)} 点）")
+                val syncObj = data.optJSONObject("portfolio_sync")
+                val syncAct = syncObj?.optString("sync_action").orEmpty()
+                val wlCnt = syncObj?.optInt("watchlist_count", 0) ?: 0
+                val predCnt = syncObj?.optInt("prediction_count", 0) ?: 0
+                val predTxt = if (predCnt > 0) "及 $predCnt 份推演报告" else ""
+                val syncSuffix = when (syncAct) {
+                    "pulled_from_cloud" -> "，已同步账户自选（$wlCnt 只标的）、持仓$predTxt"
+                    "bound_local_to_cloud" -> "，已绑定当前自选（$wlCnt 只标的）、持仓$predTxt"
+                    else -> "，自选、持仓与推演记录已开启跨端同步"
+                }
+                showBanner("已绑定云算力账号 ${user?.optString("email")}（余额 ${user?.optInt("balance_credits", 0)} 点）$syncSuffix")
             }.onFailure { err ->
                 _state.update { it.copy(busyActionLabel = null) }
                 showBanner("配对失败：${err.message}")
@@ -2366,12 +2550,24 @@ object WorkbenchStore {
             }
             PythonBridge.call(appContext, action, payload).onSuccess { data ->
                 loadSettings()
+                reloadWorkspaceAfterAccountSync()
                 val user = data.optJSONObject("user")
                 val bal = user?.optInt("balance_credits", 0) ?: 0
-                showBanner(
-                    if (isRegister) "注册成功！已登录 ${user?.optString("email")}（余额 $bal 点）"
-                    else "已登录 ${user?.optString("email")}（余额 $bal 点）",
-                )
+                val syncObj = data.optJSONObject("portfolio_sync")
+                val syncAct = syncObj?.optString("sync_action").orEmpty()
+                val wlCnt = syncObj?.optInt("watchlist_count", 0) ?: 0
+                val predCnt = syncObj?.optInt("prediction_count", 0) ?: 0
+                val predTxt = if (predCnt > 0) "及 $predCnt 份推演报告" else ""
+                val msg = when (syncAct) {
+                    "pulled_from_cloud" -> "已登录 ${user?.optString("email")}，已同步账户自选（$wlCnt 只标的）、持仓$predTxt"
+                    "bound_local_to_cloud" ->
+                        if (isRegister) "注册成功！当前自选（$wlCnt 只标的）、持仓${predTxt}已绑定至账户"
+                        else "已登录 ${user?.optString("email")}，已绑定当前自选（$wlCnt 只标的）、持仓$predTxt"
+                    else ->
+                        if (isRegister) "注册成功！已登录 ${user?.optString("email")}（自选、持仓与推演已开启账户同步）"
+                        else "已登录 ${user?.optString("email")}（余额 $bal 点，自选、持仓与推演已开启账户同步）"
+                }
+                showBanner(msg)
                 onResult?.invoke(true, null)
             }.onFailure { err ->
                 onResult?.invoke(false, err.message ?: "请求失败，请检查网络连接")
@@ -2383,9 +2579,13 @@ object WorkbenchStore {
         scope.launch {
             PythonBridge.call(appContext, "cloud_refresh_me").onSuccess { data ->
                 loadSettings()
+                if (data.optBoolean("portfolio_synced", false)) {
+                    reloadWorkspaceAfterAccountSync()
+                }
                 if (data.optBoolean("logged_in", false)) {
                     val bal = data.optJSONObject("user")?.optInt("balance_credits", 0) ?: 0
-                    showBanner("内测额度已刷新：$bal 点")
+                    val synced = data.optBoolean("portfolio_synced", false)
+                    showBanner(if (synced) "账户额度（$bal 点）、自选持仓与推演记录已同步刷新" else "内测额度已刷新：$bal 点")
                 }
             }.onFailure { err ->
                 showBanner("刷新失败：${err.message}")
@@ -2415,11 +2615,16 @@ object WorkbenchStore {
         }
     }
 
-    fun logoutCloud() {
+    fun logoutCloud(keepLocalData: Boolean = false) {
         scope.launch {
-            PythonBridge.call(appContext, "cloud_logout").onSuccess {
+            val payload = JSONObject().put("keep_local_data", keepLocalData)
+            PythonBridge.call(appContext, "cloud_logout", payload).onSuccess {
                 loadSettings()
-                showBanner("已退出内测账号，切回自备 API Key 模式")
+                reloadWorkspaceAfterAccountSync()
+                showBanner(
+                    if (keepLocalData) "已退出账号（头显本地已保留自选、持仓与推演副本）"
+                    else "已退出账号并清理个人数据，恢复默认展示自选与推演",
+                )
             }
         }
     }
@@ -2453,7 +2658,11 @@ object WorkbenchStore {
         scope.launch {
             _state.update { it.copy(verifyingSettings = true, settingsVerifyError = null) }
             val mClean = unifiedModel.trim().ifEmpty { spec.unifiedModels().firstOrNull()?.id ?: "" }
-            val baseClean = baseUrl.trim().ifEmpty { spec.defaultBaseUrl }
+            val baseClean = baseUrl.replace(Regex("\\s"), "").ifEmpty { spec.defaultBaseUrl }
+            val keyClean = apiKey.replace(Regex("\\s"), "")
+            val proxyClean = proxy.replace(Regex("\\s"), "").let { p ->
+                if (p.isNotEmpty() && !p.contains("://")) "http://$p" else p
+            }
 
             val curCloud = _state.value.cloudAccount
             val curActivePid = curCloud.resolvedProvider
@@ -2465,10 +2674,10 @@ object WorkbenchStore {
                 put(spec.reasoningModelField, mClean)
                 put(spec.fastModelField, mClean)
                 put(spec.baseUrlField, baseClean)
-                put(spec.proxyField, proxy.trim())
+                put(spec.proxyField, proxyClean)
                 put(spec.enableSearchField, if (enableSearch) "true" else "false")
-                if (apiKey.isNotBlank()) {
-                    put(spec.apiKeyField, apiKey.trim())
+                if (keyClean.isNotEmpty()) {
+                    put(spec.apiKeyField, keyClean)
                 }
                 if (shouldActivateAsPrimary) {
                     put("compute_mode", "byok")

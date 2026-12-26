@@ -33,8 +33,8 @@ def test_xr_runtime_init_watchlist_and_t1_ledger(tmp_path: Path) -> None:
     assert init_res["widget_catalog_count"] == 45
 
     wl = _rpc("list_watchlist", {"refresh_quotes": False})
-    assert len(wl["items"]) == 9
-    expected_9 = [
+    assert len(wl["items"]) == 39
+    expected_top_9 = [
         "601975",
         "002414",
         "688522",
@@ -45,7 +45,7 @@ def test_xr_runtime_init_watchlist_and_t1_ledger(tmp_path: Path) -> None:
         "002389",
         "600506",
     ]
-    assert [x["symbol"] for x in wl["items"]] == expected_9
+    assert [x["symbol"] for x in wl["items"][:9]] == expected_top_9
     by_sym = {x["symbol"]: x for x in wl["items"]}
     assert by_sym["601975"]["min_lot"] == 100
     assert by_sym["688522"]["min_lot"] == 200
@@ -63,7 +63,7 @@ def test_xr_runtime_init_watchlist_and_t1_ledger(tmp_path: Path) -> None:
     )
 
     # Reorder watchlist via long-press drag persistence RPC
-    reordered = list(reversed(expected_9))
+    reordered = list(reversed([x["symbol"] for x in wl["items"]]))
     reorder_res = _rpc("reorder_watchlist", {"symbols": reordered})
     assert reorder_res["order"] == reordered
     wl_after = _rpc("list_watchlist", {"refresh_quotes": False})
@@ -379,9 +379,9 @@ def test_xr_cloud_account_portfolio_sync_and_logout_choices(tmp_path: Path) -> N
             },
         }
 
-        # 1. XR boots with 9 pre-seeded default showcase stocks + pre-seeded showcase predictions
+        # 1. XR boots with 39 pre-seeded default showcase stocks + 13 pre-seeded showcase predictions
         _rpc("init_runtime", {"app_data_dir": str(tmp_path), "seed_defaults": True, "enable_live_quotes": False})
-        assert len(_rpc("list_watchlist", {"refresh_quotes": False})["items"]) == 9
+        assert len(_rpc("list_watchlist", {"refresh_quotes": False})["items"]) == 39
 
         # 2. Logging into `xruser@example.com` overwrites pre-seeded stocks AND syncs the cloud 600519 prediction (without polluting cloud with 601975 showcase!)
         login_res = _rpc("cloud_login", {"email": "xruser@example.com", "password": "password123"})
@@ -412,7 +412,7 @@ def test_xr_cloud_account_portfolio_sync_and_logout_choices(tmp_path: Path) -> N
         _rpc("cloud_login", {"email": "xruser@example.com", "password": "password123"})
         _rpc("cloud_logout", {"keep_local_data": False})
         after_clear = _rpc("list_watchlist", {"refresh_quotes": False})
-        assert len(after_clear["items"]) == 9
+        assert len(after_clear["items"]) == 39
         assert after_clear["summary"]["holding_count"] == 0
         assert _rpc("get_near_stage_cards", {"symbol": "600519"})["has_prediction"] is False
         assert _rpc("get_near_stage_cards", {"symbol": "601975"})["has_prediction"] is True

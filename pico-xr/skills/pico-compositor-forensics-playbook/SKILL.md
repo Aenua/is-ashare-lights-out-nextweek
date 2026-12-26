@@ -49,3 +49,21 @@ pico-cli adb logcat -d --device <SERIAL> | Select-String -Pattern `
 在真机自动化复现复杂多步交互（如「连续加到 5 只股票 → 新建看板 → 关闭看板 → 逐只删回 1 只股票」）以采集零噪音合成器日志时：
 - 不要通过反复 `am start` 拉起 `Activity` 传 Intent（会引入额外的窗口生命周期与焦点切换噪音）；
 - 可在 Debug 构建下临时注册一个仅响应内存态 `WorkbenchStore` 方法的轻量 `BroadcastReceiver`（验证完毕后**必须彻底移除并 `git checkout` 还原**，重新安装干净包交付），即可在不触碰任何 `WindowManager` 焦点的前提下，以毫秒级精度重放用户操作并审计每一条 `PXR-HWUI` / `SPR` 日志。
+
+---
+## 附录：适用范围、代码锚点与验证清单
+
+### 适用场景
+- 任何真机视觉异常（抽搐、闪屏、控制条卡住、掉帧）的取证与复现闭环。
+
+### 不适用场景
+- 输入类问题（点不中、点两次、误触）→ 见 `../pico-spatial-input-routing/SKILL.md` 的逐窗口输入日志方法。
+- 判断 App 主线程是否卡顿 → `PxrMetric` 只反映系统合成器，应看 `Choreographer: Skipped N frames`（见 `../pico-fullspace-many-panels-performance/SKILL.md`）。
+
+### 代码锚点（由 `scripts/check_skill_anchors.py` 自动核对）
+- `app/src/main/java/com/aenua/lightsout/xr/ui/windows/CenterMarketScreen.kt` → `GlidingSpatialAugmentPanel`, `PingPongMarketBoardSlot`
+
+### 验证清单
+- [ ] 每次修复都附真机 `logcat` 前后对比（`PXR-HWUI` / `SPR-Page` / `PxrMetric` / `Choreographer`）。
+- [ ] 截图使用 `pico-cli capture screenshot`，确认画面为用户视角合成结果。
+- [ ] 临时诊断日志在提交前全部删除。

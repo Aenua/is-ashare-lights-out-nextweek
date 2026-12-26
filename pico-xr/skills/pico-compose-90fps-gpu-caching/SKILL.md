@@ -94,3 +94,21 @@ PingPongMarketBoardSlot(
    - 在 `STEADY_GLIDE`、`SPLIT_WING_FROM_WIDE`、`MERGE_WING_TO_WIDE` 下直接复用 `StaticOpaqueGraphicsLayerBlock`（侧边栏 3D 滑移期间 **0 次 2D 重绘提交**）；
    - 对 `@wide` 的 `HOLD_WIDE_BACKING_OUT`（`t >= 0.16f`）与 `PREPARE_WIDE_BACKING_IN`（`t >= 0.78f`）使用 `derivedStateOf` 阶跃触发，使 `@wide` 在整个 `680 ms` 过渡内仅重组 **1 次**（而非 61 次）；
    - **后台任务错峰**：在 `680 ms` 空间分合或 `540 ms` 纵向扩缩动画期间，将非关键后台刷新（如右侧资讯栏的 Chaquopy Python / JSON 拉取与列表重组）统一 `delay(740..760L)` 推迟到动画落定后的空闲期。
+
+---
+## 附录：适用范围、代码锚点与验证清单
+
+### 适用场景
+- `key(slot.instanceKey)` 内的槽位组件出现窗口被销毁重建（`[SpatialWindow] destroy` + `firstCreate`）。
+- 看板满高度分合或高度形变时掉帧、`RenderThread` 被大纹理重分配拖慢。
+
+### 不适用场景
+- Full Space 多卡片场景的重组范围与 ECS 每帧开销 → 见 `../pico-fullspace-many-panels-performance/SKILL.md`。
+
+### 代码锚点（由 `scripts/check_skill_anchors.py` 自动核对）
+- `app/src/main/java/com/aenua/lightsout/xr/ui/windows/CenterMarketScreen.kt` → `PingPongMarketBoardSlot`, `firstBoardLiveHeightState`, `reportFirstBoardHeight`, `DynamicCenteredCardShape`, `StaticOpaqueGraphicsLayerBlock`
+
+### 验证清单
+- [ ] `key(slot.instanceKey)` 内调用槽位组件时只传类型恒定的状态引用与基础值，无条件 Lambda。
+- [ ] 高度形变走绘制阶段（`Outline.Rounded` 裁剪），外层图层边界恒定。
+- [ ] 多股满高度分合时 `PxrMetric` 维持 `FPS=90/90`，`logcat` 无 `SpatialWindow` 冷重建。

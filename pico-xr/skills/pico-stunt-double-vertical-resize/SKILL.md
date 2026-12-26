@@ -63,3 +63,21 @@ description: >-
 2. **异高双翼 Z 轴铁律（高翼永远在前：`16.4.dp > 15.2.dp`）**：
    - 在 `1 → 2` 或 `2 → 1` 期间，较矮副翼（例如 `820.dp` 空看板处在 `1450.dp` 共享外框中）上下带有透明区域。
    - 根据 `SPR` 深度缓冲法则，透明区域绝不能画在实心卡片前方！由于线性插值恒满足 $\text{height}_{\text{left}}(t) - \text{height}_{\text{right}}(t)$ 全程不变号，只需在过渡开始时（综合活跃看板与刚关闭看板的缓存快照高度）**始终将更高的一翼置于前层 $Z = 16.4\text{ dp}$、较矮的一翼置于后层 $Z = 15.2\text{ dp}$**，即可在每一帧保证前层实心高度 $\ge$ 后层高度，实现 **0 裁切、0 VST 穿透**。
+
+---
+## 附录：适用范围、代码锚点与验证清单
+
+### 适用场景
+- 看板内增删股票导致窗口高度在 `820 → 1135 → 1450 → 1768.dp` 间生长 / 收缩；异高双翼重叠过渡；系统底部控制条归位。
+
+### 不适用场景
+- 看板数量变化（横向分合）→ 见 `../pico-multi-board-split-merge/SKILL.md`。
+
+### 代码锚点（由 `scripts/check_skill_anchors.py` 自动核对）
+- `app/src/main/java/com/aenua/lightsout/xr/ui/windows/CenterMarketScreen.kt` → `PingPongMarketBoardSlot`, `IsolatedMarketBoardHost`, `BoardVisualSession`, `BoardModeChoreographer`, `DynamicCenteredCardShape`, `MAX_BOARD_SHELL_HEIGHT`
+
+### 验证清单
+- [ ] 生长时替身壳在 `alpha = 0f` 下实测像素高度到位并等待 7 个 VSync 后才上场。
+- [ ] 收缩时先缩内部 2D 卡片，再在空闲期修剪外壳；动画中途不改可见壳高度。
+- [ ] 休眠壳不写入、不读取共享会话的 `MutableState`。
+- [ ] 回到 1～2 只股票后，系统底部控制条回到看板下沿。

@@ -228,15 +228,19 @@ object AirFlickLiveTuning {
  */
 @Immutable
 data class DebateStageLayoutConfig(
-    // A. 自选卡片画廊排布参数（已固化实机标定值：1.20x、-42dp、84dp、64dp、+5cm，严格锁定最多 3 排交错）
-    val overrideCardCount: Int? = null,         // null = 跟随真实自选数量；支持 1..99 张实时增减预览
-    val watchlistMaxCols: Int = 5,              // 正前方模式辅助列上限参考（整体行数严格封顶 3 排）
-    val watchlistCardScale: Float = 1.20f,      // 自选卡片整体大小缩放 (默认固化 1.20x)
-    val watchlistOffsetYDp: Float = -42f,       // 自选卡片整体上下高度偏移 (默认固化 -42 dp)
-    val watchlistColGapDp: Float = 84f,         // 自选卡片横向边缘净间距 (默认固化 84 dp)
-    val watchlistRowGapDp: Float = 64f,         // 自选卡片纵向行间净间距 (默认固化 64 dp)
-    val watchlistOffsetZCm: Float = 5f,         // 自选卡片整体距离微调 (默认固化 +5 cm)
-    val watchlistCardBgStyle: Int = 0,          // 卡片底色风格：0=顶栏同色(#1C1C1E 默认), 1=微透顶栏色, 2=透黑底
+    // A. 自选卡片画廊排布与精致度参数（实机标定固化默认值：L1 / T1 / B1 / 0.75x / 25% / 20dp / 72×52dp / -36dp / +5cm）
+    val overrideCardCount: Int? = null,         // null = 跟随真实自选数量
+    val watchlistCardLayout: Int = 0,           // 0=L1经典全景(268×148，默认), 1=L2极简横条(264×96), 2=L3海报方卡(216×168)
+    val watchlistMaxCols: Int = 5,              // 正前方模式单排参考列数（整体行数严格封顶 3 排）
+    val watchlistCardScale: Float = 0.75f,      // 自选卡片整体大小缩放 (实机标定 0.75x)
+    val watchlistCardOpacity: Float = 0.25f,    // 自选卡片背景不透明度 (实机标定 25%)
+    val watchlistCardBgStyle: Int = 0,          // 底色材质：0=T1曜石纯黑 (#131316)
+    val watchlistCardBorderStyle: Int = 0,      // 描边质感：0=B1顶部玻璃微高光边
+    val watchlistCardCornerDp: Float = 20f,     // 卡片圆角半径 (20dp)
+    val watchlistOffsetYDp: Float = -36f,       // 自选卡片整体上下高度偏移 (-36dp)
+    val watchlistColGapDp: Float = 72f,         // 自选卡片横向边缘净间距 (72dp)
+    val watchlistRowGapDp: Float = 52f,         // 自选卡片纵向行间净间距 (52dp)
+    val watchlistOffsetZCm: Float = 5f,         // 自选卡片整体距离微调 (+5cm)
 
     // B. 点击推演卡片后弹出的「推演内容报告页面」空间参数
     val reportScale: Float = 1.00f,             // 推演报告页面大小缩放 (1.00x ≈ 65.5cm 物理宽)
@@ -249,16 +253,30 @@ data class DebateStageLayoutConfig(
 object DebateStageLayoutTuning {
     var config by mutableStateOf(DebateStageLayoutConfig())
 
+    fun setWatchlistCardLayout(layout: Int) {
+        val clamped = layout.coerceIn(0, 2)
+        if (config.watchlistCardLayout != clamped || config.overrideCardCount != null) {
+            config = config.copy(
+                overrideCardCount = null,
+                watchlistCardLayout = clamped,
+            )
+        }
+    }
+
     fun resetWatchlistLayout() {
         config = config.copy(
             overrideCardCount = null,
+            watchlistCardLayout = 0,
             watchlistMaxCols = 5,
-            watchlistCardScale = 1.20f,
-            watchlistOffsetYDp = -42f,
-            watchlistColGapDp = 84f,
-            watchlistRowGapDp = 64f,
-            watchlistOffsetZCm = 5f,
+            watchlistCardScale = 0.75f,
+            watchlistCardOpacity = 0.25f,
             watchlistCardBgStyle = 0,
+            watchlistCardBorderStyle = 0,
+            watchlistCardCornerDp = 20f,
+            watchlistOffsetYDp = -36f,
+            watchlistColGapDp = 72f,
+            watchlistRowGapDp = 52f,
+            watchlistOffsetZCm = 5f,
         )
     }
 

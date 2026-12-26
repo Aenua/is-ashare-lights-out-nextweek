@@ -31,8 +31,8 @@ android {
         applicationId = "com.aenua.lightsout.xr"
         minSdk = 35
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "V1.0.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
@@ -68,14 +68,13 @@ android {
 chaquopy {
     defaultConfig {
         version = "3.12"
-        pip {
-            install("certifi")
-            install("python-dotenv")
-            install("httpx")
+        pyc {
+            src = false
         }
     }
     sourceSets {
         getByName("main") {
+            srcDir("src/main/python")
             srcDir(layout.buildDirectory.dir("generated/python"))
         }
     }

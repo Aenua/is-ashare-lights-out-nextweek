@@ -4,7 +4,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -101,10 +104,12 @@ fun SpatialDarkTopTabBar(
     onSelectTab: (SpatialTopTab) -> Unit,
     modifier: Modifier = Modifier,
     isDebateRunning: Boolean = false,
+    triggerOnPressDown: Boolean = false,
     trailingContent: (@Composable RowScope.() -> Unit)? = null,
 ) {
     // 32.dp matches PICO OS 6 Augment(cornerRadius = 32.dp, enableMaterialBackground = false) 1:1
     val barShape = RoundedCornerShape(32.dp)
+    val latestOnSelectTab by rememberUpdatedState(onSelectTab)
     Row(
         modifier = modifier
             .clip(barShape)
@@ -126,7 +131,20 @@ fun SpatialDarkTopTabBar(
                         else Modifier
                     )
                     .subtleSpatialHover()
-                    .clickable { onSelectTab(tab) }
+                    .then(
+                        if (triggerOnPressDown) {
+                            Modifier.pointerInput(tab) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    down.consume()
+                                    latestOnSelectTab(tab)
+                                    waitForUpOrCancellation()?.consume()
+                                }
+                            }
+                        } else {
+                            Modifier.clickable { latestOnSelectTab(tab) }
+                        }
+                    )
                     .padding(horizontal = 28.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

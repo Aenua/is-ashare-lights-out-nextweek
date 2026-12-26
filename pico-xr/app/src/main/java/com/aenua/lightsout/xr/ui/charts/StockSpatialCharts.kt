@@ -269,7 +269,7 @@ fun InteractiveWebStockChartStage(
     externalMasterRes: String = "5m",
     onExternalPanByBars: ((Int) -> Unit)? = null,
 ) {
-    val isIntraday = panel.period == "intraday"
+    val isIntraday = isIntradayPeriod(panel.period)
     val density = LocalDensity.current.density
     val useMasterTimeline = !externalMasterKeys.isNullOrEmpty()
     val masterKeys = externalMasterKeys ?: emptyList()
@@ -302,9 +302,10 @@ fun InteractiveWebStockChartStage(
     fun defaultWindowRange(): Pair<Int, Int> {
         if (backboneSize <= 1) return 0 to max(0, backboneSize - 1)
         if (isIntraday) {
-            // Default to latest 5 trading days (high-res 1-min); drag bottom slider left to view up to 30 days
+            // `分时1` ("intraday") defaults to latest 1 trading day; `分时5` ("intraday_5d") defaults to latest 5 trading days
+            val defaultDays = intradayDefaultDaysOf(panel.period)
             if (intraAllDates.isNotEmpty()) {
-                val targetStartDate = intraAllDates[max(0, intraAllDates.size - 5)]
+                val targetStartDate = intraAllDates[max(0, intraAllDates.size - defaultDays)]
                 val idx = intraBackbone.indexOfFirst { it.date >= targetStartDate }
                 val s = if (idx >= 0) idx else 0
                 return s to (backboneSize - 1)
@@ -701,17 +702,6 @@ fun InteractiveWebStockChartStage(
         ) {
             if (isIntraday) {
                 val v = activeIntraView
-                val visDates = remember(v) {
-                    if (v.series.isEmpty() || v.e < v.s) emptyList()
-                    else {
-                        val list = ArrayList<String>()
-                        for (i in v.s..v.e) {
-                            val d = v.series[i].date
-                            if (d.isNotEmpty() && (list.isEmpty() || list.last() != d)) list.add(d)
-                        }
-                        list
-                    }
-                }
                 val refPrev = (if (v.series.isNotEmpty() && v.s in v.series.indices) v.series[v.s].prevClose else null)
                     ?: panel.intradayPreClose
                     ?: panel.quote?.preClose
@@ -731,25 +721,6 @@ fun InteractiveWebStockChartStage(
                         ),
                         color = AppColors.textMuted,
                     )
-
-                    // Quick 1D / 5D / 20D intraday span presets alongside free dragging (shown on single-stock chart)
-                    if (showSlider && intraAllDates.size > 1) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            listOf(1 to "1日", 5 to "5日", min(20, intraAllDates.size) to "${min(20, intraAllDates.size)}日")
-                                .distinctBy { it.first }
-                                .forEach { (daysCnt, lbl) ->
-                                    val targetDate = intraAllDates[max(0, intraAllDates.size - daysCnt)]
-                                    val targetS = intraBackbone.indexOfFirst { it.date >= targetDate }.coerceAtLeast(0)
-                                    val isCurPreset = visDates.size == daysCnt && endIdx == backboneSize - 1
-                                    QuickSpanChip(label = lbl, active = isCurPreset) {
-                                        val clamped = clampWindow(targetS, backboneSize - 1)
-                                        internalStartIdx = clamped.first
-                                        internalEndIdx = clamped.second
-                                        hoverIdx = null
-                                    }
-                                }
-                        }
-                    }
                 }
             } else {
                 val idx = if (useMasterTimeline) {
@@ -2448,7 +2419,7 @@ fun StockSpatialChartCanvas(
             )
         }
 
-        if (period == "intraday" && intradayPoints.size >= 2) {
+        if (isIntradayPeriod(period) && intradayPoints.size >= 2) {
             var minP = intradayPoints.minOf { it.price }
             var maxP = intradayPoints.maxOf { it.price }
             intradayPreClose?.let { pc ->
